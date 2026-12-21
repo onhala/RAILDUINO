@@ -294,7 +294,7 @@ const char anaOutStr[] PROGMEM = "ao";
 const char rstStr[] PROGMEM = "rst";
 
 // Helper function to print PROGMEM strings safely
-void printProgmemString(EthernetClient& client, const char* progmemStr) { while (true) { char c = pgm_read_byte(progmemStr++); if (c == 0) break; client.write(c); } }
+void printProgmemString(Print& client, const char* progmemStr) { while (true) { char c = pgm_read_byte(progmemStr++); if (c == 0) break; client.write(c); } }
 
 // Serial debug definition
 void dbg(const String& msg) { if (debugEnabled) Serial.print(msg); }
@@ -491,10 +491,29 @@ String parseParam(const String& request, const String& param, int& startIdx, int
     return value.length() > 30 ? value.substring(0, 30) : value;
 }
 
+// Buffered output of the webserver. print(F()) writes byte by byte and every write is one TCP segment, the main page
+// (30 kB) then took over 7 s without a watchdog reset - inputs and commands were not processed in the meantime.
+class BufferedClient : public Print {
+    private:
+        EthernetClient& eth;
+        uint8_t buf[128];
+        uint8_t len = 0;
+    public:
+        BufferedClient(EthernetClient& c) : eth(c) {}
+        using Print::write;
+        size_t write(uint8_t b) { buf[len++] = b; if (len == sizeof(buf)) flush(); return 1; }
+        void flush() { if (len) { wdt_reset(); if (eth.connected()) eth.write(buf, len); len = 0; } }
+        bool connected() { return eth.connected(); }
+        int available() { return eth.available(); }
+        int read() { return eth.read(); }
+        void stop() { flush(); eth.stop(); }
+};
+
 // Handle HTTP requests for the webserver
 void handleWebServer() {
-    EthernetClient client = server.available();
-    if (!client) return;
+    EthernetClient ethClient = server.available();
+    if (!ethClient) return;
+    BufferedClient client(ethClient);
 
     String request = "";
     boolean currentLineIsBlank = true;
@@ -713,6 +732,7 @@ void handleWebServer() {
                     client.println(F("<h3>Rebooting...</h3>"));
                     client.println(F("<script>setTimeout(function(){window.location.href='/';}, 5000);</script>"));
                     client.println(F("</body></html>"));
+                    client.stop();
                     delay(100); 
                     resetFunc(); 
                 } else if (request.indexOf("GET /info") != -1) {
@@ -1120,7 +1140,7 @@ void handleWebServer() {
                     }
 
                     // Trigger reset
-                    if (request.indexOf(F("reset=1")) != -1) resetFunc();
+                    if (request.indexOf(F("reset=1")) != -1) { client.stop(); resetFunc(); }
                 } else {
                     // Main page with HTML and AJAX
                     if (request.indexOf(F("GET / ")) != -1 || request.indexOf(F("GET /?")) != -1) {
@@ -2171,7 +2191,8 @@ float dsreadtemp(OneWire ow, byte addr[8]) {
     for (i = 0; i < 9; i++) {
         data[i] = ow.read();
     }
-    if (OneWire::crc8(data, 8) != data[8]) return NAN; // read error
+    // Bus stuck low gives all zeros and CRC of zeros is 0 - configuration register (byte 4) is never 0 in a real sensor
+    if (OneWire::crc8(data, 8) != data[8] || data[4] == 0) return NAN; // read error
     int16_t TReading = (data[1] << 8) | data[0];
     celsius = 0.0625 * TReading;
     return celsius;
@@ -2375,7 +2396,7 @@ void sendMsg(String message) {
     if (ethernetOK) {
         fullMessage.toCharArray(outputPacketBuffer, outputPacketBufferSize);
         udpSend.beginPacket(sendIpAddress, remPort);
-        udpSend.write(outputPacketBuffer, fullMessage.length() + 1);
+        udpSend.write(outputPacketBuffer, strlen(outputPacketBuffer)); // without the terminating zero, as in older versions
         udpSend.endPacket();
         dbgln("Sent via LAN: " + fullMessage);
     }
