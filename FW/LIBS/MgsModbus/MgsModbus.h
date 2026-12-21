@@ -84,6 +84,7 @@ public:
   MgsModbus();
   word MbData[MbDataLen]; // memory block that holds all the modbus user data
   boolean GetBit(word Number);
+  boolean MbsRequestValid(int Length); // checks addresses and lengths of the received request
   boolean SetBit(word Number,boolean Data); // returns true when the number is in the MbData range
   // modbus master
   void Req(MB_FC FC, word Ref, word Count, word Pos);

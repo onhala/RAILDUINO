@@ -149,6 +149,9 @@ IPAddress ethIP, ethSubnet; // Last known IP configuration (restored after Ether
 #define dhcpResponseTimeout 1500 // DHCP response timeout (ms)
 #define dhcpRetryDelay 60000     // Delay between DHCP retries after failure (ms)
 #define pingTimeout 1000         // Gateway ping reply timeout (ms)
+#define commandAliveTime 330000  // Command from the master received within this time (ms) = LAN works, do not reset the module
+                                 // (Loxone repeats commands every 300 s; a reset throws away commands waiting in the module)
+#define pingRetryDelay 60000     // Gateway ping cycle while the gateway is down but commands are coming (ms)
 #define pingFailLimit 3          // Failed gateway pings in a row before Ethernet module reset
 
 #define EEPROM_INITFLAG 0
@@ -226,6 +229,9 @@ int resetPin = 4; // Pin for Ethernet module reset
 
 bool ethernetOK = false;
 byte resyncInput = 0;       // Next digital input to be repeated
+bool commandReceived = false; // Command for this module was received since start
+bool gatewayDown = false;   // Gateway does not answer, but commands are coming
+unsigned long lastCommandTime = 0;
 bool resyncFast = true;     // First round after start or LAN recovery
 bool dhcpSuccess = false; // Flag for successful DHCP IP acquisition
 bool serialLocked = false;
@@ -470,11 +476,17 @@ void checkEthernet() {
     saveEthConfig();
     if (pingGateway()) {
         pingFailCount = 0;
+        gatewayDown = false;
         return;
     }
     pingFailCount++;
     dbg(F("Gateway ping failed: ")); dbgln(String(pingFailCount));
     if (pingFailCount >= pingFailLimit) {
+        if (commandReceived && millis() - lastCommandTime < commandAliveTime) { // only the router is down
+            pingFailCount = pingFailLimit - 1;
+            gatewayDown = true;
+            return;
+        }
         dbgln(F("Gateway unreachable, resetting Ethernet module."));
         resetEthernetModule();
         pingFailCount = 0;
@@ -2011,7 +2023,7 @@ void loop() {
         IPrenew();
         if (checkEthernetTimer.isOver()) {
             checkEthernet();
-            checkEthernetTimer.sleep(checkInterval);
+            checkEthernetTimer.sleep(gatewayDown && checkInterval < pingRetryDelay ? pingRetryDelay : checkInterval);
         }
     }
     
@@ -2700,6 +2712,8 @@ void processCommands() {
                 dbgln(cmd);
             }
         } else if (useUDPctrl) {
+            commandReceived = true;
+            lastCommandTime = millis();
             cmd = cmd.substring(strlen(boardAddressRailStr));
             cmd.trim();
             dbg("Received packet: ");
