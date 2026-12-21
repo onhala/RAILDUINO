@@ -225,6 +225,8 @@ int serial3TimeOut = 20; // Timeout for serial communication
 int resetPin = 4; // Pin for Ethernet module reset
 
 bool ethernetOK = false;
+byte resyncInput = 0;       // Next digital input to be repeated
+bool resyncFast = true;     // First round after start or LAN recovery
 bool dhcpSuccess = false; // Flag for successful DHCP IP acquisition
 bool serialLocked = false;
 bool debugEnabled = true;
@@ -241,6 +243,9 @@ int sentPulse1 = 0, sentPulse2 = 0, sentPulse3 = 0;
 #define commLedTimeOn 50     // Communication LED on time in milliseconds
 #define commLedTimeOff 50    // Communication LED off time in milliseconds
 #define debouncingTime 5     // Debouncing time for inputs in milliseconds
+#define inputResyncStep 2500 // One digital input state is repeated every 2.5 s, i.e. all 24 inputs in 1 minute
+#define inputResyncFastStep 50 // Step of the first round after start or LAN recovery (all inputs in about 1.2 s)
+#define anaResyncCycles 6    // Unchanged analog input is repeated every 6th analog cycle
 #define serial3TxControl 16  // Pin for RS485 transmission control
 #define rs485MaxMsgLen 64    // Max. length of text message received from RS485
 #define numOfDipSwitchPins 6 // Number of DIP switch pins
@@ -363,6 +368,7 @@ void resetEthernetModule() {
     }
     udpSend.begin(sendPort);
     server.begin();
+    startFastResync();
     dbgln("Ethernet module reset, IP restored: " + ipToString(Ethernet.localIP()));
 }
 
@@ -1729,6 +1735,9 @@ void setup() {
     MCUSR = 0;
     wdt_disable();
 
+    // Must run before the first dbg() - printing on a UART that is not enabled never drains the TX buffer
+    Serial.begin(115200);
+
     // Generic pin and command initialization
     auto initPins = [](int count, const int* pins) {
         for (int i = 0; i < count; i++) {
@@ -1752,11 +1761,13 @@ void setup() {
 
      // Initialize EEPROM variables with validation
     auto initEEPROM = [](int addr, bool& var, bool defaultVal) {
-        EEPROM.get(addr, var);
-        if (var != 0 && var != 1) {
-            var = defaultVal;
-            EEPROM.put(addr, var);
+        // Read as byte: a bool can only be 0 or 1 for the compiler, so the check of an erased cell (0xFF) was optimized out
+        byte raw = EEPROM.read(addr);
+        if (raw > 1) {
+            raw = defaultVal;
+            EEPROM.update(addr, raw);
         }
+        var = raw;
     };
     auto initEEPROMUL = [](int addr, unsigned long& var, unsigned long defaultVal) {
         EEPROM.get(addr, var);
@@ -1853,6 +1864,7 @@ void setup() {
         EEPROM.put(EEPROM_PULSEON_DI11, false);
         EEPROM.put(EEPROM_PULSEON_DI12, false);
         EEPROM.put(EEPROM_GATEWAYON, false);
+        EEPROM.put(EEPROM_UDPCONTROLON, true);
         for (int i = 0; i < numOfRelays; i++) EEPROM.put(EEPROM_ALIAS_RELAYS + i * 41, emptyAlias);
         for (int i = 0; i < numOfHSSwitches; i++) EEPROM.put(EEPROM_ALIAS_HSS + i * 41, emptyAlias);
         for (int i = 0; i < numOfLSSwitches; i++) EEPROM.put(EEPROM_ALIAS_LSS + i * 41, emptyAlias);
@@ -1870,6 +1882,11 @@ void setup() {
         EEPROM.put(EEPROM_BAUDRATE, 115200UL);
         initFlag = 0xAA;
         EEPROM.put(EEPROM_INITFLAG, initFlag);
+        // Use the defaults right now, not only after the next restart
+        serialLocked = debugEnabled = pulseOnDI10 = pulseOnDI11 = pulseOnDI12 = gatewayEnabled = false;
+        useUDPctrl = true;
+        checkInterval = 10000UL; oneWireCycle = 30000UL; anaInputCycle = 10000UL; pulseSendCycle = 10000UL; baudRate = 115200UL;
+        serialNumber[0] = description[0] = '\0';
         dbg(F("EEPROM initialized with default values"));
     }
 
@@ -1897,8 +1914,6 @@ void setup() {
         pulseTimer.sleep(pulseSendCycle);
     }
 
-    Serial.begin(115200);
-    
     dbgln(""); // Použije dbgln(const char*)
     char temp[40];
     snprintf(temp, sizeof(temp), "Railduino hardware version: %s", hwVer);
@@ -1989,6 +2004,7 @@ void loop() {
 
     // Read digital inputs
     readDigInputs();
+    resyncDigInputs();
 
     // Read analog inputs
     readAnaInputs();
@@ -2064,9 +2080,9 @@ void IPrenew() {
     byte rtnVal = Ethernet.maintain();
     switch(rtnVal) {
         case 1: dbgln(F("DHCP renew fail")); nextMaintain = millis() + dhcpRetryDelay; break;
-        case 2: dbgln(F("DHCP renew ok")); dhcpSuccess = true; saveEthConfig(); break;
+        case 2: dbgln(F("DHCP renew ok")); if (!dhcpSuccess) startFastResync(); dhcpSuccess = true; saveEthConfig(); break;
         case 3: dbgln(F("DHCP rebind fail")); nextMaintain = millis() + dhcpRetryDelay; break;
-        case 4: dbgln(F("DHCP rebind ok")); dhcpSuccess = true; saveEthConfig(); break;
+        case 4: dbgln(F("DHCP rebind ok")); if (!dhcpSuccess) startFastResync(); dhcpSuccess = true; saveEthConfig(); break;
     }
 }
 
@@ -2274,18 +2290,44 @@ void readDigInputs() {
     }
 }
 
+// Repeat states of digital inputs. UDP is not acknowledged and a change is sent only once, so without this a lost
+// packet (or a change during restart) leaves a wrong state in the master until the next change of that input.
+void resyncDigInputs() {
+    static unsigned long lastStep = 0;
+    if (ethernetOK && !dhcpSuccess) return; // nobody would hear it, wait for LAN
+    if (millis() - lastStep < (resyncFast ? (unsigned long)inputResyncFastStep : (unsigned long)inputResyncStep)) return;
+    lastStep = millis();
+    byte i = resyncInput;
+    if (++resyncInput >= numOfDigInputs) {
+        resyncInput = 0;
+        resyncFast = false;
+    }
+    if ((i == 9 && pulseOnDI10) || (i == 10 && pulseOnDI11) || (i == 11 && pulseOnDI12)) return; // pulse counters
+    if (inputStatus[i] != inputStatusNew[i]) return; // change in progress, it will be sent by readDigInputs()
+    if (inputStatus[i]) sendInputOff(i + 1); else sendInputOn(i + 1);
+}
+
+// Start a fast round of repeating input states
+void startFastResync() {
+    resyncInput = 0;
+    resyncFast = true;
+}
+
 // Read analog inputs
 void readAnaInputs() {
     if (!analogTimer.isOver()) {
         return;
     }
     analogTimer.sleep(anaInputCycle);
+    static byte resyncCnt = 0;
+    bool resync = (resyncCnt == 0);
+    if (++resyncCnt >= anaResyncCycles) resyncCnt = 0;
     for (int i = 0; i < numOfAnaInputs; i++) {
         int pin = analogPins[i];
         float value = analogRead(pin); // Read analog value
         float oldValue = analogStatus[i];
         analogStatus[i] = value;
-        if (value != oldValue) {
+        if (value != oldValue || resync) {
             Mb.MbData[anaInp1Byte + i] = (int)value;
             sendAnaInput(i+1, Mb.MbData[anaInp1Byte + i]);
         }
