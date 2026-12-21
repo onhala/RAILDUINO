@@ -620,7 +620,7 @@ float dsreadtemp(OneWire ow, byte addr[8]) {
   for ( i = 0; i < 9; i++) {
     data[i] = ow.read();
   }
-  if (OneWire::crc8(data, 8) != data[8]) return NAN; // read error (noise, sensor disconnected)
+  if (OneWire::crc8(data, 8) != data[8] || data[4] == 0) return NAN; // read error (noise, sensor disconnected)
 
   int16_t TReading = (data[1] << 8) | data[0];  
   celsius = 0.0625 * TReading;

@@ -108,6 +108,9 @@ int DhcpClass::request_DHCP_lease()
 	_dhcpUdpSocket.stop();
 	_dhcpTransactionId++;
 
+	// checkLease() retries only from START or LEASED - a timeout in DISCOVER or REQUEST state would stop DHCP for good
+	if (result != 1) _dhcp_state = STATE_DHCP_START;
+
 	_lastCheckLeaseMillis = millis();
 	return result;
 }
