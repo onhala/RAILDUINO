@@ -20,10 +20,10 @@
 // without a watchdog reset - inputs and commands were not processed in the meantime.
 class BufferedClient : public Print {
   public:
-    BufferedClient(EthernetClient& c) : eth(c), len(0) {}
+    BufferedClient(EthernetClient& c) : eth(c), len(0), dead(false), born(millis()) {}
     using Print::write;
     size_t write(uint8_t b) { buf[len++] = b; if (len == sizeof(buf)) flush(); return 1; }
-    void flush() { if (len) { wdt_reset(); if (eth.connected()) eth.write(buf, len); len = 0; } }
+    void flush();
     bool connected() { return eth.connected(); }
     int available() { return eth.available(); }
     int read() { return eth.read(); }
@@ -32,7 +32,13 @@ class BufferedClient : public Print {
     EthernetClient& eth;
     uint8_t buf[128];
     uint8_t len;
+    bool dead;            // the client does not take the data, the rest is thrown away
+    unsigned long born;
 };
+
+// Call after every Ethernet.begin(): a client which disappeared (computer went to sleep, cable pulled out) must not block
+// the module for the default 32 s, the watchdog would restart it and switch the outputs off after 8 s
+void limitTcpTimeouts();
 
 #define WEB_PASS_MIN 8
 #define WEB_PASS_MAX 30

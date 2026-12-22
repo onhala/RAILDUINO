@@ -343,6 +343,7 @@ void setup() {
         dbgln("Failed to configure Ethernet using DHCP, using Static Mode, DHCP retried in background");
         Ethernet.begin(mac, listenIpAddress);
       }
+      limitTcpTimeouts();
       checkEthernetTimer.sleep(checkEthernetCycle);
          
       udpRecv.begin(listenPort);
@@ -471,6 +472,7 @@ void resetEthernetModule()
     SPI.endTransaction();
   }
   Ethernet.begin(mac, ethIP, ethDns, ethGateway, ethSubnet);
+  limitTcpTimeouts();
   udpRecv.begin(listenPort);
   udpSend.begin(sendPort);
   server.begin();
