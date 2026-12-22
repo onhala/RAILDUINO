@@ -1842,6 +1842,7 @@ void setup() {
     auto initStringArray = [](int count, int addr) {
         for (int i = 0; i < count; i++) {
             EEPROM.get(addr, tempAlias);
+            tempAlias[40] = 0; // erased EEPROM has no terminating zero
             int len = strnlen(tempAlias, 41);
             for (int j = len; j < 41; j++) tempAlias[j] = 0;
             if (!isValidAlias(tempAlias)) {
@@ -1889,7 +1890,9 @@ void setup() {
     EEPROM.get(EEPROM_LANCYCLE, checkInterval);
     EEPROM.get(EEPROM_BAUDRATE, baudRate);
     EEPROM.get(EEPROM_DESCRIPTION, description);
+    description[40] = 0; // erased EEPROM has no terminating zero
     EEPROM.get(EEPROM_SERIALNUMBER, serialNumber);
+    serialNumber[40] = 0; // erased EEPROM has no terminating zero
     EEPROM.get(EEPROM_INITFLAG, initFlag);
     EEPROM.get(EEPROM_UDPCONTROLON, useUDPctrl);
     EEPROM.get(EEPROM_PULSEON_DI10, pulseOnDI10);
