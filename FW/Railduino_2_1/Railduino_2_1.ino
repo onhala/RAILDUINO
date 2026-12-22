@@ -2100,12 +2100,23 @@ bool isValidAlias(const char* alias) {
     return true; // Returns true if alias contains only valid ASCII or Czech UTF-8 characters
 }
 
-String urlDecode(String input) { 
-    String result = ""; 
-    for (size_t i = 0; i < input.length(); i++) 
-        if (input[i] == '%') { if (i + 2 < input.length()) { result += (char)strtol(input.substring(i + 1, i + 3).c_str(), NULL, 16); i += 2; } } 
-        else result += input[i] == '+' ? ' ' : input[i]; // Decode %XX and + to space, copy others
-    return result; // Returns URL-decoded string
+// Decodes %XX and + of a saved name for the web page and JSON
+String urlDecode(const String& input) {
+    String result;
+    result.reserve(input.length());
+    for (unsigned int i = 0; i < input.length(); i++) {
+        char c = input[i];
+        if (c == '%') {
+            if (i + 2 >= input.length()) break;
+            char h[3] = {input[i + 1], input[i + 2], 0};
+            c = strtol(h, NULL, 16);
+            i += 2;
+        } else if (c == '+') c = ' ';
+        // Quotes would break the data of the page and names with < > could contain a script
+        if ((byte)c < 32 || c == '"' || c == '\\' || c == '\'' || c == '<' || c == '>') c = ' ';
+        result += c;
+    }
+    return result;
 }
 
 void sendPulsePacket() {
