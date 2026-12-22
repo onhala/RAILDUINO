@@ -58,6 +58,9 @@ void EthernetUDP::stop()
 	}
 }
 
+#ifdef __AVR_ATmega2560__
+int EthernetUDP::beginPacket(const char *, uint16_t) { return 0; } // no DNS, saves flash
+#else
 int EthernetUDP::beginPacket(const char *host, uint16_t port)
 {
 	// Look up the host first
@@ -70,6 +73,7 @@ int EthernetUDP::beginPacket(const char *host, uint16_t port)
 	if (ret != 1) return ret;
 	return beginPacket(remote_addr, port);
 }
+#endif
 
 int EthernetUDP::beginPacket(IPAddress ip, uint16_t port)
 {
