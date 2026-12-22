@@ -39,6 +39,8 @@ class BufferedClient : public Print {
 // Call after every Ethernet.begin(): a client which disappeared (computer went to sleep, cable pulled out) must not block
 // the module for the default 32 s, the watchdog would restart it and switch the outputs off after 8 s
 void limitTcpTimeouts();
+// true when a received UDP packet for the port waits in the Ethernet chip
+bool udpDataWaiting(uint16_t port);
 
 #define WEB_PASS_MIN 8
 #define WEB_PASS_MAX 30

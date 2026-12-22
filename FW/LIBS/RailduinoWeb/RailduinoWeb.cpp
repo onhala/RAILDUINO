@@ -29,6 +29,16 @@ void limitTcpTimeouts() {
   }
 }
 
+bool udpDataWaiting(uint16_t port) {
+  bool waiting = false;
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  uint8_t sockets = W5100.getChip() == 51 ? 4 : MAX_SOCK_NUM;
+  for (uint8_t s = 0; s < sockets && !waiting; s++)
+    waiting = W5100.readSnSR(s) == SnSR::UDP && W5100.readSnPORT(s) == port && W5100.readSnRX_RSR(s) > 0;
+  SPI.endTransaction();
+  return waiting;
+}
+
 void BufferedClient::flush() {
   if (!len) return;
   unsigned long start = millis();
