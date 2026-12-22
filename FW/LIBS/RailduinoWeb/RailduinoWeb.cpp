@@ -15,16 +15,16 @@
 #define WEB_REPLY_MAX 5000       // ms, longest reply
 
 void limitTcpTimeouts() {
-  // 200 + 400 + 800 + 1600 ms, then the connection is closed
+  // 100 + 200 + 400 + 800 ms, then the connection is closed
   if (W5100.getChip() == 55) {
     // Ethernet.setRetransmission...() writes to the W5100 addresses, W5500 has these registers elsewhere
-    uint8_t rtr[2] = {2000 >> 8, 2000 & 0xFF}, rcr = 3;
+    uint8_t rtr[2] = {1000 >> 8, 1000 & 0xFF}, rcr = 3;
     SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
     W5100.write(0x0019, rtr, 2);
     W5100.write(0x001B, &rcr, 1);
     SPI.endTransaction();
   } else {
-    Ethernet.setRetransmissionTimeout(200);
+    Ethernet.setRetransmissionTimeout(100);
     Ethernet.setRetransmissionCount(3);
   }
 }

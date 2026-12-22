@@ -100,10 +100,10 @@ int EthernetUDP::parsePacket()
 {
 	// discard any remaining bytes in the last packet
 	while (_remaining) {
-		// could this fail (loop endlessly) if _remaining > 0 and recv in read fails?
-		// should only occur if recv fails after telling us the data is there, lets
-		// hope the w5100 always behaves :)
-		read((uint8_t *)NULL, _remaining);
+		// When the boundaries of packets are lost, _remaining may be larger than the received data. Waiting for
+		// the rest would block the program until the watchdog reset, so everything received is thrown away and
+		// the next packet starts with its header again.
+		if (read((uint8_t *)NULL, _remaining) <= 0) _remaining = 0;
 	}
 
 	if (Ethernet.socketRecvAvailable(sockindex) > 0) {
