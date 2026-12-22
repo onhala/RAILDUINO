@@ -1,0 +1,101 @@
+/*
+  RailduinoWeb - common parts of the Railduino webserver (relay module FW 2.1 and LED module)
+
+  - buffered output to the client
+  - password (HTTP Basic, user "admin"), only its salted hash is stored in EEPROM
+  - master IP filter: commands (UDP, Modbus TCP) are accepted from one address only
+  - forgotten password is deleted over USB (115200 Bd): "password reset"
+
+  HTTP is not encrypted: the password protects against accidental access and foreign web pages,
+  not against somebody who can listen to the network traffic.
+*/
+#ifndef RAILDUINO_WEB_H
+#define RAILDUINO_WEB_H
+
+#include <Arduino.h>
+#include <Ethernet.h>
+#include <avr/wdt.h>
+
+// print(F()) writes byte by byte and every write is one TCP segment, the main page (30 kB) then took over 7 s
+// without a watchdog reset - inputs and commands were not processed in the meantime.
+class BufferedClient : public Print {
+  public:
+    BufferedClient(EthernetClient& c) : eth(c), len(0), dead(false), born(millis()) {}
+    using Print::write;
+    size_t write(uint8_t b) { buf[len++] = b; if (len == sizeof(buf)) flush(); return 1; }
+    void flush();
+    bool connected() { return eth.connected(); }
+    int available() { return eth.available(); }
+    int read() { return eth.read(); }
+    void stop() { flush(); eth.stop(); }
+  private:
+    EthernetClient& eth;
+    uint8_t buf[128];
+    uint8_t len;
+    bool dead;            // the client does not take the data, the rest is thrown away
+    unsigned long born;
+};
+
+// Call after every Ethernet.begin(): a client which disappeared (computer went to sleep, cable pulled out) must not block
+// the module for the default 32 s, the watchdog would restart it and switch the outputs off after 8 s
+void limitTcpTimeouts();
+// true when a received UDP packet for the port waits in the Ethernet chip
+bool udpDataWaiting(uint16_t port);
+
+#define WEB_PASS_MIN 8
+#define WEB_PASS_MAX 30
+#define WEB_B64_MAX 52        // base64 of "admin:" + 30 characters + terminating zero
+#define WEB_SEC_EEPROM_SIZE 52
+
+class WebSecurity {
+  public:
+    // Loads the settings, eepromAddr = start of WEB_SEC_EEPROM_SIZE free bytes
+    void begin(int eepromAddr);
+    bool passwordSet() { return passSet; }
+
+    // Returns true if commands from this address are accepted
+    bool commandAllowed(IPAddress ip);
+    // Address the commands are accepted from, 0.0.0.0 = any
+    IPAddress masterIP() { return master; }
+
+    // Reads the HTTP request (max. 500 ms), request = first line only
+    bool readRequest(BufferedClient& client, String& request);
+    // Checks the password and handles /password and /security. Returns true if the sketch should process the request.
+    bool authorize(BufferedClient& client, const String& request);
+
+    // Parts of the web page and of /status
+    void printStatus(Print& out);   // "passwordSet":1,...   (without a comma at the end)
+    static void printScript(Print& out);
+    static void printSection(Print& out);
+
+    // Commands from USB - call from loop()
+    void handleUsb();
+
+  private:
+    int addr;
+    bool passSet;
+    byte salt[8];
+    byte hash[32];
+    IPAddress master;
+    IPAddress lastCommandIP;
+    IPAddress lastRejectedIP;
+    unsigned int rejected;
+    byte wrongPasswords;
+    unsigned long lockedSince;
+    char acceptedAuth[WEB_B64_MAX]; // last verified login, so that the slow hash is not computed for every request
+    char authHeader[WEB_B64_MAX];
+    char oldHeader[WEB_B64_MAX];
+    char newHeader[WEB_B64_MAX];
+    bool ownPage;                   // request has header X-Railduino, foreign web pages cannot send it
+
+    bool locked();
+    bool verify(const char* b64);
+    void computeHash(const char* password, byte* out);
+    void savePassword(const char* password);
+    void clearPassword();
+    void saveMaster(IPAddress ip);
+    void reply(BufferedClient& client, const __FlashStringHelper* status, const __FlashStringHelper* text);
+    void changePassword(BufferedClient& client);
+};
+
+#endif
