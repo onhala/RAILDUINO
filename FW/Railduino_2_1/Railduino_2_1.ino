@@ -382,6 +382,7 @@ void resetEthernetModule() {
     digitalWrite(resetPin, HIGH);
     delay(200);
     Ethernet.begin(mac, ethIP, Ethernet.dnsServerIP(), dhcpServer, ethSubnet);
+    limitTcpTimeouts();
     if (useUDPctrl) {
         udpRecv.begin(listenPort);
     }
@@ -1983,6 +1984,7 @@ void setup() {
             digitalWrite(ledPins[0], HIGH);
             dhcpSuccess = Ethernet.begin(mac, dhcpTimeout, dhcpResponseTimeout);
         }
+        limitTcpTimeouts();
         dbgln("Ethernet chip: W5" + String(W5100.getChip() % 10) + "00");
         if (useUDPctrl) {
             udpRecv.begin(listenPort);
