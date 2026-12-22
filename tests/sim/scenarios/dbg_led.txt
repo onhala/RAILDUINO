@@ -1,0 +1,26 @@
+2500 req /password|X-Railduino: 1|X-New: VGFqbmUtSGVzbG8gMQ==
+3200 req /health|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+3700 udp rail3 ao5 100
+3850 udp rail3 ao13 5
+4000 udp rail9 ro1 on
+4150 req /pause?min=5|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+4300 req /pause?min=5|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+4450 req /pause?min=500|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+4600 udp rail3 ao5 0
+4750 udp rail3 ao4 50
+4900 udp rail3 rst
+5050 req /test?c=ao4%207|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+5200 stat x
+5350 req /log?since=0|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+5550 req /pause?min=0|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+5750 stat x
+5900 req /log?since=20|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+6100 req /health|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+6300 req /debug|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+6700 req /|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+6730 vanish x
+13230 stat x
+13380 udp rail3 ao5 100
+13530 req /health|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+13930 req /reboot|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+16430 req /health|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==

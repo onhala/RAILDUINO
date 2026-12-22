@@ -1,0 +1,213 @@
+#include <math.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+
+#include <stdlib.h>
+#include <string.h>
+#include "sim_avr.h"
+#include "sim_elf.h"
+#include "sim_hex.h"
+#include "sim_irq.h"
+#include "avr_ioport.h"
+#include "avr_spi.h"
+#include "avr_uart.h"
+#include "avr_eeprom.h"
+#include "avr_adc.h"
+static avr_t*A; typedef unsigned char u8;
+static double ms(){return A->cycle/16000.0;}
+static const char inm[24][3]={"C3","C5","C7","A6","A4","A2","A0","A3","A1","D0","D1","D2","C1","D7","G1","L7","L5","L3","L1","K7","K6","K5","K4","K3"};
+static const char rel[12][3]={"C0","C2","C4","C6","A7","A5","G2","G0","L6","L4","L2","L0"};
+static const char lss[4][3]={"H6","B5","B6","D3"};
+static avr_irq_t*pinirq(const char*p){return avr_io_getirq(A,AVR_IOCTL_IOPORT_GETIRQ(p[0]),p[1]-'0');}
+static void out(avr_irq_t*i,uint32_t v,void*n){static int last[64];static int init;if(!init){memset(last,-1,sizeof last);init=1;}
+  static char names[64][8];static int nn;int k;for(k=0;k<nn;k++)if(!strcmp(names[k],n))break;if(k==nn)strcpy(names[nn++],n);
+  if(last[k]!=(int)v){ if(!(last[k]==-1&&v==0))printf("%9.1f  PIN %s=%d\n",ms(),(char*)n,v);last[k]=v;}}
+/* W5500 */
+static u8 com[256],sr[8][256],tx[8][2048],rx[8][2048];static uint16_t rxw[8],rxc[8],txc[8];
+static int uout=-1,lan=1;static int cs=1,fp;static u8 h[3];static uint16_t ad;static double dhcpfrom=0;static int ping=1;
+static u8 cap[200000];static int capn;static double hstart;static int httpsock=-1;static long sends;
+static uint16_t g16(u8*p){return p[0]<<8|p[1];}static void s16(u8*p,uint16_t v){p[0]=v>>8;p[1]=v;}
+static void push(int s,const u8*d,int n){for(int i=0;i<n;i++)rx[s][rxw[s]++&2047]=d[i];}
+static void udpin(int s,u8*ip,int port,const u8*d,int n){u8 H[8]={ip[0],ip[1],ip[2],ip[3],port>>8,port,n>>8,n};push(s,H,8);push(s,d,n);}
+static u8 CIP[4]={192,168,50,10};static u8 GW[4]={192,168,50,1},ME[4]={192,168,50,21};
+static void dhcp(int s,u8*d,int n){u8 r[300]={2,1,6,0};memcpy(r+4,d+4,4);memcpy(r+16,ME,4);memcpy(r+20,GW,4);memcpy(r+28,d+28,16);
+ r[236]=0x63;r[237]=0x82;r[238]=0x53;r[239]=0x63;int t=0;for(int i=240;i<n&&d[i]!=255;){if(d[i]==0){i++;continue;}if(d[i]==53)t=d[i+2];i+=2+d[i+1];}
+ u8 o[]={53,1,t==1?2:5,54,4,192,168,50,1,51,4,0,0,14,16,1,4,255,255,255,0,3,4,192,168,50,1,6,4,192,168,50,1,255};memcpy(r+240,o,sizeof o);
+ printf("%9.1f  DHCP msg %d %s\n",ms(),t,ms()>=dhcpfrom?"answered":"ignored");if(ms()>=dhcpfrom)udpin(s,GW,67,r,240+sizeof o);}
+static u8 rt[2];static int vanish=-1;static double vanT[8];static int bridge=0,bfd[8]={-1,-1,-1,-1,-1,-1,-1,-1},lfd=-1;static int quiet=0;static long httpDone=0;static char httpLast[64];static u8 sh[8][2];static void cmd(int s,u8 c){u8*r=sr[s];
+ if(c==1){r[3]=(r[0]&15)==1?0x13:(r[0]&15)==2?0x22:0x32;rxw[s]=rxc[s]=txc[s]=0;s16(sh[s],0);s16(r+0x24,0);s16(r+0x28,0);}
+ else if(c==2)r[3]=0x14;else if(c==8){if(bfd[s]>=0){close(bfd[s]);bfd[s]=-1;}if(s==httpsock&&quiet){httpDone++;cap[capn]=0;strncpy(httpLast,(char*)cap,40);httpsock=-1;}if(s==httpsock){printf("%9.1f  HTTP done %d bytes, %ld sends, %.0f ms\n",ms(),capn,sends,ms()-hstart);static int hn;char fnm[40];sprintf(fnm,"http%02d.out",hn++);{cap[capn]=0;char*b=strstr((char*)cap,"\r\n\r\n");printf("            <- %.40s | %.150s\n",strtok(strdup((char*)cap),"\r\n"),b?b+4:"");}FILE*f=fopen(fnm,"w");fwrite(cap,1,capn,f);fclose(f);httpsock=-1;}r[3]=0;}
+ else if(c==0x10){if(bfd[s]>=0){close(bfd[s]);bfd[s]=-1;}if(s==httpsock)httpsock=-1;r[3]=0;}else if(c==0x40)rxc[s]=g16(r+0x28);
+ else if(c==0x20&&s==vanish&&(r[0]&15)==1){double t=0,rt0=g16(com+0x19)/10.0;for(int k=0;k<=com[0x1b];k++)t+=rt0*(1<<k)>6553.5?6553.5:rt0*(1<<k);vanT[s]=ms()+t;printf("%9.1f  lost data, RTR=%d RCR=%d, close in %.0f ms\n",ms(),g16(com+0x19),com[0x1b],t);}
+ else if(c==0x20){uint16_t w=g16(sh[s]);int n=(uint16_t)(w-txc[s]);u8 b[2048];for(int i=0;i<n;i++)b[i]=tx[s][(txc[s]+i)&2047];txc[s]=w;r[2]|=0x10;
+  if((r[0]&15)==1&&bfd[s]>=0){fcntl(bfd[s],F_SETFL,0);write(bfd[s],b,n);fcntl(bfd[s],F_SETFL,O_NONBLOCK);}
+  else if((r[0]&15)==1){if(n<60&&(httpsock<0||s!=httpsock)&&capn<2000){printf("%9.1f  TCP TX ",ms());for(int i=0;i<n;i++)printf("%02x ",b[i]);puts("");}memcpy(cap+capn,b,n);if(capn<190000)capn+=n;sends++;}
+  else if((r[0]&15)==3){if(ping){b[0]=0;u8 H[6]={192,168,50,1,0,n};push(s,H,6);push(s,b,n);}else r[2]|=0;}
+  else if(g16(r+0x10)==67)dhcp(s,b,n);
+  else{if(uout>=0&&lan&&getenv("UDPOUT")){struct sockaddr_in q={0};q.sin_family=AF_INET;q.sin_addr.s_addr=htonl(0x7f000001);q.sin_port=htons(atoi(getenv("UDPOUT")));sendto(uout,b,n,0,(void*)&q,sizeof q);}printf("%9.1f  TX src=%d.%d.%d.%d dst=%d.%d.%d.%d:%d len=%d '",ms(),com[15],com[16],com[17],com[18],r[12],r[13],r[14],r[15],g16(r+0x10),n);for(int i=0;i<n;i++)b[i]>=32&&b[i]<127?putchar(b[i]):printf("\\x%02x",b[i]);puts("'");}}
+}
+static char usbs[100];static int usbp=-1;static double usbt;
+static u8 *mem(int wr){int b=h[2]>>3;if(b==0)return com+(ad&255);int s=b>>2,k=b&3;
+ if(k==1){u8*r=sr[s];int a_=ad&255;if(a_==0x24||a_==0x25){if(wr)return sh[s]+(a_&1);s16(rt,txc[s]);return rt+(a_&1);}if(!wr){if(vanish==s&&vanT[s]&&ms()>vanT[s]){r[3]=0;r[2]|=8;vanT[s]=0;vanish=-1;if(!quiet)printf("%9.1f  socket %d closed by timeout\n",ms(),s);if(s==httpsock)httpsock=-1;}s16(r+0x20,2048);s16(r+0x26,rxw[s]-rxc[s]);r[1]=0;}return r+(ad&255);}
+ return k==2?tx[s]+(ad&2047):rx[s]+(ad&2047);}
+static void spi(avr_irq_t*i,uint32_t v,void*p){u8 o=0;if(!cs){if(fp<3){h[fp]=v;o=fp+1;if(fp==2)ad=h[0]<<8|h[1];}
+  else{int wr=h[2]>>2&1;u8*m=mem(wr);if(wr){int b=h[2]>>3;if(b==0&&ad==0&&(v&0x80)){memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;}
+     else if(b==0&&ad==0x39);else if((b&3)==1&&(ad&255)==1)cmd(b>>2,v);else if((b&3)==1&&(ad&255)==2)*m&=~v;else *m=v;}else o=*m;ad++;}fp++;}
+  avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_SPI_GETIRQ(0),SPI_IRQ_INPUT),o);}
+static void csn(avr_irq_t*i,uint32_t v,void*p){cs=v;if(!v)fp=0;}
+static char ub[256];static int un;static void ser(avr_irq_t*i,uint32_t v,void*p){if(v=='\n'){ub[un]=0;printf("%9.1f  RS485 '%s'\n",ms(),ub);un=0;}else if(v!='\r'&&un<250)ub[un++]=v;}
+static void ser0(avr_irq_t*i,uint32_t v,void*p){static char b[256];static int n;if(v=='\n'){b[n]=0;printf("%9.1f  USB '%s'\n",ms(),b);n=0;}else if(v!='\r'&&n<250)b[n++]=v;}
+
+// ---------------- 1-Wire slaves
+typedef struct{u8 rom[8];int bus,on;double t,vad,vs;int st,nb;u8 cur,sel;u8 out[12];int no,bo;int sr;u8 page,adsel;double lowTill;u8 sp[9];}OW;
+static OW ow[8];static int now_=0;static u8 crc8(u8*p,int n){u8 c=0;while(n--){u8 b=*p++;for(int i=8;i;i--){u8 m=(c^b)&1;c>>=1;if(m)c^=0x8c;b>>=1;}}return c;}
+static void owScratch(OW*o){int v=(int)floor(o->t*16+.5);o->sp[0]=v;o->sp[1]=v>>8;o->sp[2]=0x4b;o->sp[3]=0x46;o->sp[4]=0x7f;o->sp[5]=0xff;o->sp[6]=0x0c;o->sp[7]=0x10;}
+static void owPage(OW*o,int pg){memset(o->sp,0,9);if(pg==0){int v=(int)floor(o->t*32+.5)<<3;o->sp[0]=0x0b;o->sp[1]=v;o->sp[2]=v>>8;int u=(int)((o->adsel?5.0:o->vad)*100+.5);o->sp[3]=u;o->sp[4]=u>>8;int c=(int)(o->vs/0.0002441+.5);o->sp[5]=c;o->sp[6]=c>>8;}}
+static void owSend(OW*o,u8*d,int n){memcpy(o->out,d,n);o->no=n*8;o->bo=0;o->st=9;}
+static void owByte(OW*o,u8 b){
+ if(o->st==1){ // rom command
+  if(b==0xf0){o->st=2;o->nb=0;o->sr=0;}else if(b==0x55){o->st=3;o->nb=0;o->sel=1;}else if(b==0xcc)o->st=4;else if(b==0x33){owSend(o,o->rom,8);}else o->st=0;}
+ else if(o->st==3){if(b!=o->rom[o->nb])o->sel=0;if(++o->nb==8)o->st=o->sel?4:0;}
+ else if(o->st==4){ // function
+  if(o->rom[0]==0x28){if(b==0xbe){owScratch(o);o->sp[8]=crc8(o->sp,8);owSend(o,o->sp,9);}else if(b==0x4e){o->st=5;o->nb=3;}else o->st=0;}
+  else{if(b==0xb8||b==0x48)o->st=6;else if(b==0xbe)o->st=7;else if(b==0x4e)o->st=8;else o->st=0;}}
+ else if(o->st==5){if(--o->nb==0)o->st=0;}
+ else if(o->st==6)o->st=0;
+ else if(o->st==7){owPage(o,b);o->sp[8]=crc8(o->sp,8);owSend(o,o->sp,9);}
+ else if(o->st==8){o->page=b;o->st=10;}
+ else if(o->st==10){if(o->page==0)o->adsel=!(b&8)?0:1;o->st=0;}
+}
+static void owStep(void){static int prev[8],lev[8];static double fall[8];static u8 bitn[8];double us=A->cycle/16.0;u8 d=A->data[0x107],p=A->data[0x108];
+ static u8 pd,pp_;static double nextT=0;if(d==pd&&p==pp_&&us<nextT)return;pd=d;pp_=p;nextT=us+5;
+ for(int bus=0;bus<3;bus++){int m=(d>>bus&1)&&!(p>>bus&1);
+  if(m!=prev[bus]){prev[bus]=m;if(m){fall[bus]=us;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on)continue;
+     if(o->st==9){int bit=o->bo<o->no?o->out[o->bo>>3]>>(o->bo&7)&1:1;if(!bit)o->lowTill=us+30;}
+     else if(o->st==2&&o->sr<2){int bit=o->rom[o->nb>>3]>>(o->nb&7)&1;if(o->sr==1)bit=!bit;if(!bit)o->lowTill=us+30;}}}
+   else{double L=us-fall[bus];for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on)continue;
+     if(L>=400){o->st=1;o->nb=0;o->cur=0;bitn[i]=0;o->lowTill=-(us+30);continue;}
+     int bit=L<15;
+     if(o->st==9){if(++o->bo>=o->no&&o->no<0)o->st=0;continue;}
+     if(o->st==2){if(o->sr<2)o->sr++;else{int my=o->rom[o->nb>>3]>>(o->nb&7)&1;if(bit!=my)o->st=0;else if(++o->nb==64)o->st=4;o->sr=0;}continue;}
+     if(o->st==0)continue;
+     o->cur=o->cur>>1|(bit?0x80:0);if(++bitn[i]==8){bitn[i]=0;u8 b=o->cur;o->cur=0;owByte(o,b);}}}}
+  int low=m;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on)continue;if(o->lowTill<0&&us>-o->lowTill)o->lowTill=us+120;if(o->lowTill>us)low=1;}
+  if(lev[bus]!=!low+1){lev[bus]=!low+1;avr_raise_irq(pinirq(bus==0?"K0":bus==1?"K1":"K2"),!low);}}}
+static void owAdd(const char*hex,int bus,double t,double vad,double vs){OW*o=ow+now_++;memset(o,0,sizeof*o);for(int i=0;i<7;i++){unsigned x;sscanf(hex+2*i,"%2x",&x);o->rom[i]=x;}o->rom[7]=crc8(o->rom,7);o->bus=bus;o->on=1;o->t=t;o->vad=vad;o->vs=vs;}
+// ---------------- wires on the desk
+static int wire[24][3],ext24[24],loop_=0;static double inV[2]={0,0};
+static double anaV[16];static u8 adH;static uint8_t adch(struct avr_t*a,avr_io_addr_t ad,void*p){return a->data[0x79]=adH;}
+static uint8_t adcl(struct avr_t*a,avr_io_addr_t ad,void*p){int ch=(a->data[0x7c]&7)|(a->data[0x7b]&8);int v=(int)(anaV[ch]/5.0*1023+.5);if(v>1023)v=1023;adH=v>>8;a->data[0x78]=v;a->data[0x79]=v>>8;return v;}
+#define EXT(p,val) avr_raise_irq(pinirq(p),val)
+static int refresh_=0;
+// Levels from outside, needed after every reset: simavr forgets them and ignores an unchanged level
+static void lvl(const char*p,int v){EXT(p,!v);EXT(p,v);}
+static void pins(int addr){for(int i=0;i<24;i++)lvl(inm[i],1);lvl("F3",!(addr&1));lvl("F2",!(addr>>1&1));lvl("F1",!(addr>>2&1));lvl("F0",!(addr>>3&1));lvl("F4",0);lvl("F5",1);lvl("K0",1);refresh_=1;}
+#include <signal.h>
+int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] */
+ signal(SIGPIPE,SIG_IGN);setvbuf(stdout,0,_IOLBF,0);int addr=atoi(v[2]);double end=atof(v[3]);unsigned la=strtoul(v[5],0,16);
+ A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
+ elf_firmware_t f={0};if(strstr(v[1],".bin")){FILE*q=fopen(v[1],"r");fread(A->flash,1,262144,q);A->codeend=A->flashend;A->pc=A->reset_pc=0x3e000;}else if(strstr(v[1],".hex")){uint32_t dz,st;u8*d=read_ihex_file(v[1],&dz,&st);memcpy(A->flash+st,d,dz);A->codeend=A->flashend;A->pc=0;}else{elf_read_firmware(v[1],&f);avr_load_firmware(A,&f);A->frequency=16000000;}
+ A->avcc=A->aref=A->vcc=5000;
+ {FILE*q=fopen(getenv("BOOT"),"r");memset(A->flash+0x3e000,255,0x2000);fread(A->flash+0x3e000,1,0x2000,q);fclose(q);A->codeend=A->flashend;A->reset_pc=0x3e000;A->pc=0x3e000;}
+ u8*newfw=0;int newn=0;if(getenv("NEWFW")){newfw=malloc(262144);FILE*q=fopen(getenv("NEWFW"),"r");newn=fread(newfw,1,262144,q);fclose(q);}
+ if(getenv("IMG")){FILE*q=fopen(getenv("IMG"),"r");fread(A->flash,1,0x3e000,q);fclose(q);}
+ int cuts[20],nc=0,ci=0,fast=getenv("FAST")!=0;if(getenv("CUT")){char*q=getenv("CUT"),*w;for(;;){int x=strtol(q,&w,10);if(w==q)break;cuts[nc++]=x;q=*w?w+1:w;}}
+ double cutms=getenv("CUTMS")?atof(getenv("CUTMS")):0;srand(getenv("SEED")?atoi(getenv("SEED")):1);
+ long spmn=0;uint64_t busy=0;int rww=0,viol=0,copierSeen=0,done=0,erased[1024];memset(erased,0,sizeof erased);int unerased=0;
+ u8 ee[4096];memset(ee,255,4096);FILE*e=strcmp(v[4],"-")?fopen(v[4],"r"):0;if(e){fread(ee,1,4096,e);fclose(e);}
+ avr_eeprom_desc_t ed={ee,0,4096};avr_ioctl(A,AVR_IOCTL_EEPROM_SET,&ed);
+ uint32_t fl=0;for(char*q="03";*q;q++){avr_ioctl(A,AVR_IOCTL_UART_GET_FLAGS(*q),&fl);fl=0;avr_ioctl(A,AVR_IOCTL_UART_SET_FLAGS(*q),&fl);}
+ avr_irq_register_notify(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('3'),UART_IRQ_OUTPUT),ser,0);
+ avr_irq_register_notify(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('0'),UART_IRQ_OUTPUT),ser0,0);
+ avr_irq_register_notify(avr_io_getirq(A,AVR_IOCTL_SPI_GETIRQ(0),SPI_IRQ_OUTPUT),spi,0);
+ avr_irq_register_notify(pinirq("B4"),csn,0);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;
+ static char nm[20][8];for(int i=0;i<12;i++){sprintf(nm[i],"ro%d",i+1);avr_irq_register_notify(pinirq(rel[i]),out,nm[i]);}
+ for(int i=0;i<4;i++){sprintf(nm[12+i],"lo%d",i+1);avr_irq_register_notify(pinirq(lss[i]),out,nm[12+i]);}
+ int di[24];for(int i=0;i<24;i++)di[i]=1;
+ struct{double t;char k[8];char a[420];}ev[400];int ne=0,ie=0;FILE*s=fopen(v[6],"r");char ln[500];
+ while(s&&fgets(ln,500,s)){ln[strcspn(ln,"\n")]=0;if(sscanf(ln,"%lf %7s %419[^\n]",&ev[ne].t,ev[ne].k,ev[ne].a)>=2)ne++;}
+ for(int i=0;i<ne;i++){if(!strcmp(ev[i].k,"dhcp"))dhcpfrom=atof(ev[i].a);if(!strcmp(ev[i].k,"noping"))ping=0;}
+ for(int i=0;i<24;i++)EXT(inm[i],1);EXT("F3",!(addr&1));EXT("F2",!(addr>>1&1));EXT("F1",!(addr>>2&1));EXT("F0",!(addr>>3&1));EXT("F4",0);EXT("F5",1);EXT("K0",1);
+ double last=0,mx=0;long loops=0;unsigned sp=0x21ff,hp=0;double wd=ms();
+ unsigned hb=0;avr_flashaddr_t pp=0;
+ if(c>8){bridge=atoi(v[8]);lfd=socket(AF_INET,SOCK_STREAM,0);int one=1;setsockopt(lfd,SOL_SOCKET,SO_REUSEADDR,&one,4);struct sockaddr_in sa={0};sa.sin_family=AF_INET;sa.sin_port=htons(bridge);sa.sin_addr.s_addr=htonl(0x7f000001);bind(lfd,(void*)&sa,sizeof sa);listen(lfd,20);fcntl(lfd,F_SETFL,O_NONBLOCK);}
+ unsigned bt=0;int us=socket(AF_INET,SOCK_DGRAM,0),uc=socket(AF_INET,SOCK_DGRAM,0);uout=us;
+ {struct sockaddr_in q={0};q.sin_family=AF_INET;q.sin_addr.s_addr=htonl(0x7f000001);int up=getenv("UDPIN")?atoi(getenv("UDPIN")):0;if(up){q.sin_port=htons(up);bind(us,(void*)&q,sizeof q);fcntl(us,F_SETFL,O_NONBLOCK);q.sin_port=htons(up+1);bind(uc,(void*)&q,sizeof q);fcntl(uc,F_SETFL,O_NONBLOCK);}
+  if(getenv("LOOP"))loop_=1;if(getenv("OWD")){owAdd("28ff641e8216",strcmp(getenv("OWD"),"led")?0:1,21.5,0,0);owAdd("28a1b2c3d401",strcmp(getenv("OWD"),"led")?0:2,19.25,0,0);owAdd("26112233445500",strcmp(getenv("OWD"),"led")?0:2,22.75,2.51,0.01);}}
+ const char*E_ADBG=getenv("ADBG");const char*E_PCS=getenv("PCS");const char*E_SNAP=getenv("SNAP");const char*E_SNAPEND=getenv("SNAPEND");const char*E_SPMLOG=getenv("SPMLOG");const char*E_STOPOK=getenv("STOPOK");const char*E_UDPIN=getenv("UDPIN");const char*E_VEC=getenv("VEC");
+ while(ms()<end){
+  if(bridge&&(++bt&4095)==0){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80)break;if(q<8){int f=lan?accept(lfd,0,0):-1;if(f>=0){bfd[q]=f;fcntl(f,F_SETFL,O_NONBLOCK);sr[q][3]=0x17;u8 pc[4]={192,168,50,50};memcpy(sr[q]+0x0c,pc,4);}}
+   {u8 d[600];struct sockaddr_in f;socklen_t fl_=sizeof f;int n;static int UI=-1;if(UI<0)UI=E_UDPIN!=0;if(UI){while((n=recvfrom(us,d,600,0,(void*)&f,&fl_))>0){if(lan)for(q=0;q<8;q++)if(sr[q][3]==0x22&&g16(sr[q]+4)==44444&&(uint16_t)(rxw[q]-rxc[q])<1400)udpin(q,CIP,5000,d,n);}
+    while((n=recvfrom(uc,d,599,0,(void*)&f,&fl_))>0){d[n]=0;char k[20]="";double x=0,y=0;sscanf((char*)d,"%19s %lf %lf",k,&x,&y);printf("%9.1f  CONTROL %s\n",ms(),d);
+     if(!strcmp(k,"di"))ext24[(int)x-1]=y;else if(!strcmp(k,"temp"))ow[(int)x].t=y;else if(!strcmp(k,"ow"))ow[(int)x].on=y;else if(!strcmp(k,"loop"))loop_=x;else if(!strcmp(k,"lan"))lan=x,ping=x;else if(!strcmp(k,"adc"))inV[(int)x]=y;else if(!strcmp(k,"power")){sendto(uc,"ok",2,0,(void*)&f,fl_);goto powercut;}
+     else if(!strcmp(k,"cut")){ci=0;nc=1;cuts[0]=spmn+x;}sendto(uc,"ok",2,0,(void*)&f,fl_);}}}
+   for(q=0;q<8;q++)if(bfd[q]>=0&&(uint16_t)(rxw[q]-rxc[q])<1000){u8 d[1000];int n=read(bfd[q],d,1000);if(n>0)push(q,d,n);else if(n==0&&sr[q][3]==0x17)sr[q][3]=0x1c;}}
+  while(ie<ne&&ev[ie].t<=ms()){char*a=ev[ie].a,*k=ev[ie].k;int n,x;
+   if(!strcmp(k,"di")){sscanf(a,"%d %d",&n,&x);EXT(inm[n-1],!x);}
+   else if(!strcmp(k,"udp")){for(int q=0;q<8;q++)if(sr[q][3]==0x22&&g16(sr[q]+4)==44444){u8 mi[4]={192,168,50,10};memcpy(mi,CIP,4);udpin(q,mi,5000,(u8*)a,strlen(a));printf("%9.1f  RX '%s'\n",ms(),a);break;}else if(q==7)printf("%9.1f  RX LOST (no socket) '%s'\n",ms(),a);}
+   else if(!strcmp(k,"adc")){sscanf(a,"%d %d",&n,&x);avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_ADC_GETIRQ,ADC_IRQ_ADC0+n),x);}
+   else if(!strcmp(k,"mb")){for(int q=0;q<8;q++)if((sr[q][3]==0x14||sr[q][3]==0x17)&&g16(sr[q]+4)==502){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);u8 d[300];int n=0,o,x;while(sscanf(a,"%x%n",&x,&o)==1){d[n++]=x;a+=o;}push(q,d,n);printf("%9.1f  MB RX %d bytes sock %d\n",ms(),n,q);break;}}
+   else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
+   else if(!strcmp(k,"vanish")){for(int q=0;q<8;q++)if(q==httpsock)vanish=q;printf("%9.1f  client vanished (sock %d)\n",ms(),vanish);}
+   else if(!strcmp(k,"usb")){usbp=0;strcpy(usbs,a);strcat(usbs,"\n");}
+   else if(!strcmp(k,"req")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);char rq[900]="GET ",*w=rq+4,*z=a;int first=1;for(;*z;z++){if(*z=='|'){w+=sprintf(w,first?" HTTP/1.1\r\nHost: x\r\n":"\r\n");first=0;}else *w++=*z;}w+=sprintf(w,first?" HTTP/1.1\r\n\r\n":"\r\n\r\n");push(q,(u8*)rq,w-rq);httpsock=q;capn=0;sends=0;hstart=ms();printf("%9.1f  REQ %s\n",ms(),a);break;}if(q==8)printf("%9.1f  no LISTEN 80 socket\n",ms());}
+   else if(!strcmp(k,"http")){for(int q=0;q<8;q++)if(sr[q][3]==0x14){sr[q][3]=0x17;char rq[300];sprintf(rq,"GET %s HTTP/1.1\r\nHost: 192.168.50.21\r\n\r\n",a);push(q,(u8*)rq,strlen(rq));httpsock=q;capn=0;sends=0;hstart=ms();break;}else if(q==7)printf("%9.1f  no LISTEN socket\n",ms());}
+   else if(!strcmp(k,"stat")){printf("%9.1f  pc=%x\n",ms(),A->pc);printf("%9.1f  STAT loops=%ld maxgap=%.1f ms minSP=0x%04x heapEnd=0x%04x ao1OCR=%d ao2OCR=%d\n",ms(),loops,mx,sp,hb,A->data[0x9c]|A->data[0x9d]<<8,A->data[0x9a]|A->data[0x9b]<<8);mx=0;loops=0;}
+   ie++;}
+  if(usbp>=0&&ms()>usbt+0.2){if(usbs[usbp]){avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('0'),UART_IRQ_INPUT),(u8)usbs[usbp++]);usbt=ms();}else usbp=-1;}
+  if(now_)owStep();
+  if((bt&255)==0&&E_UDPIN){static int pv[24];int q[24];const char*P[]={"C0","C2","C4","C6","A7","A5","G2","G0","L6","L4","L2","L0"};
+   #define OUTP(a) (A->data[(a)[0]=='A'?0x22:(a)[0]=='C'?0x28:(a)[0]=='G'?0x34:0x10b]>>((a)[1]-'0')&1)
+   int ro[12],ho[4];for(int i=0;i<12;i++)ro[i]=OUTP(P[i]);
+   // high-side: pins 5 E3 (OC3A), 6 H3 (OC4A), 7 H4 (OC4B), 8 H5 (OC4C)
+   {int en[4]={A->data[0x90]>>7&1,A->data[0xa0]>>7&1,A->data[0xa0]>>5&1,A->data[0xa0]>>3&1},oc[4]={A->data[0x98],A->data[0xa8],A->data[0xaa],A->data[0xac]},pt[4]={A->data[0x2e]>>3&1,A->data[0x102]>>3&1,A->data[0x102]>>4&1,A->data[0x102]>>5&1};
+    double ph=fmod(ms(),2.04)/2.04*255;for(int i=0;i<4;i++)ho[i]=en[i]?ph<oc[i]:pt[i];}
+   for(int i=0;i<24;i++)q[i]=ext24[i];
+   if(loop_){for(int i=0;i<9;i++)q[i]|=ro[i];q[9]|=ho[0];q[10]|=ho[1];q[11]|=ho[2];q[12]|=ro[9];q[13]|=ro[10];q[14]|=ro[11];q[15]|=ho[3];for(int i=0;i<8;i++)q[16+i]|=ro[i];}
+   if(loop_==2)q[4]=0; // a broken wire
+   if(refresh_){refresh_=0;for(int i=0;i<24;i++)pv[i]=0;}for(int i=0;i<24;i++)if(q[i]!=pv[i]){pv[i]=q[i];EXT(inm[i],!q[i]);}
+   double a1=(A->data[0x90]>>3&1)?A->data[0x9c]/255.0:(A->data[0x2e]>>5&1),a2=(A->data[0x90]>>5&1)?A->data[0x9a]/255.0:(A->data[0x2e]>>4&1);
+   static double f1,f2;f1+=(a1*5000-f1)*.05;f2+=(a2*5000-f2)*.05;static int cnt;if((++cnt&63)==0){if(E_ADBG&&(cnt&0xffff)==0)printf("AD %f %f f %f %f tccr3a %x ocr %x %x loop %d\n",a1,a2,f1,f2,A->data[0x90],A->data[0x9c],A->data[0x9a],loop_);A->io[0x78-0x20].r.c=adcl;A->io[0x79-0x20].r.c=adch;anaV[10]=loop_?f1/1000:inV[0]/2;anaV[9]=loop_?f2/1000:inV[1]/2;}
+  }
+  {static int inCopy=0;unsigned pc=A->pc;
+   if(pc==0x3bb00&&!inCopy){inCopy=1;printf("%9.1f  COPIER starts\n",ms());if(!copierSeen++&&E_SNAP){FILE*q=fopen(E_SNAP,"w");fwrite(A->flash,1,0x3e000,q);fclose(q);if(E_SNAPEND)break;}}
+   if(rww&&pc<0x3e000&&viol++<5)printf("%9.1f  !!! code at %x runs while flash is being written\n",ms(),pc);
+   if(busy){if(A->cycle>=busy){busy=0;A->data[0x57]&=~1;}else A->data[0x57]|=1;}
+   if(A->flash[pc]==0xe8&&A->flash[pc+1]==0x95){int m=A->data[0x57]&0x3f;unsigned z=A->data[30]|A->data[31]<<8|A->data[0x5b]<<16;
+     if(pc<0x3e000){printf("%9.1f  !!! SPM from application %x\n",ms(),pc);break;}
+     if(busy)printf("%9.1f  !!! SPM while busy\n",ms());
+     if(m==3||m==5){spmn++;if(z<0x3bb00&&E_SPMLOG)printf("%9.1f  SPM %ld %s page %d\n",ms(),spmn,m==3?"erase":"write",z>>8);
+       if(z>=0x3c000)printf("%9.1f  !!! boot section written %x\n",ms(),z);
+       if(m==3)erased[z>>8]=1;else if(!erased[z>>8]){unerased++;printf("%9.1f  !!! page %d written without erase\n",ms(),z>>8);}else erased[z>>8]=0;}
+     int doCut=(m==3||m==5)&&ci<nc&&spmn==cuts[ci];u8 before[256];if(doCut)memcpy(before,A->flash+(z&~255),256);
+     avr_run(A);
+     if(m==3||m==5){busy=A->cycle+72000;rww=1;}if(m==0x11)rww=0;
+     if(doCut){ci++;int part=rand()%3;if(part)for(int i=0;i<256;i++){u8*f=A->flash+(z&~255)+i;*f=part==1?(rand()&1?*f:before[i]):((*f&before[i])|(rand()&(*f^before[i])));}
+       printf("%9.1f  POWER CUT at %s of page %d (part %d)\n",ms(),m==3?"erase":"write",z>>8,part);goto powercut;}
+     continue;}
+   if(cutms&&ms()>cutms){cutms=0;printf("%9.1f  POWER CUT in time\n",ms());
+     powercut:for(int i=0x200;i<0x2200;i++)A->data[i]=rand();memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;for(int q=0;q<8;q++)if(bfd[q]>=0){close(bfd[q]);bfd[q]=-1;}
+     if(E_UDPIN)usleep(300000);avr_reset(A);A->data[0x5b]=A->data[0x5c]=0;A->pc=0x3e000;A->reset_pc=0x3e000;busy=rww=0;inCopy=0;pp=0;pins(addr);continue;}
+   if(fast&&!busy&&pc>=0x3e000&&A->sreg[7]&&(A->data[0x60]&0x40)&&!rww){A->cycle+=16000;}
+   if(pc==0&&inCopy)inCopy=0;
+   if(pc==0x3e000&&pp<0x3e000&&pp)printf("%9.1f  CHIP RESET (from %x)\n",ms(),pp);
+   if(newfw&&!done&&(bt&1023)==0){for(int q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80&&pc<0x3b000){static double t0=0;if(!t0)t0=ms();if(ms()-t0>200){done=1;}break;}
+     if(done){int d=memcmp(A->flash,newfw,newn);unsigned mg=A->flash[0x3bf00]|A->flash[0x3bf01];printf("%9.1f  WEB RUNS: firmware %s, record %s, cuts %d\n",ms(),d?"DIFFERENT":"NEW",mg==0x5244||mg?"PENDING":"cleared",ci);if(E_STOPOK)break;}}
+   bt+=bridge?0:1;}
+  if(E_PCS&&(bt&0x7ffff)==0)printf("%9.1f pc %x cyc %llu\n",ms(),A->pc,(unsigned long long)A->cycle);
+  {static unsigned q1;if(E_VEC&&A->pc>0&&A->pc<0xe4&&(A->pc&3)==0&&A->pc!=0x5c&&A->pc!=0x30)printf("%9.1f vector %d from %x\n",ms(),A->pc/4,q1);if(E_VEC&&A->pc>=0x3e000&&q1<0x3e000)printf("%9.1f boot from %x\n",ms(),q1);q1=A->pc;}
+  {static unsigned rg[256];static int ri,dn;rg[ri++&255]=A->pc;if(E_VEC&&!dn&&A->pc>=0x1d000&&A->pc<0x3bb00){dn=1;for(int i=0;i<256;i++)printf("%x ",rg[(ri+i)&255]);printf("\nsp %x\n",A->data[0x5d]|A->data[0x5e]<<8);}}
+  int st=avr_run(A);if(st==cpu_Done||st==cpu_Crashed){printf("%9.1f CRASH state %d pc=%x\n",ms(),st,A->pc);break;}
+  if(A->pc==0&&pp&&pp<0x3bb00){printf("%9.1f  RESET (pc=0 from %x)\n",ms(),pp);}
+  if(A->pc==0x3e000&&pp&&pp<0x3e000){printf("%9.1f  CHIP RESET\n",ms());pins(addr);}
+  pp=A->pc;
+  if(A->pc==la){double t=ms();if(last&&t-last>mx)mx=t-last;last=t;loops++;}
+  unsigned S=A->data[0x5d]|A->data[0x5e]<<8;if(S<sp&&S>0x200&&ms()>1)sp=S;
+  if(c>7&&v[7][0]!=48){unsigned b=strtoul(v[7],0,16);unsigned q=A->data[b]|A->data[b+1]<<8;if(q>hb&&q<0x2200)hb=q;}
+ }
+ avr_eeprom_desc_t g={0,0,4096};g.ee=ee;avr_ioctl(A,AVR_IOCTL_EEPROM_GET,&g);FILE*o=fopen("ee.out","w");fwrite(g.ee,1,4096,o);fclose(o);
+ printf("%9.1f  END spm=%ld viol=%d\n",ms(),spmn,viol);}
