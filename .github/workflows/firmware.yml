@@ -1,0 +1,46 @@
+name: firmware
+# Překlad firmwarů a testy v simulátoru. Nic nepublikuje, dokumentaci má na starosti ci.yml.
+on:
+  pull_request:
+    paths:
+      - 'FW/**'
+      - 'tests/**'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  simulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SIM: docker run --rm -v ${{ github.workspace }}:/repo railduino-sim
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prostředí
+        timeout-minutes: 10
+        run: docker build -t railduino-sim tests/sim
+      - name: Překlad a kontrola velikosti
+        timeout-minutes: 10
+        run: $SIM build
+      - name: Scénáře
+        timeout-minutes: 20
+        run: $SIM scenarios
+      - name: Náhodné vstupy
+        timeout-minutes: 10
+        run: $SIM fuzz 20000 1
+      - name: Výpisy při chybě
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulator-logs
+          path: |
+            tests/sim/out/*.log
+            tests/sim/out/run/*/log
+          if-no-files-found: ignore
+          retention-days: 7

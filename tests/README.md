@@ -6,3 +6,5 @@
 | [`sim`](sim/README.md) | testy bez hardwaru v simulátoru |
 
 **Po změně firmwaru:** `sim/run.py build`, `scenarios` a `fuzz`, pak `release` a rychlý test na stole. Po změně aktualizace přes web navíc `cuts`. Do rozvaděče až po rozšířeném testu na stole.
+
+U pull requestů, které mění `FW` nebo `tests`, spouští totéž (`build`, `scenarios`, krátký `fuzz`) GitHub Actions, viz `.github/workflows/firmware.yml`. Test na stole to nenahrazuje.
