@@ -19,7 +19,7 @@ Vlastní Docker obraz zatím nikdo nesestavil, ověřený je běh přímo v Ubun
 | `build` | překlad obou firmwarů, velikost, rozložení paměti | 2 min |
 | `scenarios` | hesla, filtr IP, ladění, zmizelý prohlížeč, první start, výpadek routeru | 6 min |
 | `bench relay rychly` | program ze složky `../bench` proti simulované desce | 15 min |
-| `cuts` | výpadek proudu při každém zápisu do flash během aktualizace | 30 min |
+| `cuts` | výpadky proudu během aktualizace: začátek, konec a náhodná místa mezi nimi | 30 min |
 | `soak relay 60` | náhodný provoz, zrychlený čas, kontrola paměti a stavu výstupů | 5 min |
 | `fuzz 40000 1` | náhodné vstupy s kontrolou paměti, změny bez hesla | 3 min |
 | `release` | zkopíruje firmwary do `../bench/firmware` | |

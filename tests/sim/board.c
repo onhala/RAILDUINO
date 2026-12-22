@@ -194,7 +194,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
      if(E_UDPIN)usleep(300000);avr_reset(A);A->data[0x5b]=A->data[0x5c]=0;A->pc=0x3e000;A->reset_pc=0x3e000;busy=rww=0;inCopy=0;pp=0;pins(addr);continue;}
    if(fast&&!busy&&pc>=0x3e000&&A->sreg[7]&&(A->data[0x60]&0x40)&&!rww){A->cycle+=16000;}
    if(pc==0&&inCopy)inCopy=0;
-   if(pc==0x3e000&&pp<0x3e000&&pp)pins(addr);if(pc==0x3e000&&pp<0x3e000&&pp)printf("%9.1f  CHIP RESET (from %x)\n",ms(),pp);
+   if(pc==0x3e000&&pp<0x3e000&&pp)printf("%9.1f  CHIP RESET (from %x)\n",ms(),pp);
    if(newfw&&!done&&(bt&1023)==0){for(int q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80&&pc<0x3b000){static double t0=0;if(!t0)t0=ms();if(ms()-t0>200){done=1;}break;}
      if(done){int d=memcmp(A->flash,newfw,newn);unsigned mg=A->flash[0x3bf00]|A->flash[0x3bf01];printf("%9.1f  WEB RUNS: firmware %s, record %s, cuts %d\n",ms(),d?"DIFFERENT":"NEW",mg==0x5244||mg?"PENDING":"cleared",ci);if(E_STOPOK)break;}}
    bt+=bridge?0:1;}
@@ -203,6 +203,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   {static unsigned rg[256];static int ri,dn;rg[ri++&255]=A->pc;if(E_VEC&&!dn&&A->pc>=0x1d000&&A->pc<0x3bb00){dn=1;for(int i=0;i<256;i++)printf("%x ",rg[(ri+i)&255]);printf("\nsp %x\n",A->data[0x5d]|A->data[0x5e]<<8);}}
   int st=avr_run(A);if(st==cpu_Done||st==cpu_Crashed){printf("%9.1f CRASH state %d pc=%x\n",ms(),st,A->pc);break;}
   if(A->pc==0&&pp&&pp<0x3bb00){printf("%9.1f  RESET (pc=0 from %x)\n",ms(),pp);}
+  if(A->pc==0x3e000&&pp&&pp<0x3e000){printf("%9.1f  CHIP RESET\n",ms());pins(addr);}
   pp=A->pc;
   if(A->pc==la){double t=ms();if(last&&t-last>mx)mx=t-last;last=t;loops++;}
   unsigned S=A->data[0x5d]|A->data[0x5e]<<8;if(S<sp&&S>0x200&&ms()>1)sp=S;

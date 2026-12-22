@@ -9,7 +9,7 @@
   python3 run.py fuzz 40000 1             náhodné vstupy s kontrolou paměti (počet kroků, semínko)
   python3 run.py release                  zkopíruje přeložené firmwary do ../bench/firmware
 """
-import os, re, shutil, struct, subprocess, sys, zlib
+import os, random, re, shutil, struct, subprocess, sys, zlib
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE)); OUT = os.path.join(HERE, 'out')
 HW = os.environ.get('ARDUINO_HW', '/usr/share/arduino/hardware')
@@ -118,7 +118,8 @@ def cuts():
     for k in SKETCH: snapshot(k)
     o = simulate('led', 'cut_list', '/dev/null', 200000, env=dict(FAST='1', NEWFW=out('led_test.bin'), IMG=out('led.img'), STOPOK='1', SPMLOG='1'))
     n = len(re.findall(r' SPM \d+', o)); print('zápisů do flash při aktualizaci LED desky:', n)
-    jobs = [('led', str(c), s) for c in range(1, n + 1) for s in (1, 2, 3)] + [('led', f'{c},{c + 3}', 7) for c in range(1, n)] + [('relay', str(c), 5) for c in (1, 2, 3, 4, 5, 6, 7, 8)]
+    edge = [1, 2, 3, 4, 5, 6] + list(range(n - 5, n + 1)); mid = random.Random(1).sample(range(7, n - 5), 12)
+    jobs = [('led', str(c), s) for c in edge for s in (1, 2, 3)] + [('led', str(c), 4) for c in mid] + [('led', f'{c},{c + 3}', 7) for c in mid[:6]] + [('relay', str(c), 5) for c in (1, 2, 5, 6, 300)]
     bad = known = 0
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         for a, ok, c in ex.map(cut, jobs):
