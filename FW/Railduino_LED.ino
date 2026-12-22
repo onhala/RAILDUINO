@@ -370,7 +370,7 @@ void setup() {
     digitalWrite(serial3TxControl, 0);
 
     if (rtuOn) {
-      modbus_configure(&Serial3, baudRate, SERIAL_8N1, boardAddress, serial3TxControl, sizeof(Mb.MbData), Mb.MbData); 
+      modbus_configure(&Serial3, baudRate, SERIAL_8N1, boardAddress, serial3TxControl, MbDataLen, Mb.MbData); 
     }
     
     dbg("Address: ");
