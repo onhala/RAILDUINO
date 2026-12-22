@@ -1,0 +1,440 @@
+#include "RailduinoWeb.h"
+#include <EEPROM.h>
+#include <SPI.h>
+#include <utility/w5100.h>
+
+// EEPROM layout: 0 password mark, 1-8 salt, 9-40 hash, 41 CRC of 1-40, 42 filter mark, 43-46 IP address, 47 CRC of 43-46
+#define SEC_MARK 0x5A
+#define SEC_PASS 0
+#define SEC_FILTER 42
+#define SEC_HASH_ROUNDS 20
+#define SEC_MAX_WRONG 5
+#define SEC_LOCK_TIME 30000UL
+
+#define WEB_STALL_MAX 1500       // ms, longest wait for a client which does not take the data
+#define WEB_REPLY_MAX 5000       // ms, longest reply
+
+void limitTcpTimeouts() {
+  // 100 + 200 + 400 + 800 ms, then the connection is closed
+  if (W5100.getChip() == 55) {
+    // Ethernet.setRetransmission...() writes to the W5100 addresses, W5500 has these registers elsewhere
+    uint8_t rtr[2] = {1000 >> 8, 1000 & 0xFF}, rcr = 3;
+    SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+    W5100.write(0x0019, rtr, 2);
+    W5100.write(0x001B, &rcr, 1);
+    SPI.endTransaction();
+  } else {
+    Ethernet.setRetransmissionTimeout(100);
+    Ethernet.setRetransmissionCount(3);
+  }
+}
+
+bool udpDataWaiting(uint16_t port) {
+  bool waiting = false;
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  uint8_t sockets = W5100.getChip() == 51 ? 4 : MAX_SOCK_NUM;
+  for (uint8_t s = 0; s < sockets && !waiting; s++)
+    waiting = W5100.readSnSR(s) == SnSR::UDP && W5100.readSnPORT(s) == port && W5100.readSnRX_RSR(s) > 0;
+  SPI.endTransaction();
+  return waiting;
+}
+
+void BufferedClient::flush() {
+  if (!len) return;
+  unsigned long start = millis();
+  while (!dead) {
+    if (!eth.connected() || millis() - start > WEB_STALL_MAX || millis() - born > WEB_REPLY_MAX) dead = true;
+    else if (eth.availableForWrite() >= len) break;
+  }
+  if (!dead) {
+    wdt_reset();
+    if (eth.write(buf, len) == 0) dead = true;
+  }
+  len = 0;
+}
+
+// ---------------------------------------------------------------- SHA-256
+static const uint32_t shaK[64] PROGMEM = {
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+
+static uint32_t rotr(uint32_t x, uint8_t n) { return (x >> n) | (x << (32 - n)); }
+
+// Hash of a message of up to 55 bytes (one block) - enough for hash + salt or password + salt
+static void sha256Short(const byte* msg, byte len, byte* out) {
+  uint32_t w[16];
+  uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+  uint32_t s[8];
+  for (byte i = 0; i < 16; i++) {
+    w[i] = 0;
+    for (byte j = 0; j < 4; j++) {
+      byte p = i * 4 + j;
+      w[i] = (w[i] << 8) | (p < len ? msg[p] : (p == len ? 0x80 : 0));
+    }
+  }
+  w[15] = (uint32_t)len * 8;
+  memcpy(s, h, sizeof(s));
+  for (byte i = 0; i < 64; i++) {
+    if (i >= 16) {
+      uint32_t a = w[(i + 1) & 15], b = w[(i + 14) & 15];
+      w[i & 15] += (rotr(a, 7) ^ rotr(a, 18) ^ (a >> 3)) + w[(i + 9) & 15] + (rotr(b, 17) ^ rotr(b, 19) ^ (b >> 10));
+    }
+    uint32_t t1 = s[7] + (rotr(s[4], 6) ^ rotr(s[4], 11) ^ rotr(s[4], 25)) + ((s[4] & s[5]) ^ (~s[4] & s[6])) + pgm_read_dword(&shaK[i]) + w[i & 15];
+    uint32_t t2 = (rotr(s[0], 2) ^ rotr(s[0], 13) ^ rotr(s[0], 22)) + ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]));
+    memmove(s + 1, s, 7 * sizeof(uint32_t));
+    s[4] += t1;
+    s[0] = t1 + t2;
+  }
+  for (byte i = 0; i < 8; i++) {
+    h[i] += s[i];
+    for (byte j = 0; j < 4; j++) out[i * 4 + j] = h[i] >> (24 - 8 * j);
+  }
+}
+
+// ---------------------------------------------------------------- helpers
+static byte crc8(const byte* d, byte n) {
+  byte crc = 0x5C;
+  while (n--) {
+    crc ^= *d++;
+    for (byte i = 0; i < 8; i++) crc = (crc & 0x80) ? (crc << 1) ^ 0x07 : crc << 1;
+  }
+  return crc;
+}
+
+static int b64Value(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+// Decodes base64 to a string, returns false if it is not valid or does not fit
+static bool b64Decode(const char* in, char* out, byte outSize) {
+  uint16_t acc = 0;
+  byte bits = 0, n = 0;
+  for (; *in && *in != '='; in++) {
+    int v = b64Value(*in);
+    if (v < 0) return false;
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      char c = acc >> bits;
+      if (n + 1 >= outSize || c < 32 || c > 126) return false; // ASCII only
+      out[n++] = c;
+    }
+  }
+  out[n] = 0;
+  return n > 0;
+}
+
+// Copies the value of a header, a too long one is thrown away (it cannot be a valid password)
+static bool headerValue(const char* line, PGM_P name, char* out) {
+  size_t n = strlen_P(name);
+  if (strncasecmp_P(line, name, n) != 0) return false;
+  line += n;
+  while (*line == ' ') line++;
+  if (strlen(line) >= WEB_B64_MAX) out[0] = 0; else strcpy(out, line);
+  return true;
+}
+
+static void sendHeader(BufferedClient& client, const __FlashStringHelper* status) {
+  client.print(F("HTTP/1.1 "));
+  client.println(status);
+  client.println(F("Content-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close"));
+}
+
+// ---------------------------------------------------------------- settings
+void WebSecurity::begin(int eepromAddr) {
+  addr = eepromAddr;
+  byte ip[5];
+  for (byte i = 0; i < 8; i++) salt[i] = EEPROM.read(addr + 1 + i);
+  for (byte i = 0; i < 32; i++) hash[i] = EEPROM.read(addr + 9 + i);
+  byte rec[40];
+  memcpy(rec, salt, 8);
+  memcpy(rec + 8, hash, 32);
+  passSet = EEPROM.read(addr + SEC_PASS) == SEC_MARK && EEPROM.read(addr + 41) == crc8(rec, 40);
+  for (byte i = 0; i < 5; i++) ip[i] = EEPROM.read(addr + SEC_FILTER + 1 + i);
+  if (EEPROM.read(addr + SEC_FILTER) == SEC_MARK && ip[4] == crc8(ip, 4)) master = IPAddress(ip[0], ip[1], ip[2], ip[3]);
+  else master = IPAddress(0, 0, 0, 0);
+  lastCommandIP = lastRejectedIP = IPAddress(0, 0, 0, 0);
+  rejected = 0;
+  wrongPasswords = 0;
+  acceptedAuth[0] = 0;
+}
+
+void WebSecurity::computeHash(const char* password, byte* out) {
+  byte msg[40];
+  byte len = strlen(password);
+  memcpy(msg, salt, 8);
+  memcpy(msg + 8, password, len);
+  sha256Short(msg, 8 + len, out);
+  for (byte i = 0; i < SEC_HASH_ROUNDS; i++) {
+    memcpy(msg, out, 32);
+    memcpy(msg + 32, salt, 8);
+    sha256Short(msg, 40, out);
+  }
+}
+
+void WebSecurity::savePassword(const char* password) {
+  // New salt from the previous one and the time of the change
+  byte seed[16], mixed[32];
+  memcpy(seed, salt, 8);
+  uint32_t t = micros();
+  memcpy(seed + 8, &t, 4);
+  t = millis() ^ ((uint32_t)TCNT1 << 16);
+  memcpy(seed + 12, &t, 4);
+  sha256Short(seed, 16, mixed);
+  memcpy(salt, mixed, 8);
+  computeHash(password, hash);
+  byte rec[40];
+  memcpy(rec, salt, 8);
+  memcpy(rec + 8, hash, 32);
+  EEPROM.update(addr + SEC_PASS, 0); // not valid until everything is written
+  for (byte i = 0; i < 40; i++) EEPROM.update(addr + 1 + i, rec[i]);
+  EEPROM.update(addr + 41, crc8(rec, 40));
+  EEPROM.update(addr + SEC_PASS, SEC_MARK);
+  passSet = true;
+  acceptedAuth[0] = 0;
+  wrongPasswords = 0;
+}
+
+void WebSecurity::clearPassword() {
+  EEPROM.update(addr + SEC_PASS, 0);
+  passSet = false;
+  acceptedAuth[0] = 0;
+  wrongPasswords = 0;
+}
+
+void WebSecurity::saveMaster(IPAddress ip) {
+  byte b[4] = {ip[0], ip[1], ip[2], ip[3]};
+  EEPROM.update(addr + SEC_FILTER, 0);
+  for (byte i = 0; i < 4; i++) EEPROM.update(addr + SEC_FILTER + 1 + i, b[i]);
+  EEPROM.update(addr + SEC_FILTER + 5, crc8(b, 4));
+  EEPROM.update(addr + SEC_FILTER, SEC_MARK);
+  master = ip;
+  rejected = 0;
+}
+
+bool WebSecurity::commandAllowed(IPAddress ip) {
+  if (master == IPAddress(0, 0, 0, 0) || ip == master) {
+    lastCommandIP = ip;
+    return true;
+  }
+  lastRejectedIP = ip;
+  if (rejected < 65535) rejected++;
+  return false;
+}
+
+// ---------------------------------------------------------------- password check
+bool WebSecurity::locked() {
+  if (wrongPasswords < SEC_MAX_WRONG) return false;
+  if (millis() - lockedSince < SEC_LOCK_TIME) return true;
+  wrongPasswords = 0;
+  return false;
+}
+
+// b64 = base64 of "admin:password"
+bool WebSecurity::verify(const char* b64) {
+  if (acceptedAuth[0] && strcmp(b64, acceptedAuth) == 0) return true;
+  if (locked()) return false;
+  char plain[6 + WEB_PASS_MAX + 1];
+  byte h[32], diff = 1;
+  if (b64Decode(b64, plain, sizeof(plain)) && strncmp_P(plain, PSTR("admin:"), 6) == 0) {
+    computeHash(plain + 6, h);
+    diff = 0;
+    for (byte i = 0; i < 32; i++) diff |= h[i] ^ hash[i];
+  }
+  memset(plain, 0, sizeof(plain));
+  if (diff == 0) {
+    strcpy(acceptedAuth, b64);
+    wrongPasswords = 0;
+    return true;
+  }
+  if (++wrongPasswords >= SEC_MAX_WRONG) lockedSince = millis();
+  return false;
+}
+
+void WebSecurity::reply(BufferedClient& client, const __FlashStringHelper* status, const __FlashStringHelper* text) {
+  sendHeader(client, status);
+  client.println();
+  client.println(text);
+}
+
+void WebSecurity::changePassword(BufferedClient& client) {
+  char pass[WEB_PASS_MAX + 1];
+  if (passSet && !verify(oldHeader)) {
+    reply(client, F("403 Forbidden"), locked() ? F("Too many wrong passwords, wait 30 seconds.") : F("The current password is wrong."));
+  } else if (!b64Decode(newHeader, pass, sizeof(pass)) || strlen(pass) < WEB_PASS_MIN) {
+    reply(client, F("400 Bad Request"), F("The new password must have 8-30 characters, letters without diacritics."));
+  } else {
+    savePassword(pass);
+    reply(client, F("200 OK"), F("Password saved. Log in as admin."));
+  }
+  memset(pass, 0, sizeof(pass));
+}
+
+// ---------------------------------------------------------------- HTTP
+bool WebSecurity::readRequest(BufferedClient& client, String& request) {
+  char line[96];
+  byte len = 0;
+  bool tooLong = false, first = true;
+  authHeader[0] = oldHeader[0] = newHeader[0] = 0;
+  ownPage = false;
+  request = "";
+  unsigned long start = millis();
+  while (client.connected() && millis() - start < 500) {
+    if (!client.available()) continue;
+    char c = client.read();
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (first) { if (request.length() < 400) request += c; }
+      else if (len < sizeof(line) - 1) line[len++] = c;
+      else tooLong = true;
+      continue;
+    }
+    if (first) { first = false; continue; }
+    if (len == 0) return true; // empty line = end of headers
+    line[len] = 0;
+    if (!tooLong) {
+      char own[WEB_B64_MAX];
+      if (!headerValue(line, PSTR("Authorization: Basic "), authHeader)
+          && !headerValue(line, PSTR("X-Old: "), oldHeader)
+          && !headerValue(line, PSTR("X-New: "), newHeader)
+          && headerValue(line, PSTR("X-Railduino: "), own)) ownPage = own[0] == '1';
+    }
+    len = 0;
+    tooLong = false;
+  }
+  return false;
+}
+
+bool WebSecurity::authorize(BufferedClient& client, const String& request) {
+  bool password = request.indexOf(F("GET /password")) != -1;
+  bool security = request.indexOf(F("GET /security?")) != -1;
+  bool change = password || security || request.indexOf(F("GET /command?")) != -1
+                || request.indexOf(F("GET /reboot")) != -1 || request.indexOf(F("?lock=")) != -1
+                || request.indexOf(F("GET /pause?")) != -1 || request.indexOf(F("GET /test?")) != -1
+                || request.indexOf(F(" /update?")) != -1;
+
+  if (passSet && !verify(authHeader)) {
+    if (locked()) {
+      reply(client, F("429 Too Many Requests"), F("Too many wrong passwords, wait 30 seconds."));
+    } else {
+      sendHeader(client, F("401 Unauthorized"));
+      client.println(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));
+      client.println(F("Log in as admin."));
+    }
+    return false;
+  }
+  if (!change) return true;
+  // The browser adds the saved password also to requests started by foreign pages, but such a page cannot add this header
+  if (!ownPage) {
+    reply(client, F("403 Forbidden"), F("Header X-Railduino: 1 is missing."));
+    return false;
+  }
+  if (password) {
+    changePassword(client);
+    return false;
+  }
+  if (!passSet) {
+    reply(client, F("403 Forbidden"), F("Read only - set the password first."));
+    return false;
+  }
+  if (security) {
+    int from = request.indexOf(F("masterIP="));
+    if (from != -1) {
+      from += 9;
+      String value = request.substring(from, request.indexOf(' ', from));
+      IPAddress ip(0, 0, 0, 0);
+      if (value.length() > 0 && !ip.fromString(value)) {
+        reply(client, F("400 Bad Request"), F("Not a valid IP address."));
+      } else {
+        saveMaster(ip);
+        reply(client, F("200 OK"), ip == IPAddress(0, 0, 0, 0) ? F("Commands are accepted from any address.") : F("Master IP saved."));
+      }
+    } else {
+      reply(client, F("400 Bad Request"), F("Unknown setting."));
+    }
+    return false;
+  }
+  return true;
+}
+
+void WebSecurity::printStatus(Print& out) {
+  out.print(F("\"passwordSet\":")); out.print(passSet ? 1 : 0);
+  out.print(F(",\"masterIP\":\"")); out.print(master);
+  out.print(F("\",\"lastCommandIP\":\"")); out.print(lastCommandIP);
+  out.print(F("\",\"lastRejectedIP\":\"")); out.print(lastRejectedIP);
+  out.print(F("\",\"rejected\":")); out.print(rejected);
+}
+
+void WebSecurity::printScript(Print& out) {
+  out.print(F("const H={headers:{'X-Railduino':'1'}};let secIP='';let secFirst=true;"
+    "function ask(url,opt){return fetch(url,opt||H).then(r=>r.text().then(t=>{if(!r.ok)alert(t);return r.ok?t:null;}));}"
+    "function secUpdate(d){let g=i=>document.getElementById(i);secIP=d.lastCommandIP;"
+    "g('secWarn').style.display=d.passwordSet?'none':'';g('oldRow').style.display=d.passwordSet?'':'none';"
+    "g('secLast').textContent=d.lastCommandIP=='0.0.0.0'?'none yet':d.lastCommandIP;"
+    "g('secRej').textContent=d.rejected?d.rejected+' (last from '+d.lastRejectedIP+')':'0';"
+    "if(secFirst){g('masterIP').value=d.masterIP=='0.0.0.0'?'':d.masterIP;secFirst=false;}}"
+    "function savePass(){let g=i=>document.getElementById(i);let n=g('newPass').value;"
+    "if(!/^[ -~]{8,30}$/.test(n)){alert('The new password must have 8-30 characters, letters without diacritics.');return;}"
+    "if(n!=g('newPass2').value){alert('The new passwords do not match.');return;}"
+    "let h={'X-Railduino':'1','X-New':btoa(n)};let o=g('oldPass').value;"
+    "if(o){if(!/^[ -~]*$/.test(o)){alert('The current password is wrong.');return;}h['X-Old']=btoa('admin:'+o);}"
+    "ask('/password',{headers:h}).then(t=>{if(t){alert(t);location.reload();}});}"
+    "function saveIP(){let v=document.getElementById('masterIP').value.trim();"
+    "if(v&&v!=secIP&&!confirm('No command has come from '+v+' yet (last one: '+secIP+'). With a wrong address the module ignores all commands. Save it?'))return;"
+    "ask('/security?masterIP='+v).then(t=>{if(t)alert(t);secFirst=true;});}"
+    "function reboot(){if(confirm('The module will reboot and switch its outputs off. Continue?'))ask('/reboot').then(t=>{if(t)setTimeout(()=>location.href='/',8000);});}"));
+}
+
+void WebSecurity::printSection(Print& out) {
+  out.print(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'><h3>Password</h3>"
+    "<p id='secWarn' style='color:#b00;display:none'>No password is set. The page is read only until you set one.</p>"
+    "<table class='other-settings-table'>"
+    "<tr id='oldRow'><td>Current password</td><td><input type='password' id='oldPass' maxlength='30' autocomplete='current-password'></td></tr>"
+    "<tr><td>New password (8-30)</td><td><input type='password' id='newPass' maxlength='30' autocomplete='new-password'></td></tr>"
+    "<tr><td>New password again</td><td><input type='password' id='newPass2' maxlength='30' autocomplete='new-password'></td></tr>"
+    "<tr><td></td><td><input type='button' value='Save password' onclick='savePass()'></td></tr></table></td>"
+    "<td width='50%'><h3>Miniserver</h3><table class='other-settings-table'>"
+    "<tr><td>Miniserver IP</td><td><input type='text' id='masterIP' maxlength='15' style='width:110px' placeholder='any'> "
+    "<input type='button' value='Use last' onclick=\"document.getElementById('masterIP').value=secIP=='0.0.0.0'?'':secIP\"> "
+    "<input type='button' value='Save' onclick='saveIP()'></td></tr>"
+    "<tr><td>Last command from</td><td id='secLast'></td></tr>"
+    "<tr><td>Rejected commands</td><td id='secRej'></td></tr>"
+    "<tr><td></td><td>Commands from other addresses are ignored. Empty = any address.</td></tr>"
+    "</table></td></tr></table></div>"));
+}
+
+// ---------------------------------------------------------------- USB
+void WebSecurity::handleUsb() {
+  static char line[20];
+  static byte len = 0;
+  while (Serial.available() > 0) {
+    char c = Serial.read();
+    if (c != '\n' && c != '\r') {
+      if (len < sizeof(line) - 1) line[len++] = c; else len = sizeof(line); // too long, ignored
+      continue;
+    }
+    if (len > 0 && len < sizeof(line)) {
+      line[len] = 0;
+      if (strcmp_P(line, PSTR("password reset")) == 0) {
+        clearPassword();
+        Serial.println(F("Web password deleted, set a new one on the web page"));
+      } else if (strcmp_P(line, PSTR("filter off")) == 0) {
+        saveMaster(IPAddress(0, 0, 0, 0));
+        Serial.println(F("Master IP filter is off"));
+      }
+    }
+    len = 0;
+  }
+}

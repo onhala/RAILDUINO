@@ -13,7 +13,8 @@
 */
 
 const char hwVer[] = "2.1"; // Statická hodnota pro hardware verzi
-const char fwVer[] = "13112026"; // Statická hodnota pro firmware verzi
+#define FW_VERSION "22122026.2"
+const char fwVer[] = FW_VERSION; // Statická hodnota pro firmware verzi
 
 // Documentation content stored in PROGMEM, split into smaller chunks
 const char docsContentHeader[] PROGMEM = R"=====(
@@ -118,6 +119,11 @@ LAN-RS485 gateway is enabled in webserver and works with outputs control protoco
   - each RS485 message must end with \n (or \r), max. 64 characters
   - messages for other modules (railX) are forwarded between LAN and RS485
 UDP command max. 23 characters
+Security:
+  - webserver is read only until a password is set, user name is admin
+  - scripts must send header X-Railduino: 1 with /command, /reboot and /?lock= requests
+  - forgotten password: send "password reset" over USB (115200 Bd), "filter off" turns the Miniserver IP filter off
+  - with Miniserver IP set, UDP and Modbus TCP commands from other addresses are ignored
     </pre>
 </body>
 </html>
@@ -134,6 +140,9 @@ UDP command max. 23 characters
 #include <MgsModbus.h>
 #include <avr/wdt.h>
 #include <EEPROM.h>
+#include <RailduinoWeb.h>
+#include <RailduinoDebug.h>
+#include <RailduinoUpdate.h>
 
 // Ethernet configuration
 byte mac[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0}; // Device MAC address
@@ -149,6 +158,9 @@ IPAddress ethIP, ethSubnet; // Last known IP configuration (restored after Ether
 #define dhcpResponseTimeout 1500 // DHCP response timeout (ms)
 #define dhcpRetryDelay 60000     // Delay between DHCP retries after failure (ms)
 #define pingTimeout 1000         // Gateway ping reply timeout (ms)
+#define commandAliveTime 330000  // Command from the master received within this time (ms) = LAN works, do not reset the module
+                                 // (Loxone repeats commands every 300 s; a reset throws away commands waiting in the module)
+#define pingRetryDelay 60000     // Gateway ping cycle while the gateway is down but commands are coming (ms)
 #define pingFailLimit 3          // Failed gateway pings in a row before Ethernet module reset
 
 #define EEPROM_INITFLAG 0
@@ -175,6 +187,7 @@ IPAddress ethIP, ethSubnet; // Last known IP configuration (restored after Ether
 #define EEPROM_ALIAS_ANA_OUTS (EEPROM_ALIAS_ANA_INPUTS + (numOfAnaInputs * 41))
 #define EEPROM_ALIAS_DS2438 (EEPROM_ALIAS_ANA_OUTS + (numOfAnaOuts * 41))
 #define EEPROM_ALIAS_DS18B20 (EEPROM_ALIAS_DS2438 + (maxSensors * 41))
+#define EEPROM_SECURITY 3000 // password and master IP (WEB_SEC_EEPROM_SIZE bytes), aliases end at 2988
 
 
 // MODBUS register definitions
@@ -211,6 +224,13 @@ char outputPacketBuffer[outputPacketBufferSize];
 EthernetUDP udpRecv; // UDP receiver
 EthernetUDP udpSend; // UDP sender
 EthernetServer server(httpPort); // HTTP server on port 80
+WebSecurity security; // Password of the webserver, master IP filter
+UPDATE_FIRMWARE_MARKER("relay", FW_VERSION)
+ModuleDebug debug; // Message log, pause of the master, health of the module
+FirmwareUpdate update;           // update of the firmware over the web
+word pausedOutputs[13]; // Outputs requested by the master during the pause (registers 0-12)
+IPAddress commandIP; // Source of the last received message
+bool commandFromWeb = false; // Test command from the debug page
 
 // Timing cycles for various operations
 unsigned long oneWireCycle = 30000;   // Cycle for 1-Wire sensors (ms)
@@ -225,6 +245,11 @@ int serial3TimeOut = 20; // Timeout for serial communication
 int resetPin = 4; // Pin for Ethernet module reset
 
 bool ethernetOK = false;
+byte resyncInput = 0;       // Next digital input to be repeated
+bool commandReceived = false; // Command for this module was received since start
+bool gatewayDown = false;   // Gateway does not answer, but commands are coming
+unsigned long lastCommandTime = 0;
+bool resyncFast = true;     // First round after start or LAN recovery
 bool dhcpSuccess = false; // Flag for successful DHCP IP acquisition
 bool serialLocked = false;
 bool debugEnabled = true;
@@ -241,6 +266,9 @@ int sentPulse1 = 0, sentPulse2 = 0, sentPulse3 = 0;
 #define commLedTimeOn 50     // Communication LED on time in milliseconds
 #define commLedTimeOff 50    // Communication LED off time in milliseconds
 #define debouncingTime 5     // Debouncing time for inputs in milliseconds
+#define inputResyncStep 2500 // One digital input state is repeated every 2.5 s, i.e. all 24 inputs in 1 minute
+#define inputResyncFastStep 50 // Step of the first round after start or LAN recovery (all inputs in about 1.2 s)
+#define anaResyncCycles 6    // Unchanged analog input is repeated every 6th analog cycle
 #define serial3TxControl 16  // Pin for RS485 transmission control
 #define rs485MaxMsgLen 64    // Max. length of text message received from RS485
 #define numOfDipSwitchPins 6 // Number of DIP switch pins
@@ -289,7 +317,7 @@ const char anaOutStr[] PROGMEM = "ao";
 const char rstStr[] PROGMEM = "rst";
 
 // Helper function to print PROGMEM strings safely
-void printProgmemString(EthernetClient& client, const char* progmemStr) { while (true) { char c = pgm_read_byte(progmemStr++); if (c == 0) break; client.write(c); } }
+void printProgmemString(Print& client, const char* progmemStr) { while (true) { char c = pgm_read_byte(progmemStr++); if (c == 0) break; client.write(c); } }
 
 // Serial debug definition
 void dbg(const String& msg) { if (debugEnabled) Serial.print(msg); }
@@ -358,11 +386,13 @@ void resetEthernetModule() {
     digitalWrite(resetPin, HIGH);
     delay(200);
     Ethernet.begin(mac, ethIP, Ethernet.dnsServerIP(), dhcpServer, ethSubnet);
+    limitTcpTimeouts();
     if (useUDPctrl) {
         udpRecv.begin(listenPort);
     }
     udpSend.begin(sendPort);
     server.begin();
+    startFastResync();
     dbgln("Ethernet module reset, IP restored: " + ipToString(Ethernet.localIP()));
 }
 
@@ -397,6 +427,12 @@ bool pingGateway() {
     // W5100 has only 4 sockets - if all are in use, close UDP receiver for the time of the ping
     bool udpRecvClosed = false;
     uint8_t s = findFreeSocket();
+    static byte skipped = 0;
+    if (s == MAX_SOCK_NUM && skipped < 5) { // sockets are often busy only for a moment - do not risk lost commands
+        skipped++;
+        return true;
+    }
+    skipped = 0;
     if (s == MAX_SOCK_NUM) {
         udpRecv.stop();
         udpRecvClosed = true;
@@ -454,6 +490,7 @@ bool pingGateway() {
 // Check the Ethernet module - ping the gateway, reset the module after repeated failures
 void checkEthernet() {
     static byte pingFailCount = 0;
+    static byte failLimit = pingFailLimit; // it grows, so a long outage of the router does not mean a reset every 30 s
     if (!dhcpSuccess) return; // no IP yet, DHCP retries are handled by IPrenew()
     if (Ethernet.localIP()[0] == 0) { // module lost its configuration (spontaneous reset)
         dbgln(F("Ethernet module lost configuration, resetting."));
@@ -464,14 +501,24 @@ void checkEthernet() {
     saveEthConfig();
     if (pingGateway()) {
         pingFailCount = 0;
+        failLimit = pingFailLimit;
+        gatewayDown = false;
         return;
     }
     pingFailCount++;
+    debug.event(F("gateway does not answer ping"));
     dbg(F("Gateway ping failed: ")); dbgln(String(pingFailCount));
-    if (pingFailCount >= pingFailLimit) {
+    if (pingFailCount >= failLimit) {
+        if ((commandReceived && millis() - lastCommandTime < commandAliveTime) || udpDataWaiting(listenPort)) { // only the router is down
+            pingFailCount = failLimit - 1;
+            gatewayDown = true;
+            return;
+        }
         dbgln(F("Gateway unreachable, resetting Ethernet module."));
+        debug.event(F("gateway unreachable, Ethernet module reset"));
         resetEthernetModule();
         pingFailCount = 0;
+        if (failLimit < 30) failLimit *= 2;
     }
 }
 
@@ -486,1237 +533,976 @@ String parseParam(const String& request, const String& param, int& startIdx, int
 }
 
 // Handle HTTP requests for the webserver
+// Saves names from the request: alias_relay_1=...
+void saveAliases(const String& request, const __FlashStringHelper* prefix, int addr, int count) {
+    if (request.indexOf(prefix) == -1) return;
+    for (int i = 0; i < count; i++) {
+        String param = String(prefix) + String(i + 1) + "=";
+        if (request.indexOf(param) == -1) continue;
+        int startIdx, endIdx;
+        String value = parseParam(request, param, startIdx, endIdx);
+        if (startIdx == -1 || !isValidAlias(value.c_str())) continue;
+        value.toCharArray(tempAlias, 41);
+        EEPROM.put(addr + i * 41, tempAlias);
+        dbg(param); dbgln(value);
+    }
+}
+
+// Value of an output from the request (relay1=1), returns false if it is missing or out of range
+bool outputParam(const String& request, const __FlashStringHelper* name, int i, long maxVal, long& val) {
+    String param = String(name) + String(i + 1) + "=";
+    if (request.indexOf(param) == -1) return false;
+    int startIdx, endIdx;
+    val = (int)parseParam(request, param, startIdx, endIdx).toInt();
+    if (val < 0 || val > maxVal) return false;
+    dbg(param); dbgln(String(val));
+    return true;
+}
+
+// Saves a cycle (ms) from the request, returns true if it has been changed
+bool cycleParam(const String& request, const __FlashStringHelper* name, unsigned long minVal, unsigned long maxVal, int addr, unsigned long& cycle) {
+    if (request.indexOf(name) == -1) return false;
+    int startIdx, endIdx;
+    unsigned long val = parseParam(request, name, startIdx, endIdx).toInt();
+    if (startIdx == -1 || val < minVal || val > maxVal) return false;
+    cycle = val;
+    EEPROM.put(addr, cycle);
+    dbg(name); dbgln(String(val));
+    return true;
+}
+
+// Parts of /status
+void printSetting(BufferedClient& client, const __FlashStringHelper* name, unsigned long value) {
+    client.print('"'); client.print(name); client.print(F("\":")); client.print(value); client.print(',');
+}
+
+void printRegisters(BufferedClient& client, const __FlashStringHelper* name, int first, int count, bool onOff) {
+    client.print('"'); client.print(name); client.print(F("\":["));
+    for (int i = 0; i < count; i++) {
+        if (i) client.print(',');
+        word w = Mb.MbData[first + i];
+        client.print(onOff ? (w > 0 ? 1 : 0) : w);
+    }
+    client.print(F("],"));
+}
+
+void printAliases(BufferedClient& client, const __FlashStringHelper* name, int addr, int count) {
+    client.print('"'); client.print(name); client.print(F("\":["));
+    for (int i = 0; i < count; i++) {
+        if (i) client.print(',');
+        EEPROM.get(addr + i * 41, tempAlias);
+        client.print('"'); client.print(urlDecode(tempAlias)); client.print('"');
+    }
+    client.print(']');
+}
+
+// Input with a name on the main page
+void printAliasInput(BufferedClient& client, const __FlashStringHelper* name, int addr, int i) {
+    client.print(F("<input type='text' maxlength='30' id='")); client.print(name); client.print(i + 1);
+    client.print(F("' name='")); client.print(name); client.print(i + 1);
+    client.print(F("' value='"));
+    EEPROM.get(addr + i * 41, tempAlias);
+    client.print(urlDecode(tempAlias));
+    client.print(F("' onchange='sendCommand(\"")); client.print(name); client.print(i + 1);
+    client.print(F("\",encodeURIComponent(this.value))'>"));
+}
+
 void handleWebServer() {
-    EthernetClient client = server.available();
-    if (!client) return;
+    EthernetClient ethClient = server.available();
+    if (!ethClient) return;
+    BufferedClient client(ethClient);
 
-    String request = "";
-    boolean currentLineIsBlank = true;
-    unsigned long startTime = millis();
-    while (client.connected() && (millis() - startTime < 500)) {
-        if (client.available()) {
-            char c = client.read();
-            if (request.length() < 512) request += c;
-            if (c == '\n' && currentLineIsBlank) {
-                // Recognize request by URL
-                if (request.indexOf("GET /status") != -1) {
-                    client.println(F("HTTP/1.1 200 OK\nContent-Type: application/json\nConnection: close\n"));
+    // Only the first line of the request is kept, the password and other headers are processed separately
+    String request;
+    if (!security.readRequest(client, request) || !security.authorize(client, request)) {
+        client.stop();
+        return;
+    }
+    if (debug.handleRequest(client, request) || update.handleRequest(client, request)) {
+        client.stop();
+        return;
+    }
 
-                    // 1-Wire sensor values are measured in processOnewire() - the webserver does not access the bus
+    // Recognize request by URL
+    if (request.indexOf("GET /status") != -1) {
+        client.println(F("HTTP/1.1 200 OK\nContent-Type: application/json\nConnection: close\n"));
 
-                    // Calculate voltages for analog inputs and outputs
-                    for (int i = 0; i < numOfAnaInputs; i++) anaInputsVoltage[i] = (analogStatus[i] / 1024.0) * 10.0;
-                    for (int i = 0; i < numOfAnaOuts; i++) anaOutsVoltage[i] = (Mb.MbData[anaOut1Byte + i] / 255.0) * 10.0;
+        // 1-Wire sensor values are measured in processOnewire() - the webserver does not access the bus
 
-                    // Start JSON output
-                    client.print(F("{"));
+        // Calculate voltages for analog inputs and outputs
+        for (int i = 0; i < numOfAnaInputs; i++) anaInputsVoltage[i] = (analogStatus[i] / 1024.0) * 10.0;
+        for (int i = 0; i < numOfAnaOuts; i++) anaOutsVoltage[i] = (Mb.MbData[anaOut1Byte + i] / 255.0) * 10.0;
 
-                    // Print relay states
-                    client.print(F("\"relays\":[")); 
-                    for (int i = 0; i < numOfRelays; i++) {
-                        client.print(bitRead(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8));
-                        client.print(i < numOfRelays - 1 ? F(",") : F("],"));
-                    }
+        // Start JSON output
+        client.print(F("{"));
 
-                    // Print high-side switch states
-                    client.print(F("\"hss\":[")); 
-                    for (int i = 0; i < numOfHSSwitches; i++) {
-                        client.print(Mb.MbData[hssPWM1Byte + i] > 0 ? 1 : 0);
-                        client.print(i < numOfHSSwitches - 1 ? F(",") : F("],"));
-                    }
+        // Print relay states
+        client.print(F("\"relays\":[")); 
+        for (int i = 0; i < numOfRelays; i++) {
+            client.print(bitRead(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8));
+            client.print(i < numOfRelays - 1 ? F(",") : F("],"));
+        }
 
-                    // Print low-side switch states
-                    client.print(F("\"lss\":[")); 
-                    for (int i = 0; i < numOfLSSwitches; i++) {
-                        client.print(Mb.MbData[lssPWM1Byte + i] > 0 ? 1 : 0);
-                        client.print(i < numOfLSSwitches - 1 ? F(",") : F("],"));
-                    }
+        // Print high-side switch states
+        printRegisters(client, F("hss"), hssPWM1Byte, numOfHSSwitches, true);
 
-                    // Print high-side switch PWM values
-                    client.print(F("\"hssPWM\":[")); 
-                    for (int i = 0; i < numOfHSSwitches; i++) {
-                        client.print(Mb.MbData[hssPWM1Byte + i]);
-                        client.print(i < numOfHSSwitches - 1 ? F(",") : F("],"));
-                    }
+        // Print low-side switch states
+        printRegisters(client, F("lss"), lssPWM1Byte, numOfLSSwitches, true);
 
-                    // Print low-side switch PWM values
-                    client.print(F("\"lssPWM\":[")); 
-                    for (int i = 0; i < numOfLSSwitches; i++) {
-                        client.print(Mb.MbData[lssPWM1Byte + i]);
-                        client.print(i < numOfLSSwitches - 1 ? F(",") : F("],"));
-                    }
+        // Print high-side switch PWM values
+        printRegisters(client, F("hssPWM"), hssPWM1Byte, numOfHSSwitches, false);
 
-                    // Print analog output values
-                    client.print(F("\"anaOuts\":[")); 
-                    for (int i = 0; i < numOfAnaOuts; i++) {
-                        client.print(Mb.MbData[anaOut1Byte + i]);
-                        client.print(i < numOfAnaOuts - 1 ? F(",") : F("],"));
-                    }
+        // Print low-side switch PWM values
+        printRegisters(client, F("lssPWM"), lssPWM1Byte, numOfLSSwitches, false);
 
-                    // Print digital input states (inverted due to negated logic)
-                    client.print(F("\"digInputs\":[")); 
-                    for (int i = 0; i < numOfDigInputs; i++) {
-                        client.print(1 - inputStatus[i]);
-                        client.print(i < numOfDigInputs - 1 ? F(",") : F("],"));
-                    }
+        // Print analog output values
+        printRegisters(client, F("anaOuts"), anaOut1Byte, numOfAnaOuts, false);
 
-                    // Print analog input values
-                    client.print(F("\"anaInputs\":[")); 
-                    for (int i = 0; i < numOfAnaInputs; i++) {
-                        client.print(analogStatus[i], 2);
-                        client.print(i < numOfAnaInputs - 1 ? F(",") : F("],"));
-                    }
+        // Print digital input states (inverted due to negated logic)
+        client.print(F("\"digInputs\":[")); 
+        for (int i = 0; i < numOfDigInputs; i++) {
+            client.print(1 - inputStatus[i]);
+            client.print(i < numOfDigInputs - 1 ? F(",") : F("],"));
+        }
 
-                    // Print DS2438 sensor data
-                    client.print(F("\"ds2438\":[")); 
-                    if (DS2438count > 0) {
-                        for (int i = 0; i < DS2438count; i++) {
-                            client.print(F("{\"sn\":\"")); client.print(oneWireAddressToString(sensors2438[i])); 
-                            client.print(F("\",\"temp\":")); client.print(ds2438Temps[i], 2);
-                            client.print(F(",\"vad\":")); client.print(ds2438Vads[i], 2);
-                            client.print(F(",\"vsens\":")); client.print(ds2438Vsens[i], 2);
-                            client.print(F(",\"err\":")); client.print(ds2438Errors[i]);
-                            client.print(F("}")); client.print(i < DS2438count - 1 ? F(",") : F("],"));
-                        }
-                    } else {
-                        client.print(F("],"));   
-                    }
-                    // Print DS18B20 sensor data
-                    client.print(F("\"ds18b20\":[")); 
-                    if (DS18B20count > 0) {
-                        for (int i = 0; i < DS18B20count; i++) {
-                            client.print(F("{\"sn\":\"")); client.print(oneWireAddressToString(sensors18B20[i])); 
-                            client.print(F("\",\"temp\":")); client.print(ds18b20Temps[i], 2);
-                            client.print(F(",\"err\":")); client.print(ds18b20Errors[i]);
-                            client.print(F("}")); client.print(i < DS18B20count - 1 ? F(",") : F("],"));
-                        }
-                    } else {
-                        client.print(F("],"));   
-                    }
-                    // Print pulse counts and configuration values
-                    client.print(F("\"pulseCounts\":[")); client.print(sentPulse1); client.print(F(",")); client.print(sentPulse2); client.print(F(",")); client.print(sentPulse3); client.print(F("],"));
-                    client.print(F("\"oneWireCycle\":")); client.print(oneWireCycle); client.print(F(","));
-                    client.print(F("\"anaInputCycle\":")); client.print(anaInputCycle); client.print(F(","));
-                    client.print(F("\"useUDPctrl\":")); client.print(useUDPctrl ? 1 : 0); client.print(F(","));
-                    client.print(F("\"pulseOnDI10\":")); client.print(pulseOnDI10 ? 1 : 0); client.print(F(","));
-                    client.print(F("\"pulseOnDI11\":")); client.print(pulseOnDI11 ? 1 : 0); client.print(F(","));
-                    client.print(F("\"pulseOnDI12\":")); client.print(pulseOnDI12 ? 1 : 0); client.print(F(","));
-                    client.print(F("\"pulseSendCycle\":")); client.print(pulseSendCycle); client.print(F(","));
-                    client.print(F("\"gatewayEnabled\":")); client.print(gatewayEnabled ? 1 : 0); client.print(F(","));
-                    client.print(F("\"checkInterval\":")); client.print(checkInterval); client.print(F(","));
-                    client.print(F("\"debugEnabled\":")); client.print(debugEnabled ? 1 : 0); client.print(F(","));
-                    client.print(F("\"serialNumber\":\"")); client.print(urlDecode(String(serialNumber))); client.print(F("\","));
-                    client.print(F("\"serialLocked\":")); client.print(serialLocked ? 1 : 0); client.print(F(","));
-                    client.print(F("\"description\":\"")); client.print(urlDecode(String(description))); client.print(F("\","));
-                    client.print(F("\"baudRate\":")); client.print(baudRate); client.print(F(","));
+        // Print analog input values
+        client.print(F("\"anaInputs\":[")); 
+        for (int i = 0; i < numOfAnaInputs; i++) {
+            client.print(analogStatus[i], 2);
+            client.print(i < numOfAnaInputs - 1 ? F(",") : F("],"));
+        }
 
-                    // Print analog input voltages
-                    client.print(F("\"anaInputsVoltage\":[")); 
-                    for (int i = 0; i < numOfAnaInputs; i++) {
-                        client.print(anaInputsVoltage[i], 2);
-                        client.print(i < numOfAnaInputs - 1 ? F(",") : F("],"));
-                    }
+        // Print DS2438 sensor data
+        client.print(F("\"ds2438\":[")); 
+        if (DS2438count > 0) {
+            for (int i = 0; i < DS2438count; i++) {
+                client.print(F("{\"sn\":\"")); client.print(oneWireAddressToString(sensors2438[i])); 
+                client.print(F("\",\"temp\":")); client.print(ds2438Temps[i], 2);
+                client.print(F(",\"vad\":")); client.print(ds2438Vads[i], 2);
+                client.print(F(",\"vsens\":")); client.print(ds2438Vsens[i], 2);
+                client.print(F(",\"err\":")); client.print(ds2438Errors[i]);
+                client.print(F("}")); client.print(i < DS2438count - 1 ? F(",") : F("],"));
+            }
+        } else {
+            client.print(F("],"));   
+        }
+        // Print DS18B20 sensor data
+        client.print(F("\"ds18b20\":[")); 
+        if (DS18B20count > 0) {
+            for (int i = 0; i < DS18B20count; i++) {
+                client.print(F("{\"sn\":\"")); client.print(oneWireAddressToString(sensors18B20[i])); 
+                client.print(F("\",\"temp\":")); client.print(ds18b20Temps[i], 2);
+                client.print(F(",\"err\":")); client.print(ds18b20Errors[i]);
+                client.print(F("}")); client.print(i < DS18B20count - 1 ? F(",") : F("],"));
+            }
+        } else {
+            client.print(F("],"));   
+        }
+        // Print pulse counts and configuration values
+        client.print(F("\"pulseCounts\":[")); client.print(sentPulse1); client.print(F(",")); client.print(sentPulse2); client.print(F(",")); client.print(sentPulse3); client.print(F("],"));
+        printSetting(client, F("oneWireCycle"), oneWireCycle);
+        printSetting(client, F("anaInputCycle"), anaInputCycle);
+        printSetting(client, F("useUDPctrl"), useUDPctrl);
+        printSetting(client, F("pulseOnDI10"), pulseOnDI10);
+        printSetting(client, F("pulseOnDI11"), pulseOnDI11);
+        printSetting(client, F("pulseOnDI12"), pulseOnDI12);
+        printSetting(client, F("pulseSendCycle"), pulseSendCycle);
+        printSetting(client, F("gatewayEnabled"), gatewayEnabled);
+        printSetting(client, F("checkInterval"), checkInterval);
+        printSetting(client, F("debugEnabled"), debugEnabled);
+        client.print(F("\"serialNumber\":\"")); client.print(urlDecode(String(serialNumber))); client.print(F("\","));
+        printSetting(client, F("serialLocked"), serialLocked);
+        client.print(F("\"description\":\"")); client.print(urlDecode(String(description))); client.print(F("\","));
+        printSetting(client, F("baudRate"), baudRate);
+        security.printStatus(client); client.print(F(","));
+        debug.printStatus(client); client.print(F(","));
 
-                    // Print analog output voltages
-                    client.print(F("\"anaOutsVoltage\":[")); 
-                    for (int i = 0; i < numOfAnaOuts; i++) {
-                        client.print(anaOutsVoltage[i], 2);
-                        client.print(i < numOfAnaOuts - 1 ? F(",") : F("],"));
-                    }
+        // Print analog input voltages
+        client.print(F("\"anaInputsVoltage\":[")); 
+        for (int i = 0; i < numOfAnaInputs; i++) {
+            client.print(anaInputsVoltage[i], 2);
+            client.print(i < numOfAnaInputs - 1 ? F(",") : F("],"));
+        }
 
-                    // Print relay aliases
-                    client.print(F("\"alias_relays\":[")); 
-                    for (int i = 0; i < numOfRelays; i++) {
-                        EEPROM.get(EEPROM_ALIAS_RELAYS + i * 41, tempAlias);
-                        client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                        client.print(i < numOfRelays - 1 ? F(",") : F("],"));
-                    }
+        // Print analog output voltages
+        client.print(F("\"anaOutsVoltage\":[")); 
+        for (int i = 0; i < numOfAnaOuts; i++) {
+            client.print(anaOutsVoltage[i], 2);
+            client.print(i < numOfAnaOuts - 1 ? F(",") : F("],"));
+        }
 
+        // Print names
+        printAliases(client, F("alias_relays"), EEPROM_ALIAS_RELAYS, numOfRelays); client.print(',');
+        printAliases(client, F("alias_hss"), EEPROM_ALIAS_HSS, numOfHSSwitches); client.print(',');
+        printAliases(client, F("alias_lss"), EEPROM_ALIAS_LSS, numOfLSSwitches); client.print(',');
+        printAliases(client, F("alias_digInputs"), EEPROM_ALIAS_DIGINPUTS, numOfDigInputs); client.print(',');
+        printAliases(client, F("alias_anaInputs"), EEPROM_ALIAS_ANA_INPUTS, numOfAnaInputs); client.print(',');
+        printAliases(client, F("alias_anaOuts"), EEPROM_ALIAS_ANA_OUTS, numOfAnaOuts); client.print(',');
+        printAliases(client, F("alias_ds2438"), EEPROM_ALIAS_DS2438, DS2438count); client.print(',');
+        printAliases(client, F("alias_ds18b20"), EEPROM_ALIAS_DS18B20, DS18B20count);
+        // Close JSON object
+        client.println(F("}"));
+    } else if (request.indexOf("GET /reboot") != -1) {
+        client.println(F("HTTP/1.1 200 OK"));
+        client.println(F("Content-Type: text/html"));
+        client.println(F("Connection: close"));
+        client.println();
+        client.println(F("<!DOCTYPE HTML>"));
+        client.println(F("<html><body>"));
+        client.println(F("<h3>Rebooting...</h3>"));
+        client.println(F("<script>setTimeout(function(){window.location.href='/';}, 5000);</script>"));
+        client.println(F("</body></html>"));
+        client.stop();
+        delay(100);
+        debug.restart();
+        resetFunc();
+    } else if (request.indexOf("GET /info") != -1) {
+        // Handle /info endpoint: Serves the firmware documentation page
+        client.println(F("HTTP/1.1 200 OK"));
+        client.println(F("Content-Type: text/html"));
+        client.println(F("Connection: close"));
+        client.println();
+        // Print PROGMEM chunks using helper function to avoid buffer issues
+        printProgmemString(client, docsContentHeader);
+        printProgmemString(client, docsContentUDPSyntax1);
+        printProgmemString(client, docsContentUDPSyntax2);
+        printProgmemString(client, docsContentModbus);
+        printProgmemString(client, docsContentRegisterMap);
+        printProgmemString(client, docsContentFooter);
+        client.println(F("</div>"));
+        client.println(F("</body></html>"));
+    } else if (request.indexOf("GET /command?") != -1) {
+        client.println(F("HTTP/1.1 200 OK"));
+        client.println(F("Content-Type: text/plain"));
+        client.println(F("Connection: close"));
+        client.println();
+        client.println(F("OK"));
 
-                    // Print high-side switch aliases
-                    client.print(F("\"alias_hss\":[")); 
-                    for (int i = 0; i < numOfHSSwitches; i++) {
-                        EEPROM.get(EEPROM_ALIAS_HSS + i * 41, tempAlias);
-                        client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                        client.print(i < numOfHSSwitches - 1 ? F(",") : F("],"));
-                    }
+        int startIdx, endIdx;
+        String value;
 
-                    // Print low-side switch aliases
-                    client.print(F("\"alias_lss\":[")); 
-                    for (int i = 0; i < numOfLSSwitches; i++) {
-                        EEPROM.get(EEPROM_ALIAS_LSS + i * 41, tempAlias);
-                        client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                        client.print(i < numOfLSSwitches - 1 ? F(",") : F("],"));
-                    }
+        // Update serial number
+        if (request.indexOf(F("serialNumber=")) != -1) {
+            value = parseParam(request, F("serialNumber="), startIdx, endIdx);
+            if (startIdx != -1 && isValidAlias(value.c_str())) {
+                value.toCharArray(serialNumber, 41);
+                EEPROM.put(EEPROM_SERIALNUMBER, serialNumber);
+                dbg(F("Serial number updated: ")); dbgln(value);
+            }
+        }
 
-                    // Print digital input aliases
-                    client.print(F("\"alias_digInputs\":[")); 
-                    for (int i = 0; i < numOfDigInputs; i++) {
-                        EEPROM.get(EEPROM_ALIAS_DIGINPUTS + i * 41, tempAlias);
-                        client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                        client.print(i < numOfDigInputs - 1 ? F(",") : F("],"));
-                    }
+        // Update description
+        if (request.indexOf(F("description=")) != -1) {
+            value = parseParam(request, F("description="), startIdx, endIdx);
+            if (startIdx != -1 && isValidAlias(value.c_str())) {
+                value.toCharArray(description, 41);
+                EEPROM.put(EEPROM_DESCRIPTION, description);
+                dbg(F("Description updated: ")); dbgln(value);
+            }
+        }
 
-                    // Print analog input aliases
-                    client.print(F("\"alias_anaInputs\":[")); 
-                    for (int i = 0; i < numOfAnaInputs; i++) {
-                        EEPROM.get(EEPROM_ALIAS_ANA_INPUTS + i * 41, tempAlias);
-                        client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                        client.print(i < numOfAnaInputs - 1 ? F(",") : F("],"));
-                    }
+        // Update cycles
+        if (cycleParam(request, F("oneWireCycle="), 5000, 60000, EEPROM_1WIRECYCLE, oneWireCycle)) oneWireTimer.sleep(oneWireCycle);
+        if (cycleParam(request, F("anaInputCycle="), 2000, 60000, EEPROM_ANAINCYCLE, anaInputCycle)) analogTimer.sleep(anaInputCycle);
+        if (cycleParam(request, F("pulseSendCycle="), 2000, 60000, EEPROM_PULSECYCLE, pulseSendCycle)
+            && (pulseOnDI10 || pulseOnDI11 || pulseOnDI12)) pulseTimer.sleep(pulseSendCycle);
+        if (cycleParam(request, F("checkInterval="), 2000, 3600000, EEPROM_LANCYCLE, checkInterval)) checkEthernetTimer.sleep(checkInterval);
 
-                    // Print analog output aliases
-                    client.print(F("\"alias_anaOuts\":[")); 
-                    for (int i = 0; i < numOfAnaOuts; i++) {
-                        EEPROM.get(EEPROM_ALIAS_ANA_OUTS + i * 41, tempAlias);
-                        client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                        client.print(i < numOfAnaOuts - 1 ? F(",") : F("],"));
-                    }
-
-                    // Print DS2438 aliases
-                    client.print(F("\"alias_ds2438\":[")); 
-                    if (DS2438count > 0) {
-                        for (int i = 0; i < DS2438count; i++) {
-                            EEPROM.get(EEPROM_ALIAS_DS2438 + i * 41, tempAlias);
-                            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                            client.print(i < DS2438count - 1 ? F(",") : F("],"));
-                        }
-                    } else {
-                        client.print(F("],"));   
-                    }
-                    // Print DS18B20 aliases
-                    client.print(F("\"alias_ds18b20\":[")); 
-                    if (DS18B20count > 0) {
-                        for (int i = 0; i < DS18B20count; i++) {
-                            EEPROM.get(EEPROM_ALIAS_DS18B20 + i * 41, tempAlias);
-                            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                            client.print(i < DS18B20count - 1 ? F(",") : F("]"));
-                        }
-                    } else {
-                        client.print(F("]"));   
-                    }
-                    // Close JSON object
-                    client.println(F("}"));
-                } else if (request.indexOf("GET /reboot") != -1) {
-                    client.println(F("HTTP/1.1 200 OK"));
-                    client.println(F("Content-Type: text/html"));
-                    client.println(F("Connection: close"));
-                    client.println();
-                    client.println(F("<!DOCTYPE HTML>"));
-                    client.println(F("<html><body>"));
-                    client.println(F("<h3>Rebooting...</h3>"));
-                    client.println(F("<script>setTimeout(function(){window.location.href='/';}, 5000);</script>"));
-                    client.println(F("</body></html>"));
-                    delay(100); 
-                    resetFunc(); 
-                } else if (request.indexOf("GET /info") != -1) {
-                    // Handle /info endpoint: Serves the firmware documentation page
-                    client.println(F("HTTP/1.1 200 OK"));
-                    client.println(F("Content-Type: text/html"));
-                    client.println(F("Connection: close"));
-                    client.println();
-                    // Print PROGMEM chunks using helper function to avoid buffer issues
-                    printProgmemString(client, docsContentHeader);
-                    printProgmemString(client, docsContentUDPSyntax1);
-                    printProgmemString(client, docsContentUDPSyntax2);
-                    printProgmemString(client, docsContentModbus);
-                    printProgmemString(client, docsContentRegisterMap);
-                    printProgmemString(client, docsContentFooter);
-                    client.println(F("</div>"));
-                    client.println(F("</body></html>"));
-                } else if (request.indexOf("GET /command?") != -1) {
-                    client.println(F("HTTP/1.1 200 OK"));
-                    client.println(F("Content-Type: text/plain"));
-                    client.println(F("Connection: close"));
-                    client.println();
-                    client.println(F("OK"));
-
-                    int startIdx, endIdx;
-                    String value;
-
-                    // Update serial number
-                    if (request.indexOf(F("serialNumber=")) != -1) {
-                        value = parseParam(request, F("serialNumber="), startIdx, endIdx);
-                        if (startIdx != -1 && isValidAlias(value.c_str())) {
-                            value.toCharArray(serialNumber, 41);
-                            EEPROM.put(EEPROM_SERIALNUMBER, serialNumber);
-                            dbg(F("Serial number updated: ")); dbgln(value);
-                        }
-                    }
-
-                    // Update description
-                    if (request.indexOf(F("description=")) != -1) {
-                        value = parseParam(request, F("description="), startIdx, endIdx);
-                        if (startIdx != -1 && isValidAlias(value.c_str())) {
-                            value.toCharArray(description, 41);
-                            EEPROM.put(EEPROM_DESCRIPTION, description);
-                            dbg(F("Description updated: ")); dbgln(value);
-                        }
-                    }
-
-                    // Update 1-Wire cycle
-                    if (request.indexOf(F("oneWireCycle=")) != -1) {
-                        value = parseParam(request, F("oneWireCycle="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            unsigned long val = value.toInt();
-                            if (val >= 5000 && val <= 60000) {
-                                oneWireCycle = val;
-                                oneWireTimer.sleep(oneWireCycle);
-                                EEPROM.put(EEPROM_1WIRECYCLE, oneWireCycle);
-                                dbg(F("oneWireCycle updated: ")); dbgln(String(val));
-                            }
-                        }
-                    }
-
-                    // Update analog input cycle
-                    if (request.indexOf(F("anaInputCycle=")) != -1) {
-                        value = parseParam(request, F("anaInputCycle="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            unsigned long val = value.toInt();
-                            if (val >= 2000 && val <= 60000) {
-                                anaInputCycle = val;
-                                analogTimer.sleep(anaInputCycle);
-                                EEPROM.put(EEPROM_ANAINCYCLE, anaInputCycle);
-                                dbg(F("anaInputCycle updated: ")); dbgln(String(val));
-                            }
-                        }
-                    }
-
-                    // Update pulse send cycle
-                    if (request.indexOf(F("pulseSendCycle=")) != -1) {
-                        value = parseParam(request, F("pulseSendCycle="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            unsigned long val = value.toInt();
-                            if (val >= 2000 && val <= 60000) {
-                                pulseSendCycle = val;
-                                EEPROM.put(EEPROM_PULSECYCLE, pulseSendCycle);
-                                if (pulseOnDI10 || pulseOnDI11 || pulseOnDI12) pulseTimer.sleep(pulseSendCycle);
-                                dbg(F("pulseSendCycle updated: ")); dbgln(String(val));
-                            }
-                        }
-                    }
-
-                    // Update check interval
-                    if (request.indexOf(F("checkInterval=")) != -1) {
-                        value = parseParam(request, F("checkInterval="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            unsigned long val = value.toInt();
-                            if (val >= 2000 && val <= 3600000) {
-                                checkInterval = val;
-                                checkEthernetTimer.sleep(checkInterval);
-                                EEPROM.put(EEPROM_LANCYCLE, checkInterval);
-                                dbg(F("checkInterval updated: ")); dbgln(String(val));
-                            }
-                        }
-                    }
-
-                    // Update baudRate
-                    if (request.indexOf(F("baudRate=")) != -1) {
-                        value = parseParam(request, F("baudRate="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            long val = value.toInt();
-                            if (val >= 1200 && val <= 115200) {
-                                baudRate = val;
-                                EEPROM.put(EEPROM_BAUDRATE, baudRate);
-                                Serial3.begin(baudRate);
-                                dbg(F("RS485 Baud rate updated: ")); dbgln(String(baudRate));
-                            }
-                        }
-                    }
-
-                    // Update pulse sensing state
-                    if (request.indexOf(F("pulseOnDI10=")) != -1) {
-                        value = parseParam(request, F("pulseOnDI10="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            bool val = value.toInt() == 1;
-                            if (val != pulseOnDI10) {
-                                pulseOnDI10 = val;
-                                EEPROM.put(EEPROM_PULSEON_DI10, pulseOnDI10);
-                                if (pulseOnDI10) {
-                                    attachInterrupt(digitalPinToInterrupt(21), [](){pulse1++;}, FALLING);
-                                    inputStatus[9] = 1;
-                                    inputStatusNew[9] = 1;
-                                } else {
-                                    detachInterrupt(digitalPinToInterrupt(21));
-                                    pulse1 = 0;
-                                    sentPulse1 = 0;
-                                }
-                                dbg(F("pulseOnDI10 updated: ")); dbgln(String(pulseOnDI10));
-                            }
-                        }
-                    }
-                    if (request.indexOf(F("pulseOnDI11=")) != -1) {
-                        value = parseParam(request, F("pulseOnDI11="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            bool val = value.toInt() == 1;
-                            if (val != pulseOnDI11) {
-                                pulseOnDI11 = val;
-                                EEPROM.put(EEPROM_PULSEON_DI11, pulseOnDI11);
-                                if (pulseOnDI11) {
-                                    attachInterrupt(digitalPinToInterrupt(20), [](){pulse2++;}, FALLING);
-                                    inputStatus[10] = 1;
-                                    inputStatusNew[10] = 1;
-                                } else {
-                                    detachInterrupt(digitalPinToInterrupt(20));
-                                    pulse2 = 0;
-                                    sentPulse2 = 0;
-                                }
-                                dbg(F("pulseOnDI11 updated: ")); dbgln(String(pulseOnDI11));
-                            }
-                        }
-                    }
-                    if (request.indexOf(F("pulseOnDI12=")) != -1) {
-                        value = parseParam(request, F("pulseOnDI12="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            bool val = value.toInt() == 1;
-                            if (val != pulseOnDI12) {
-                                pulseOnDI12 = val;
-                                EEPROM.put(EEPROM_PULSEON_DI12, pulseOnDI12);
-                                if (pulseOnDI12) {
-                                    attachInterrupt(digitalPinToInterrupt(19), [](){pulse3++;}, FALLING);
-                                    inputStatus[11] = 1;
-                                    inputStatusNew[11] = 1;
-                                } else {
-                                    detachInterrupt(digitalPinToInterrupt(19));
-                                    pulse3 = 0;
-                                    sentPulse3 = 0;
-                                }
-                                dbg(F("pulseOnDI12 updated: ")); dbgln(String(pulseOnDI12));
-                            }
-                        }
-                    }
-
-                    // Update debug enable state
-                    if (request.indexOf(F("debugEnabled=")) != -1) {
-                        value = parseParam(request, F("debugEnabled="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            bool val = value.toInt() == 1;
-                            if (val != debugEnabled) {
-                                debugEnabled = val;
-                                EEPROM.put(EEPROM_DEBUGON, debugEnabled);
-                                dbg(F("debugEnabled updated: ")); dbgln(String(debugEnabled));
-                            }
-                        }
-                    }
-
-                    // Update UDP control enable state
-                    if (request.indexOf(F("useUDPctrl=")) != -1) {
-                        value = parseParam(request, F("useUDPctrl="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            bool newValue = (value == "1");
-                            if (newValue != useUDPctrl) {
-                                useUDPctrl = newValue;
-                                EEPROM.put(EEPROM_UDPCONTROLON, useUDPctrl);
-                                if (useUDPctrl) {
-                                    udpRecv.begin(listenPort);
-                                } else {
-                                    udpRecv.stop(); // Uvolní socket
-                                    gatewayEnabled = false; // gateway works in UDP mode only
-                                    EEPROM.put(EEPROM_GATEWAYON, gatewayEnabled);
-                                }
-                                dbg(F("Outputs control protocol changed: ")); dbgln(String(useUDPctrl));
-                            }
-                        }
-                    }
-
-                    // Update gateway enabled (available in UDP mode only)
-                    if (request.indexOf(F("gatewayEnabled=")) != -1) {
-                        value = parseParam(request, F("gatewayEnabled="), startIdx, endIdx);
-                        if (startIdx != -1) {
-                            gatewayEnabled = (value == "1") && useUDPctrl;
-                            EEPROM.put(EEPROM_GATEWAYON, gatewayEnabled);
-                            dbg(F("Gateway enabled updated: ")); dbgln(String(gatewayEnabled));
-                        }
-                    }
-
-                    // Update relay aliases
-                    if (request.indexOf(F("alias_relay_")) != -1) {
-                        for (int i = 0; i < numOfRelays; i++) {
-                            String aliasParam = "alias_relay_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_RELAYS + (i * 41), tempAlias);
-                                    dbg(F("alias_relay_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update high-side switch aliases
-                    if (request.indexOf(F("alias_hss_")) != -1) {
-                        for (int i = 0; i < numOfHSSwitches; i++) {
-                            String aliasParam = "alias_hss_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_HSS + (i * 41), tempAlias);
-                                    dbg(F("alias_hss_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update low-side switch aliases
-                    if (request.indexOf(F("alias_lss_")) != -1) {
-                        for (int i = 0; i < numOfLSSwitches; i++) {
-                            String aliasParam = "alias_lss_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_LSS + (i * 41), tempAlias);
-                                    dbg(F("alias_lss_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update digital input aliases
-                    if (request.indexOf(F("alias_digInput_")) != -1) {
-                        for (int i = 0; i < numOfDigInputs; i++) {
-                            String aliasParam = "alias_digInput_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_DIGINPUTS + (i * 41), tempAlias);
-                                    dbg(F("alias_digInput_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update analog input aliases
-                    if (request.indexOf(F("alias_anaInput_")) != -1) {
-                        for (int i = 0; i < numOfAnaInputs; i++) {
-                            String aliasParam = "alias_anaInput_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_ANA_INPUTS + (i * 41), tempAlias);
-                                    dbg(F("alias_anaInput_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update analog output aliases
-                    if (request.indexOf(F("alias_anaOut_")) != -1) {
-                        for (int i = 0; i < numOfAnaOuts; i++) {
-                            String aliasParam = "alias_anaOut_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_ANA_OUTS + (i * 41), tempAlias);
-                                    dbg(F("alias_anaOut_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update DS2438 aliases
-                    if (request.indexOf(F("alias_ds2438_")) != -1) {
-                        for (int i = 0; i < DS2438count; i++) {
-                            String aliasParam = "alias_ds2438_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_DS2438 + (i * 41), tempAlias);
-                                    dbg(F("alias_ds2438_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update DS18B20 aliases
-                    if (request.indexOf(F("alias_ds18b20_")) != -1) {
-                        for (int i = 0; i < DS18B20count; i++) {
-                            String aliasParam = "alias_ds18b20_" + String(i + 1) + "=";
-                            if (request.indexOf(aliasParam) != -1) {
-                                value = parseParam(request, aliasParam, startIdx, endIdx);
-                                if (startIdx != -1 && isValidAlias(value.c_str())) {
-                                    value.toCharArray(tempAlias, 41);
-                                    EEPROM.put(EEPROM_ALIAS_DS18B20 + (i * 41), tempAlias);
-                                    dbg(F("alias_ds18b20_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                                }
-                            }
-                        }
-                    }
-
-                    // Update relay states
-                    if (request.indexOf("relay") != -1) {
-                        for (int i = 0; i < numOfRelays; i++) {
-                            String relayParam = "relay" + String(i + 1) + "=";
-                            if (request.indexOf(relayParam) != -1) {
-                                value = parseParam(request, relayParam, startIdx, endIdx);
-                                int val = value.toInt();
-                                if (val >= 0 && val <= 1) {
-                                    bitWrite(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8, val);
-                                    setRelay(i, val);
-                                    dbg(F("Relay ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                                }
-                            }
-                        }
-                    }
-
-                    // Update high-side switch states and PWM
-                    if (request.indexOf("hss") != -1) {
-                        for (int i = 0; i < numOfHSSwitches; i++) {
-                            String hssParam = "hss" + String(i + 1) + "=";
-                            if (request.indexOf(hssParam) != -1) {
-                                value = parseParam(request, hssParam, startIdx, endIdx);
-                                int val = value.toInt();
-                                if (val >= 0 && val <= 255) {
-                                    Mb.MbData[hssPWM1Byte + i] = val;
-                                    setHSSwitch(i, val);
-                                    dbg(F("HSS ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                                }
-                            }
-                        }
-                    }
-
-                    // Update low-side switch states and PWM
-                    if (request.indexOf("lss") != -1) {
-                        for (int i = 0; i < numOfLSSwitches; i++) {
-                            String lssParam = "lss" + String(i + 1) + "=";
-                            if (request.indexOf(lssParam) != -1) {
-                                value = parseParam(request, lssParam, startIdx, endIdx);
-                                int val = value.toInt();
-                                if (val >= 0 && val <= 255) {
-                                    Mb.MbData[lssPWM1Byte + i] = val;
-                                    setLSSwitch(i, val);
-                                    dbg(F("LSS ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                                }
-                            }
-                        }
-                    }
-
-                    // Update analog output values
-                    if (request.indexOf("anaOut") != -1) {
-                        for (int i = 0; i < numOfAnaOuts; i++) {
-                            String anaOutParam = "anaOut" + String(i + 1) + "=";
-                            if (request.indexOf(anaOutParam) != -1) {
-                                value = parseParam(request, anaOutParam, startIdx, endIdx);
-                                int val = value.toInt();
-                                if (val >= 0 && val <= 255) {
-                                    Mb.MbData[anaOut1Byte + i] = val;
-                                    setAnaOut(i, val);
-                                    dbg(F("Analog Output ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                                }
-                            }
-                        }
-                    }
-
-                    // Trigger reset
-                    if (request.indexOf(F("reset=1")) != -1) resetFunc();
-                } else {
-                    // Main page with HTML and AJAX
-                    if (request.indexOf(F("GET / ")) != -1 || request.indexOf(F("GET /?")) != -1) {
-                        // Update serial lock state
-                        if (request.indexOf(F("?lock=")) != -1) {
-                            int startIdx = request.indexOf(F("?lock=")) + 6;
-                            int endIdx = request.indexOf(F(" HTTP"), startIdx);
-                            serialLocked = (request.substring(startIdx, endIdx).toInt() == 1);
-                            EEPROM.put(EEPROM_SERIALLOCK, serialLocked);
-                        }
-
-                        // HTTP headers with UTF-8 charset
-                        client.println(F("HTTP/1.1 200 OK"));
-                        client.println(F("Content-Type: text/html; charset=UTF-8"));
-                        client.println(F("Connection: close"));
-                        client.println();
-                        // HTML head with UTF-8 charset and styles
-                        client.println(F("<!DOCTYPE HTML><html><head><meta charset=\"UTF-8\"><title>Railduino Control</title><style>"
-                                        "body{font-family:Arial,sans-serif;font-size:14px;position:relative;}"
-                                        ".container{width:1000px;margin:0 auto;position:relative;}"
-                                        "h1,h2,h3{font-family:Arial,sans-serif;color:#444;}"
-                                        "table.inner{border-collapse:collapse;width:100%;background-color:#f8f9fa;}"
-                                        "table.outer{border:1px solid #ccc;width:100%;border-radius:8px;overflow:hidden;box-shadow:0 4px 8px rgba(0,0,0,0.1);background-color:#f8f9fa;padding:0 0 10px 15px}"
-                                        "td{vertical-align:middle;font-size:14px;padding:2px;}"
-                                        "input,select{font-size:14px;color:#555;padding:3px;border:1px solid #ccc;border-radius:4px;box-shadow:inset 0 1px 2px rgba(0,0,0,0.1);transition:all 0.2s ease;}"
-                                        "input:focus,select:focus{border-color:#80bdff;outline:none;box-shadow:0 0 5px rgba(0,123,255,0.5);}"
-                                        "input:hover,select:hover{border-color:#999;}"
-                                        ".reset-button{position:absolute;top:0px;right:0px;}"
-                                        ".reset-button input{padding:5px;}"
-                                        "tr{height:26px;}"
-                                        "table.inner td:first-child{width:100px;}"
-                                        "table.inner td:first-child:hover{cursor: pointer;}"
-                                        "table.inner td:nth-child(2){width:80px;}"
-                                        "table.basic-info-table td:first-child{width:180px;}"
-                                        "table.other-settings-table td:first-child{width:200px;}"
-                                        "table.onewire-table td:first-child{width:80px;font-size:13px;}"
-                                        "table.onewire-table td:nth-child(2){width:130px;font-size:13px;}"
-                                        "table.onewire-table td:nth-child(3),table.onewire-table td:nth-child(4),table.onewire-table td:nth-child(5){width:40px;font-size:13px;}"
-                                        "table.onewire-table input{width:120px;}"
-                                        ".no-border{border:none;}"
-                                        "</style>"));
-
-                        // JavaScript for updating UI
-                        client.println(F("<script>"));
-                        client.println(F("let firstUpdate=true;let activePWMField=null;let pendingCommands={};let updateIntervalId=null;"));
-                        // Mark 1-Wire sensor with read errors (last valid values are shown)
-                        client.println(F("function owErr(els,err){els.forEach(e=>{e.style.color=err?'red':'';"
-                                        "e.title=err?'Read error '+err+'x in a row - last valid value shown':'';});}"));
-                        client.println(F("function updateStatus(){"));
-                        client.println(F("fetch('/status').then(response => response.json()).then(data => {"));
-                        // Update relays
-                        client.print(F("for(let i=0;i<")); client.print(numOfRelays); client.println(F(";i++){"
-                                        "let relay=document.getElementById('relay'+(i+1));if(relay)relay.checked=data.relays[i];}"));
-                        // Update HSS
-                        client.print(F("for(let i=0;i<")); client.print(numOfHSSwitches); client.println(F(";i++){"
-                                        "let hss=document.getElementById('hss'+(i+1));let hssPWM=document.getElementById('hssPWM'+(i+1));"
-                                        "if(hss&&data.hss&&data.hss[i]!==undefined&&!pendingCommands['hss'+(i+1)])hss.checked=data.hss[i]===1;"
-                                        "if(hssPWM&&data.hssPWM&&data.hssPWM[i]!==undefined&&window.activePWMField!=='hssPWM'+(i+1))hssPWM.value=data.hssPWM[i]||0;}"));
-                        // Update LSS
-                        client.print(F("for(let i=0;i<")); client.print(numOfLSSwitches); client.println(F(";i++){"
-                                        "let lss=document.getElementById('lss'+(i+1));let lssPWM=document.getElementById('lssPWM'+(i+1));"
-                                        "if(lss&&data.lss&&data.lss[i]!==undefined&&!pendingCommands['lss'+(i+1)])lss.checked=data.lss[i]===1;"
-                                        "if(lssPWM&&data.lssPWM&&data.lssPWM[i]!==undefined&&window.activePWMField!=='lssPWM'+(i+1))lssPWM.value=data.lssPWM[i]||0;}"));
-                        // Update digital inputs
-                        client.println(F("for(let i=0;i<data.digInputs.length;i++){"
-                                        "let statusElem=document.getElementById('di_status'+(i+1));"
-                                        "if(statusElem){let statusText=data.digInputs[i];"
-                                        "if((i===9&&data.pulseOnDI10)||(i===10&&data.pulseOnDI11)||(i===11&&data.pulseOnDI12))statusText+=' (count: '+data.pulseCounts[i-9]+')';"
-                                        "statusElem.textContent=statusText;}}"));
-                        // Update analog inputs
-                        client.println(F("for(let i=0;i<data.anaInputs.length;i++){"
-                                        "let statusElem=document.getElementById('ai_status'+(i+1));"
-                                        "if(statusElem)statusElem.textContent=data.anaInputs[i]+' ('+data.anaInputsVoltage[i].toFixed(1)+'V)';}"));
-                        // Update analog outputs
-                        client.print(F("for(let i=0;i<")); client.print(numOfAnaOuts); client.println(F(";i++){"
-                                        "let anaOut=document.getElementById('anaOut_'+(i+1));if(anaOut)anaOut.value=data.anaOuts[i]||0;"
-                                        "let anaOutVoltage=document.getElementById('anaOutVoltage'+(i+1));"
-                                        "if(anaOutVoltage)anaOutVoltage.textContent='('+data.anaOutsVoltage[i].toFixed(1)+'V)';}"));
-                        // Update DS2438 sensors
-                        client.println(F("for(let i=0;i<data.ds2438.length;i++){"
-                                        "let snElem=document.getElementById('ds2438_sn'+(i+1));"
-                                        "let tempElem=document.getElementById('ds2438_temp'+(i+1));"
-                                        "let vadElem=document.getElementById('ds2438_vad'+(i+1));"
-                                        "let vsensElem=document.getElementById('ds2438_vsens'+(i+1));"
-                                        "if(snElem&&tempElem&&vadElem&&vsensElem){"
-                                        "snElem.textContent=data.ds2438[i].sn;"
-                                        "tempElem.textContent=data.ds2438[i].temp+'C'+(data.ds2438[i].err?' ERR':'');"
-                                        "vadElem.textContent=data.ds2438[i].vad+'V';"
-                                        "vsensElem.textContent=data.ds2438[i].vsens+'V';"
-                                        "owErr([snElem,tempElem,vadElem,vsensElem],data.ds2438[i].err);}}"));
-                        // Update DS18B20 sensors
-                        client.println(F("for(let i=0;i<data.ds18b20.length;i++){"
-                                        "let snElem=document.getElementById('ds18b20_sn'+(i+1));"
-                                        "let tempElem=document.getElementById('ds18b20_temp'+(i+1));"
-                                        "if(snElem&&tempElem){snElem.textContent=data.ds18b20[i].sn;tempElem.textContent=data.ds18b20[i].temp+'C'+(data.ds18b20[i].err?' ERR':'');"
-                                        "owErr([snElem,tempElem],data.ds18b20[i].err);}}"));
-                        // Initial UI update
-                        client.println(F("if(firstUpdate){"
-                                        "let oneWireCycle=document.getElementById('oneWireCycle');if(oneWireCycle)oneWireCycle.value=data.oneWireCycle||30000;"
-                                        "let anaInputCycle=document.getElementById('anaInputCycle');if(anaInputCycle)anaInputCycle.value=data.anaInputCycle||10000;"
-                                        "let useUDPctrl=document.getElementById('useUDPctrl');if(useUDPctrl)useUDPctrl.value=data.useUDPctrl.toString();"
-                                        "let pulseOnDI10=document.getElementById('pulseOnDI10');if(pulseOnDI10)pulseOnDI10.value=data.pulseOnDI10.toString();"
-                                        "let pulseOnDI11=document.getElementById('pulseOnDI11');if(pulseOnDI11)pulseOnDI11.value=data.pulseOnDI11.toString();"
-                                        "let pulseOnDI12=document.getElementById('pulseOnDI12');if(pulseOnDI12)pulseOnDI12.value=data.pulseOnDI12.toString();"
-                                        "let gatewayEnabled=document.getElementById('gatewayEnabled');if(gatewayEnabled)gatewayEnabled.value=data.gatewayEnabled.toString();"
-                                        "let pulseSendCycle=document.getElementById('pulseSendCycle');if(pulseSendCycle)pulseSendCycle.value=data.pulseSendCycle||10000;"
-                                        "let checkInterval=document.getElementById('checkInterval');if(checkInterval)checkInterval.value=data.checkInterval||10000;"
-                                        "let baudRate=document.getElementById('baudRate');if(baudRate)baudRate.value=data.baudRate||115200;"
-                                        "if(updateIntervalId)clearInterval(updateIntervalId);updateIntervalId=setInterval(updateStatus,2000);"));
-                        client.print(F("for(let i=0;i<")); client.print(numOfAnaOuts); client.println(F(";i++){"
-                                        "let anaOut=document.getElementById('anaOut_'+(i+1));if(anaOut)anaOut.value=data.anaOuts[i]||0;"
-                                        "let anaOutVoltage=document.getElementById('anaOutVoltage'+(i+1));"
-                                        "if(anaOutVoltage)anaOutVoltage.textContent='('+data.anaOutsVoltage[i].toFixed(1)+'V)';}"));
-                        client.print(F("for(let i=0;i<")); client.print(numOfRelays); client.println(F(";i++){"
-                                        "let aliasInput=document.getElementById('alias_relay_'+(i+1));if(aliasInput)aliasInput.value=data.alias_relays[i]||'';}"));
-                        client.print(F("for(let i=0;i<")); client.print(numOfHSSwitches); client.println(F(";i++){"
-                                        "let aliasInput=document.getElementById('alias_hss_'+(i+1));if(aliasInput)aliasInput.value=data.alias_hss[i]||'';}"));
-                        client.print(F("for(let i=0;i<")); client.print(numOfLSSwitches); client.println(F(";i++){"
-                                        "let aliasInput=document.getElementById('alias_lss_'+(i+1));if(aliasInput)aliasInput.value=data.alias_lss[i]||'';}"));
-                        client.print(F("for(let i=0;i<")); client.print(numOfAnaOuts); client.println(F(";i++){"
-                                        "let aliasInput=document.getElementById('alias_ao_'+(i+1));if(aliasInput)aliasInput.value=data.alias_anaOuts[i]||'';}"));
-                        client.println(F("for(let i=0;i<data.alias_ds2438.length;i++){"
-                                        "let aliasInput=document.getElementById('alias_ds2438_'+(i+1));if(aliasInput)aliasInput.value=data.alias_ds2438[i]||'';}"
-                                        "for(let i=0;i<data.alias_ds18b20.length;i++){"
-                                        "let aliasInput=document.getElementById('alias_ds18b20_'+(i+1));if(aliasInput)aliasInput.value=data.alias_ds18b20[i]||'';}"
-                                        "let debugEnabled=document.getElementById('debugEnabled');if(debugEnabled)debugEnabled.value=data.debugEnabled.toString();"
-                                        "let serialNumberInput=document.getElementById('serialNumber');if(serialNumberInput)serialNumberInput.value=data.serialNumber||'';"
-                                        "if(serialNumberInput){if(data.serialLocked)serialNumberInput.classList.add('no-border');"
-                                        "else serialNumberInput.classList.remove('no-border');}"
-                                        "firstUpdate=false;}"
-                                        "});}"));
-                        client.println(F("function sendCommand(param,value){"
-                                        "if(param.startsWith('hss')||param.startsWith('lss'))pendingCommands[param]=true;"
-                                        "fetch('/command?'+param+'='+value).then(response=>response.text()).then(data=>{"
-                                        "if(param.startsWith('hss')||param.startsWith('lss'))delete pendingCommands[param];"
-                                        "updateStatus();});}"
-                                        "document.addEventListener('DOMContentLoaded',updateStatus);"));
-                        client.println(F("</script></head>"));
-
-                        // HTML body
-                        client.println(F("<body><div class='container'>"
-                                        "<div class='reset-button'>"
-                                        "<input type='button' onclick=\"window.location.href='/info'\" value='Protocol Docs'>&nbsp;"
-                                        "<input type='button' onclick=\"window.open('https://github.com/PavSedl/RAILDUINO', '_blank')\" value='Github'>&nbsp;"
-                                        "<input type='button' onclick=\"if(confirm('The module will reboot. Continue?')) window.location.href='/reboot'\" value='Save&Reboot'>"
-                                        "</div><h2>Railduino Control Panel</h2>"));
-
-                        // First row: Basic Info and Settings
-                        client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
-                                        "<h3>Basic Information</h3><table class='basic-info-table'>"
-                                        "<tr><td>DIP Switch Address</td><td>")); client.print(boardAddress); client.println(F("</td></tr>"
-                                        "<tr><td>IP Address (DHCP)</td><td>")); client.print(Ethernet.localIP()); client.println(F("</td></tr>"
-                                        "<tr><td>Gateway</td><td>")); client.print(Ethernet.gatewayIP()); client.println(F("</td></tr>"
-                                        "<tr><td>MAC Address</td><td>"));
-                        for (int i = 0; i < 6; i++) {
-                            if (mac[i] < 16) client.print(F("0"));
-                            client.print(mac[i], HEX);
-                            if (i < 5) client.print(F(":"));
-                        }
-                        client.print(F("</td></tr><tr><td>Description</td><td><input type='text' id='description' maxlength='30' value='")); 
-                        client.print(urlDecode(String(description))); 
-                        client.print(F("' onchange='sendCommand(\"description\",this.value)'></td></tr><tr><td>Serial Number</td><td><input type='text' id='serialNumber' maxlength='30' value='"));
-                        client.print(urlDecode(String(serialNumber)));
-                        client.print(F("' onchange='sendCommand(\"serialNumber\",this.value)'></td></tr><tr><td>Hardware version</td><td>"));
-                        client.print(hwVer);
-                        client.print(F("</td></tr><tr><td>Firmware version</td><td>"));
-                        client.print(fwVer);
-                        client.print(F("</td></tr><tr><td></td><td><tr><td></td><td></td></tr>"));
-                        client.print(F("</td></tr></table></td><td width='50%'><h3>Configuration Settings</h3><table class='other-settings-table'><tr><td>1-Wire Cycle</td><td><input type='number' id='oneWireCycle' min='5000' max='60000' style='width:80px;' value='"));
-                        client.print(String(oneWireCycle));
-                        client.print(F("' onchange='sendCommand(\"oneWireCycle\",this.value)'> ms</td></tr><tr><td>Analog Input Cycle</td><td><input type='number' id='anaInputCycle' min='2000' max='60000' style='width:80px;' value='"));
-                        client.print(String(anaInputCycle));
-                        client.print(F("' onchange='sendCommand(\"anaInputCycle\",this.value)'> ms</td></tr><tr><td>Pulses Send Cycle</td><td><input type='number' id='pulseSendCycle' min='2000' max='60000' style='width:80px;' value='"));
-                        client.print(String(pulseSendCycle));
-                        client.print(F("' onchange='sendCommand(\"pulseSendCycle\",this.value)'> ms</td></tr><tr><td>Ping DHCP Cycle</td><td><input type='number' id='checkInterval' min='2000' max='3600000' style='width:80px;' value='"));
-                        client.print(String(checkInterval));
-                        client.print(F("' onchange='sendCommand(\"checkInterval\",this.value)'> ms</td></tr><tr><td>RS485 Baud Rate</td><td><input type='number' id='baudRate' min='1200' max='115200' style='width:80px;' value='"));
-                        client.print(String(baudRate));
-                        client.print(F("' onchange='sendCommand(\"baudRate\",this.value)'> Bd</td></tr>"));
-                        client.print(F("<tr><td>Outputs control protocol</td><td><select id='useUDPctrl' onchange='sendCommand(\"useUDPctrl\",this.value);"
-                                        "let g=document.getElementById(\"gatewayEnabled\");g.disabled=this.value==\"0\";if(this.value==\"0\")g.value=\"0\";'>"));
-                        client.print(F("<option value='0' "));
-                        if (!useUDPctrl) client.print(F("selected"));
-                        client.print(F(">Modbus TCP</option><option value='1' "));
-                        if (useUDPctrl) client.print(F("selected"));
-                        client.print(F(">UDP</option></select></td></tr>"));
-                        client.println(F("<tr><td>Pulse Sensing</td><td>"));
-                        client.println(F("<div style='display: flex; gap: 10px;'>"));
-                        client.println(F("<div style='white-space: nowrap;'><select id='pulseOnDI10' onchange='sendCommand(\"pulseOnDI10\",this.value)'><option value='0' "));
-                        client.print(pulseOnDI10 ? F("") : F("selected"));
-                        client.println(F(">Off</option><option value='1' "));
-                        client.print(pulseOnDI10 ? F("selected") : F(""));
-                        client.println(F(">DI10</option></select></div>"));
-                        client.println(F("<div style='white-space: nowrap;'><select id='pulseOnDI11' onchange='sendCommand(\"pulseOnDI11\",this.value)'><option value='0' "));
-                        client.print(pulseOnDI11 ? F("") : F("selected"));
-                        client.println(F(">Off</option><option value='1' "));
-                        client.print(pulseOnDI11 ? F("selected") : F(""));
-                        client.println(F(">DI11</option></select></div>"));
-                        client.println(F("<div style='white-space: nowrap;'><select id='pulseOnDI12' onchange='sendCommand(\"pulseOnDI12\",this.value)'><option value='0' "));
-                        client.print(pulseOnDI12 ? F("") : F("selected"));
-                        client.println(F(">Off</option><option value='1' "));
-                        client.print(pulseOnDI12 ? F("selected") : F(""));
-                        client.println(F(">DI12</option></select></div>"));
-                        client.println(F("</div></td></tr>"));
-                        client.print(F("<tr><td>LAN-RS485 Gateway (UDP only)</td><td><select id='gatewayEnabled' onchange='sendCommand(\"gatewayEnabled\",this.value)'"));
-                        if (!useUDPctrl) client.print(F(" disabled"));
-                        client.print(F(">"));
-                        client.print(F("<option value='0' "));
-                        if (!gatewayEnabled) client.print(F("selected"));
-                        client.print(F(">Off</option><option value='1' "));
-                        if (gatewayEnabled) client.print(F("selected"));
-                        client.print(F(">On</option></select></td></tr><tr><td>Serial Debug (115200 Bd)</td><td><select id='debugEnabled' onchange='sendCommand(\"debugEnabled\",this.value)'>"));
-                        client.print(F("<option value='0' "));
-                        if (!debugEnabled) client.print(F("selected"));
-                        client.print(F(">Off</option><option value='1' "));
-                        if (debugEnabled) client.print(F("selected"));
-                        client.print(F(">On</option></select></td></tr></table></td></tr></table></div>"));
-
-                        // Second row: Relay Status
-                        client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
-                                        "<h3>Relay Status</h3><table class='inner'>"));
-                        for (int i = 0; i < numOfRelays; i++) {
-                            client.print(F("<tr><td title=\"Modbus Register "));
-                            if (i < 8) {
-                                client.print(F("0, Bit "));
-                                client.print(i); // Bity 0-7 pro relé 1-8
-                            } else {
-                                client.print(F("1, Bit "));
-                                client.print(16 + (i - 8)); // Bity 16-19 pro relé 9-12
-                            }
-                            client.print(F("\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" ro"));
-                            client.print(i + 1);
-                            client.print(F(" on'\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" ro"));
-                            client.print(i + 1);
-                            client.print(F(" off'\">Relay "));
-                            client.print(i + 1);
-                            client.print(F("</td><td>"
-                                        "<input type='checkbox' id='relay"));
-                            client.print(i + 1);
-                            client.print(F("' name='relay"));
-                            client.print(i + 1);
-                            client.print(F("' onchange='sendCommand(\"relay"));
-                            client.print(i + 1);
-                            client.print(F("\",this.checked?1:0)'"));
-                            if (bitRead(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8)) client.print(F(" checked"));
-                            client.print(F("></td><td><input type='text' maxlength='30' id='alias_relay_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_relay_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_RELAYS + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_relay_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</table></td><td width='50%'>"));
-
-                        // Second row: HSS and LSS Status
-                        client.println(F("<table class='inner'><tr><td><h3>High-Side Switches Status (0-255 = 0-V+)</h3><table class='inner'>"));
-                        for (int i = 0; i < numOfHSSwitches; i++) {
-                            client.print(F("<tr><td title=\"Modbus Register "));
-                            client.print(3 + i); // Registry 3-6 pro HSS PWM 1-4
-                            client.print(F(" - PWM Value (0-255)\n 0 = OFF, 1 = ON (auto-converts to 255)\n 2-255 = PWM control\n"));
-                            client.print(F("UDP: rail"));
-                            client.print(boardAddress);
-                            client.print(F(" ho"));
-                            client.print(i + 1);
-                            client.print(F(" on\nUDP: rail"));
-                            client.print(boardAddress);
-                            client.print(F(" ho"));
-                            client.print(i + 1);
-                            client.print(F(" off\nUDP: rail"));
-                            client.print(boardAddress);
-                            client.print(F(" ho"));
-                            client.print(i + 1);
-                            client.print(F("_pwm VALUE\">HSS "));
-                            client.print(i + 1);
-                            client.print(F("</td><td>"
-                                        "<input type='checkbox' id='hss"));
-                            client.print(i + 1);
-                            client.print(F("' name='hss"));
-                            client.print(i + 1);
-                            client.print(F("' onchange='sendCommand(\"hss"));
-                            client.print(i + 1);
-                            client.print(F("\",this.checked?255:0)'"));
-                            if (Mb.MbData[hssPWM1Byte + i] > 0) {
-                                client.print(F(" checked class='status-on'"));
-                            } else {
-                                client.print(F(" class='status-off'"));
-                            }
-                            client.print(F("></td><td><input type='number' id='hssPWM"));
-                            client.print(i + 1);
-                            client.print(F("' name='hssPWM"));
-                            client.print(i + 1);
-                            client.print(F("' min='0' max='255' value='"));
-                            client.print(Mb.MbData[hssPWM1Byte + i]);
-                            client.print(F("' onchange='sendCommand(\"hss"));
-                            client.print(i + 1);
-                            client.print(F("\",this.value)'>"));
-                            client.print(F("</td><td><input type='text' maxlength='30' id='alias_hss_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_hss_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_HSS + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_hss_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</table></td></tr><tr><td><h3>Low-Side Switches Status (0-255 = 0-V+)</h3><table class='inner'>"));
-                        for (int i = 0; i < numOfLSSwitches; i++) {
-                            client.print(F("<tr><td title=\""));
-                            if (i != 3) { // PWM není podporováno pro LSS4
-                                client.print(F("Modbus Register "));
-                                client.print(7 + i); // Registry 7-9 pro LSS PWM 1-3
-                                client.print(F(" - PWM Value (0-255)\n 0 = OFF, 1 = ON (auto-converts to 255)\n 2-255 = PWM control\n"));
-                            } else {
-                                client.print(F("Modbus Register 10 - 0 or 255\n 0 = OFF, 1 = ON (auto-converts to 255)\n")); // LSS4 bez PWM
-                            }
-                            client.print(F("UDP: rail"));
-                            client.print(boardAddress);
-                            client.print(F(" lo"));
-                            client.print(i + 1);
-                            client.print(F(" on\nUDP: rail"));
-                            client.print(boardAddress);
-                            client.print(F(" lo"));
-                            client.print(i + 1);
-                            client.print(F(" off"));
-                            if (i != 3) { // PWM není podporováno pro LSS4
-                                client.print(F("\nUDP: rail"));
-                                client.print(boardAddress);
-                                client.print(F(" lo"));
-                                client.print(i + 1);
-                                client.print(F("_pwm VALUE"));
-                            }
-                            client.print(F("\">LSS "));
-                            client.print(i + 1);
-                            client.print(F("</td><td>"
-                                        "<input type='checkbox' id='lss"));
-                            client.print(i + 1);
-                            client.print(F("' name='lss"));
-                            client.print(i + 1);
-                            client.print(F("' onchange='sendCommand(\"lss"));
-                            client.print(i + 1);
-                            client.print(F("\",this.checked?255:0)'"));
-                            if (Mb.MbData[lssPWM1Byte + i] > 0) {
-                                client.print(F(" checked class='status-on'"));
-                            } else {
-                                client.print(F(" class='status-off'"));
-                            }
-                            client.print(F("></td><td>"));
-                            if (i != 3) {
-                                client.print(F("<input type='number' id='lssPWM"));
-                                client.print(i + 1);
-                                client.print(F("' name='lssPWM"));
-                                client.print(i + 1);
-                                client.print(F("' min='0' max='255' value='"));
-                                client.print(Mb.MbData[lssPWM1Byte + i]);
-                                client.print(F("' onchange='sendCommand(\"lss"));
-                                client.print(i + 1);
-                                client.print(F("\",this.value)'>"));
-                            } else {
-                                client.print(F("-"));
-                            }
-                            client.print(F("</td><td><input type='text' maxlength='30' id='alias_lss_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_lss_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_LSS + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_lss_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</table></td></tr></table></td></tr></table></div>"));
-
-                        // Third row: Digital Inputs
-                        client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr>"
-                                        "<td width='50%'><h3 class='dig-inputs-title'>Digital Inputs 1-12</h3><table class='inner' id='digInputsTable1'><tbody>"));
-                        for (int i = 0; i < 12; i++) {
-                            client.print(F("<tr><td title=\"Modbus reg "));
-                            if (i < 8) {
-                                client.print(F("13 - bit "));
-                                client.print(208 + i); // Bity 208-215 pro DI 1-8
-                            } else {
-                                client.print(F("14 - bit "));
-                                client.print(216 + (i - 8)); // Bity 216-223 pro DI 9-12
-                            }
-                            client.print(F("\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" di"));
-                            client.print(i + 1);
-                            client.print(F(" VALUE'\">DI "));
-                            client.print(i + 1);
-                            client.print(F("</td><td id='di_status"));
-                            client.print(i + 1);
-                            client.print(F("'>"));
-                            client.print(1 - inputStatus[i]);
-                            client.print(F("</td><td><input type='text' maxlength='30' id='alias_digInput_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_digInput_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_DIGINPUTS + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_digInput_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</tbody></table></td><td width='50%'><h3 class='dig-inputs-title'>Digital Inputs 13-24</h3><table class='inner' id='digInputsTable2'><tbody>"));
-                        for (int i = 12; i < 24; i++) {
-                            client.print(F("<tr><td title=\"Modbus reg "));
-                            if (i < 16) {
-                                client.print(F("14 - bit "));
-                                client.print(216 + (i - 8)); // Bity 216-223 pro DI 9-16
-                            } else {
-                                client.print(F("15 - bit "));
-                                client.print(224 + (i - 16)); // Bity 224-231 pro DI 17-24
-                            }
-                            client.print(F("\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" di"));
-                            client.print(i + 1);
-                            client.print(F(" VALUE'\">DI "));
-                            client.print(i + 1);
-                            client.print(F("</td><td id='di_status"));
-                            client.print(i + 1);
-                            client.print(F("'>"));
-                            client.print(1 - inputStatus[i]);
-                            client.print(F("</td><td><input type='text' maxlength='30' id='alias_digInput_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_digInput_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_DIGINPUTS + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_digInput_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</tbody></table></td></tr></table></div>"));
-
-                        // Fourth row: Analog Inputs and Outputs
-                        client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
-                                        "<h3>Analog Inputs (0-1024 = 0-10V)</h3><table class='inner' id='anaInputsTable'><tbody>"));
-                        for (int i = 0; i < numOfAnaInputs; i++) {
-                            client.print(F("<tr><td title=\"Modbus reg "));
-                            client.print(16 + i); // Registry 16-17 pro AI 1-2
-                            client.print(F("\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" ai"));
-                            client.print(i + 1);
-                            client.print(F(" VALUE'\">AI "));
-                            client.print(i + 1);
-                            client.print(F("</td><td id='ai_status"));
-                            client.print(i + 1);
-                            client.print(F("'>"));
-                            client.print(analogStatus[i], 2);
-                            client.print(F("</td><td>"
-                                        "<input type='text' maxlength='30' id='alias_anaInput_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_anaInput_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_ANA_INPUTS + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_anaInput_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</tbody></table></td><td width='50%'><h3>Analog Outputs (0-255 = 0-10V)</h3><table class='inner'>"));
-                        for (int i = 0; i < numOfAnaOuts; i++) {
-                            client.print(F("<tr><td title=\"Modbus reg "));
-                            client.print(11 + i); // Registry 11-12 pro AO 1-2
-                            client.print(F("\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" ao"));
-                            client.print(i + 1);
-                            client.print(F(" VALUE'\">AO "));
-                            client.print(i + 1);
-                            client.print(F("</td><td>"
-                                        "<input type='number' id='anaOut"));
-                            client.print(i + 1);
-                            client.print(F("' name='anaOut"));
-                            client.print(i + 1);
-                            client.print(F("' min='0' max='255' value='"));
-                            client.print(Mb.MbData[anaOut1Byte + i]);
-                            client.print(F("' onchange='sendCommand(\"anaOut"));
-                            client.print(i + 1);
-                            client.print(F("\",this.value)'>"));
-                            client.print(F("</td><td id='anaOutVoltage"));
-                            client.print(i + 1);
-                            client.print(F("'>("));
-                            client.print(anaOutsVoltage[i], 1);
-                            client.print(F("V)</td><td>"
-                                        "<input type='text' maxlength='30' id='alias_anaOut_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_anaOut_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_ANA_OUTS + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_anaOut_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</table></td></tr></table></div>"));
-
-                        // Fifth row: 1-Wire Sensors
-                        client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
-                                        "<h3>1-Wire Sensors DS2438</h3><table class='onewire-table' id='ds2438Table'><tbody>"));
-                        for (int i = 0; i < DS2438count; i++) {
-                            client.print(F("<tr><td title=\"Modbus reg "));
-                            if (i == 0) {
-                                client.print(F("19-21 (Temp, Vad, Vsens)")); // První DS2438 senzor
-                            } else {
-                                client.print(F("46 (Sensor "));
-                                client.print(i + 1);
-                                client.print(F(")")); // Další senzory v registru 46
-                            }
-                            client.print(F("\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" 1w SERIAL_NUMBER Temp Vad Vsens'\">DS2438-"));
-                            client.print(i + 1);
-                            client.print(F("</td><td id='ds2438_sn"));
-                            client.print(i + 1);
-                            client.print(F("'>"));
-                            client.print(oneWireAddressToString(sensors2438[i]));
-                            client.print(F("</td><td id='ds2438_temp"));
-                            client.print(i + 1);
-                            client.print(F("'></td><td id='ds2438_vad"));
-                            client.print(i + 1);
-                            client.print(F("'></td><td id='ds2438_vsens"));
-                            client.print(i + 1);
-                            client.print(F("'></td><td><input type='text' maxlength='30' id='alias_ds2438_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_ds2438_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_DS2438 + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_ds2438_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</tbody></table></td><td width='50%'><h3>1-Wire Sensors DS18B20</h3><table class='onewire-table' id='ds18b20Table'><tbody>"));
-                        for (int i = 0; i < DS18B20count; i++) {
-                            client.print(F("<tr><td title=\"Modbus reg "));
-                            client.print(47 + i); // Registry 47-57 pro DS18B20
-                            client.print(F("\nUDP: 'rail"));
-                            client.print(boardAddress);
-                            client.print(F(" 1w SERIAL_NUMBER Temp'\">DS18B20-"));
-                            client.print(i + 1);
-                            client.print(F("</td><td id='ds18b20_sn"));
-                            client.print(i + 1);
-                            client.print(F("'>"));
-                            client.print(oneWireAddressToString(sensors18B20[i]));
-                            client.print(F("</td><td id='ds18b20_temp"));
-                            client.print(i + 1);
-                            client.print(F("'></td><td><input type='text' maxlength='30' id='alias_ds18b20_"));
-                            client.print(i + 1);
-                            client.print(F("' name='alias_ds18b20_"));
-                            client.print(i + 1);
-                            client.print(F("' value='"));
-                            EEPROM.get(EEPROM_ALIAS_DS18B20 + i * 41, tempAlias);
-                            client.print(urlDecode(tempAlias));
-                            client.print(F("' onchange='sendCommand(\"alias_ds18b20_"));
-                            client.print(i + 1);
-                            client.print(F("\",encodeURIComponent(this.value))'>"));
-                            client.println(F("</td></tr>"));
-                        }
-                        client.println(F("</tbody></table></td></tr></table></div></div></body></html>"));
-                    } else {
-                        client.println(F("HTTP/1.1 404 Not Found"));
-                        client.println(F("Content-Type: text/plain"));
-                        client.println(F("Connection: close"));
-                        client.println();
-                        client.println(F("404 Not Found"));
-                    }
+        // Update baudRate
+        if (request.indexOf(F("baudRate=")) != -1) {
+            value = parseParam(request, F("baudRate="), startIdx, endIdx);
+            if (startIdx != -1) {
+                long val = value.toInt();
+                if (val >= 1200 && val <= 115200) {
+                    baudRate = val;
+                    EEPROM.put(EEPROM_BAUDRATE, baudRate);
+                    Serial3.begin(baudRate);
+                    dbg(F("RS485 Baud rate updated: ")); dbgln(String(baudRate));
                 }
-                break;
             }
-            if (c == '\n') {
-                currentLineIsBlank = true;
-            } else if (c != '\r') {
-                currentLineIsBlank = false;
+        }
+
+        // Update pulse sensing state
+        if (request.indexOf(F("pulseOnDI10=")) != -1) {
+            value = parseParam(request, F("pulseOnDI10="), startIdx, endIdx);
+            if (startIdx != -1) {
+                bool val = value.toInt() == 1;
+                if (val != pulseOnDI10) {
+                    pulseOnDI10 = val;
+                    EEPROM.put(EEPROM_PULSEON_DI10, pulseOnDI10);
+                    if (pulseOnDI10) {
+                        attachInterrupt(digitalPinToInterrupt(21), [](){pulse1++;}, FALLING);
+                        inputStatus[9] = 1;
+                        inputStatusNew[9] = 1;
+                    } else {
+                        detachInterrupt(digitalPinToInterrupt(21));
+                        pulse1 = 0;
+                        sentPulse1 = 0;
+                    }
+                    dbg(F("pulseOnDI10 updated: ")); dbgln(String(pulseOnDI10));
+                }
             }
+        }
+        if (request.indexOf(F("pulseOnDI11=")) != -1) {
+            value = parseParam(request, F("pulseOnDI11="), startIdx, endIdx);
+            if (startIdx != -1) {
+                bool val = value.toInt() == 1;
+                if (val != pulseOnDI11) {
+                    pulseOnDI11 = val;
+                    EEPROM.put(EEPROM_PULSEON_DI11, pulseOnDI11);
+                    if (pulseOnDI11) {
+                        attachInterrupt(digitalPinToInterrupt(20), [](){pulse2++;}, FALLING);
+                        inputStatus[10] = 1;
+                        inputStatusNew[10] = 1;
+                    } else {
+                        detachInterrupt(digitalPinToInterrupt(20));
+                        pulse2 = 0;
+                        sentPulse2 = 0;
+                    }
+                    dbg(F("pulseOnDI11 updated: ")); dbgln(String(pulseOnDI11));
+                }
+            }
+        }
+        if (request.indexOf(F("pulseOnDI12=")) != -1) {
+            value = parseParam(request, F("pulseOnDI12="), startIdx, endIdx);
+            if (startIdx != -1) {
+                bool val = value.toInt() == 1;
+                if (val != pulseOnDI12) {
+                    pulseOnDI12 = val;
+                    EEPROM.put(EEPROM_PULSEON_DI12, pulseOnDI12);
+                    if (pulseOnDI12) {
+                        attachInterrupt(digitalPinToInterrupt(19), [](){pulse3++;}, FALLING);
+                        inputStatus[11] = 1;
+                        inputStatusNew[11] = 1;
+                    } else {
+                        detachInterrupt(digitalPinToInterrupt(19));
+                        pulse3 = 0;
+                        sentPulse3 = 0;
+                    }
+                    dbg(F("pulseOnDI12 updated: ")); dbgln(String(pulseOnDI12));
+                }
+            }
+        }
+
+        // Update debug enable state
+        if (request.indexOf(F("debugEnabled=")) != -1) {
+            value = parseParam(request, F("debugEnabled="), startIdx, endIdx);
+            if (startIdx != -1) {
+                bool val = value.toInt() == 1;
+                if (val != debugEnabled) {
+                    debugEnabled = val;
+                    EEPROM.put(EEPROM_DEBUGON, debugEnabled);
+                    dbg(F("debugEnabled updated: ")); dbgln(String(debugEnabled));
+                }
+            }
+        }
+
+        // Update UDP control enable state
+        if (request.indexOf(F("useUDPctrl=")) != -1) {
+            value = parseParam(request, F("useUDPctrl="), startIdx, endIdx);
+            if (startIdx != -1) {
+                bool newValue = (value == "1");
+                if (newValue != useUDPctrl) {
+                    useUDPctrl = newValue;
+                    EEPROM.put(EEPROM_UDPCONTROLON, useUDPctrl);
+                    if (useUDPctrl) {
+                        udpRecv.begin(listenPort);
+                    } else {
+                        udpRecv.stop(); // Uvolní socket
+                        gatewayEnabled = false; // gateway works in UDP mode only
+                        EEPROM.put(EEPROM_GATEWAYON, gatewayEnabled);
+                    }
+                    dbg(F("Outputs control protocol changed: ")); dbgln(String(useUDPctrl));
+                }
+            }
+        }
+
+        // Update gateway enabled (available in UDP mode only)
+        if (request.indexOf(F("gatewayEnabled=")) != -1) {
+            value = parseParam(request, F("gatewayEnabled="), startIdx, endIdx);
+            if (startIdx != -1) {
+                gatewayEnabled = (value == "1") && useUDPctrl;
+                EEPROM.put(EEPROM_GATEWAYON, gatewayEnabled);
+                dbg(F("Gateway enabled updated: ")); dbgln(String(gatewayEnabled));
+            }
+        }
+
+        // Update names
+        saveAliases(request, F("alias_relay_"), EEPROM_ALIAS_RELAYS, numOfRelays);
+        saveAliases(request, F("alias_hss_"), EEPROM_ALIAS_HSS, numOfHSSwitches);
+        saveAliases(request, F("alias_lss_"), EEPROM_ALIAS_LSS, numOfLSSwitches);
+        saveAliases(request, F("alias_digInput_"), EEPROM_ALIAS_DIGINPUTS, numOfDigInputs);
+        saveAliases(request, F("alias_anaInput_"), EEPROM_ALIAS_ANA_INPUTS, numOfAnaInputs);
+        saveAliases(request, F("alias_anaOut_"), EEPROM_ALIAS_ANA_OUTS, numOfAnaOuts);
+        saveAliases(request, F("alias_ds2438_"), EEPROM_ALIAS_DS2438, DS2438count);
+        saveAliases(request, F("alias_ds18b20_"), EEPROM_ALIAS_DS18B20, DS18B20count);
+
+        // Update outputs
+        long val;
+        for (int i = 0; i < numOfRelays; i++) {
+            if (!outputParam(request, F("relay"), i, 1, val)) continue;
+            bitWrite(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8, val);
+            setRelay(i, val);
+        }
+        for (int i = 0; i < numOfHSSwitches; i++) {
+            if (!outputParam(request, F("hss"), i, 255, val)) continue;
+            Mb.MbData[hssPWM1Byte + i] = val;
+            setHSSwitch(i, val);
+        }
+        for (int i = 0; i < numOfLSSwitches; i++) {
+            if (!outputParam(request, F("lss"), i, 255, val)) continue;
+            Mb.MbData[lssPWM1Byte + i] = val;
+            setLSSwitch(i, val);
+        }
+        for (int i = 0; i < numOfAnaOuts; i++) {
+            if (!outputParam(request, F("anaOut"), i, 255, val)) continue;
+            Mb.MbData[anaOut1Byte + i] = val;
+            setAnaOut(i, val);
+        }
+
+        // Trigger reset
+        if (request.indexOf(F("reset=1")) != -1) { client.stop(); debug.restart(); resetFunc(); }
+    } else {
+        // Main page with HTML and AJAX
+        if (request.indexOf(F("GET / ")) != -1 || request.indexOf(F("GET /?")) != -1) {
+            // Update serial lock state
+            if (request.indexOf(F("?lock=")) != -1) {
+                int startIdx = request.indexOf(F("?lock=")) + 6;
+                int endIdx = request.indexOf(F(" HTTP"), startIdx);
+                serialLocked = (request.substring(startIdx, endIdx).toInt() == 1);
+                EEPROM.put(EEPROM_SERIALLOCK, serialLocked);
+            }
+
+            // HTTP headers with UTF-8 charset
+            client.println(F("HTTP/1.1 200 OK"));
+            client.println(F("Content-Type: text/html; charset=UTF-8"));
+            client.println(F("Connection: close"));
+            client.println();
+            // HTML head with UTF-8 charset and styles
+            client.println(F("<!DOCTYPE HTML><html><head><meta charset=\"UTF-8\"><title>Railduino Control</title><style>"
+                            "body{font-family:Arial,sans-serif;font-size:14px;position:relative;}"
+                            ".container{width:1000px;margin:0 auto;position:relative;}"
+                            "h1,h2,h3{font-family:Arial,sans-serif;color:#444;}"
+                            "table.inner{border-collapse:collapse;width:100%;background-color:#f8f9fa;}"
+                            "table.outer{border:1px solid #ccc;width:100%;border-radius:8px;overflow:hidden;box-shadow:0 4px 8px rgba(0,0,0,0.1);background-color:#f8f9fa;padding:0 0 10px 15px}"
+                            "td{vertical-align:middle;font-size:14px;padding:2px;}"
+                            "input,select{font-size:14px;color:#555;padding:3px;border:1px solid #ccc;border-radius:4px;box-shadow:inset 0 1px 2px rgba(0,0,0,0.1);transition:all 0.2s ease;}"
+                            "input:focus,select:focus{border-color:#80bdff;outline:none;box-shadow:0 0 5px rgba(0,123,255,0.5);}"
+                            "input:hover,select:hover{border-color:#999;}"
+                            ".reset-button{position:absolute;top:0px;right:0px;}"
+                            ".reset-button input{padding:5px;}"
+                            "tr{height:26px;}"
+                            "table.inner td:first-child{width:100px;}"
+                            "table.inner td:first-child:hover{cursor: pointer;}"
+                            "table.inner td:nth-child(2){width:80px;}"
+                            "table.basic-info-table td:first-child{width:180px;}"
+                            "table.other-settings-table td:first-child{width:200px;}"
+                            "table.onewire-table td:first-child{width:80px;font-size:13px;}"
+                            "table.onewire-table td:nth-child(2){width:130px;font-size:13px;}"
+                            "table.onewire-table td:nth-child(3),table.onewire-table td:nth-child(4),table.onewire-table td:nth-child(5){width:40px;font-size:13px;}"
+                            "table.onewire-table input{width:120px;}"
+                            ".no-border{border:none;}"
+                            "</style>"));
+
+            // JavaScript for updating UI
+            client.println(F("<script>"));
+            security.printScript(client);
+            client.println(F("let firstUpdate=true;let activePWMField=null;let pendingCommands={};let updateIntervalId=null;"));
+            // Mark 1-Wire sensor with read errors (last valid values are shown)
+            client.println(F("function owErr(els,err){els.forEach(e=>{e.style.color=err?'red':'';"
+                            "e.title=err?'Read error '+err+'x in a row - last valid value shown':'';});}"));
+            client.println(F("function updateStatus(){"));
+            client.println(F("fetch('/status').then(response => response.json()).then(data => {secUpdate(data);"
+                            "document.getElementById('paused').textContent=data.pause?'Miniserver is paused on the Debug page, '+Math.ceil(data.pause/60)+' min left':'';"));
+            // Update relays
+            client.print(F("for(let i=0;i<")); client.print(numOfRelays); client.println(F(";i++){"
+                            "let relay=document.getElementById('relay'+(i+1));if(relay)relay.checked=data.relays[i];}"));
+            // Update HSS
+            client.print(F("for(let i=0;i<")); client.print(numOfHSSwitches); client.println(F(";i++){"
+                            "let hss=document.getElementById('hss'+(i+1));let hssPWM=document.getElementById('hssPWM'+(i+1));"
+                            "if(hss&&data.hss&&data.hss[i]!==undefined&&!pendingCommands['hss'+(i+1)])hss.checked=data.hss[i]===1;"
+                            "if(hssPWM&&data.hssPWM&&data.hssPWM[i]!==undefined&&window.activePWMField!=='hssPWM'+(i+1))hssPWM.value=data.hssPWM[i]||0;}"));
+            // Update LSS
+            client.print(F("for(let i=0;i<")); client.print(numOfLSSwitches); client.println(F(";i++){"
+                            "let lss=document.getElementById('lss'+(i+1));let lssPWM=document.getElementById('lssPWM'+(i+1));"
+                            "if(lss&&data.lss&&data.lss[i]!==undefined&&!pendingCommands['lss'+(i+1)])lss.checked=data.lss[i]===1;"
+                            "if(lssPWM&&data.lssPWM&&data.lssPWM[i]!==undefined&&window.activePWMField!=='lssPWM'+(i+1))lssPWM.value=data.lssPWM[i]||0;}"));
+            // Update digital inputs
+            client.println(F("for(let i=0;i<data.digInputs.length;i++){"
+                            "let statusElem=document.getElementById('di_status'+(i+1));"
+                            "if(statusElem){let statusText=data.digInputs[i];"
+                            "if((i===9&&data.pulseOnDI10)||(i===10&&data.pulseOnDI11)||(i===11&&data.pulseOnDI12))statusText+=' (count: '+data.pulseCounts[i-9]+')';"
+                            "statusElem.textContent=statusText;}}"));
+            // Update analog inputs
+            client.println(F("for(let i=0;i<data.anaInputs.length;i++){"
+                            "let statusElem=document.getElementById('ai_status'+(i+1));"
+                            "if(statusElem)statusElem.textContent=data.anaInputs[i]+' ('+data.anaInputsVoltage[i].toFixed(1)+'V)';}"));
+            // Update analog outputs
+            client.print(F("for(let i=0;i<")); client.print(numOfAnaOuts); client.println(F(";i++){"
+                            "let anaOut=document.getElementById('anaOut_'+(i+1));if(anaOut)anaOut.value=data.anaOuts[i]||0;"
+                            "let anaOutVoltage=document.getElementById('anaOutVoltage'+(i+1));"
+                            "if(anaOutVoltage)anaOutVoltage.textContent='('+data.anaOutsVoltage[i].toFixed(1)+'V)';}"));
+            // Update DS2438 sensors
+            client.println(F("for(let i=0;i<data.ds2438.length;i++){"
+                            "let snElem=document.getElementById('ds2438_sn'+(i+1));"
+                            "let tempElem=document.getElementById('ds2438_temp'+(i+1));"
+                            "let vadElem=document.getElementById('ds2438_vad'+(i+1));"
+                            "let vsensElem=document.getElementById('ds2438_vsens'+(i+1));"
+                            "if(snElem&&tempElem&&vadElem&&vsensElem){"
+                            "snElem.textContent=data.ds2438[i].sn;"
+                            "tempElem.textContent=data.ds2438[i].temp+'C'+(data.ds2438[i].err?' ERR':'');"
+                            "vadElem.textContent=data.ds2438[i].vad+'V';"
+                            "vsensElem.textContent=data.ds2438[i].vsens+'V';"
+                            "owErr([snElem,tempElem,vadElem,vsensElem],data.ds2438[i].err);}}"));
+            // Update DS18B20 sensors
+            client.println(F("for(let i=0;i<data.ds18b20.length;i++){"
+                            "let snElem=document.getElementById('ds18b20_sn'+(i+1));"
+                            "let tempElem=document.getElementById('ds18b20_temp'+(i+1));"
+                            "if(snElem&&tempElem){snElem.textContent=data.ds18b20[i].sn;tempElem.textContent=data.ds18b20[i].temp+'C'+(data.ds18b20[i].err?' ERR':'');"
+                            "owErr([snElem,tempElem],data.ds18b20[i].err);}}"));
+            // Initial UI update
+            client.println(F("if(firstUpdate){"
+                            "let oneWireCycle=document.getElementById('oneWireCycle');if(oneWireCycle)oneWireCycle.value=data.oneWireCycle||30000;"
+                            "let anaInputCycle=document.getElementById('anaInputCycle');if(anaInputCycle)anaInputCycle.value=data.anaInputCycle||10000;"
+                            "let useUDPctrl=document.getElementById('useUDPctrl');if(useUDPctrl)useUDPctrl.value=data.useUDPctrl.toString();"
+                            "let pulseOnDI10=document.getElementById('pulseOnDI10');if(pulseOnDI10)pulseOnDI10.value=data.pulseOnDI10.toString();"
+                            "let pulseOnDI11=document.getElementById('pulseOnDI11');if(pulseOnDI11)pulseOnDI11.value=data.pulseOnDI11.toString();"
+                            "let pulseOnDI12=document.getElementById('pulseOnDI12');if(pulseOnDI12)pulseOnDI12.value=data.pulseOnDI12.toString();"
+                            "let gatewayEnabled=document.getElementById('gatewayEnabled');if(gatewayEnabled)gatewayEnabled.value=data.gatewayEnabled.toString();"
+                            "let pulseSendCycle=document.getElementById('pulseSendCycle');if(pulseSendCycle)pulseSendCycle.value=data.pulseSendCycle||10000;"
+                            "let checkInterval=document.getElementById('checkInterval');if(checkInterval)checkInterval.value=data.checkInterval||10000;"
+                            "let baudRate=document.getElementById('baudRate');if(baudRate)baudRate.value=data.baudRate||115200;"
+                            "if(updateIntervalId)clearInterval(updateIntervalId);updateIntervalId=setInterval(updateStatus,2000);"));
+            client.print(F("for(let i=0;i<")); client.print(numOfAnaOuts); client.println(F(";i++){"
+                            "let anaOut=document.getElementById('anaOut_'+(i+1));if(anaOut)anaOut.value=data.anaOuts[i]||0;"
+                            "let anaOutVoltage=document.getElementById('anaOutVoltage'+(i+1));"
+                            "if(anaOutVoltage)anaOutVoltage.textContent='('+data.anaOutsVoltage[i].toFixed(1)+'V)';}"));
+            client.print(F("for(let i=0;i<")); client.print(numOfRelays); client.println(F(";i++){"
+                            "let aliasInput=document.getElementById('alias_relay_'+(i+1));if(aliasInput)aliasInput.value=data.alias_relays[i]||'';}"));
+            client.print(F("for(let i=0;i<")); client.print(numOfHSSwitches); client.println(F(";i++){"
+                            "let aliasInput=document.getElementById('alias_hss_'+(i+1));if(aliasInput)aliasInput.value=data.alias_hss[i]||'';}"));
+            client.print(F("for(let i=0;i<")); client.print(numOfLSSwitches); client.println(F(";i++){"
+                            "let aliasInput=document.getElementById('alias_lss_'+(i+1));if(aliasInput)aliasInput.value=data.alias_lss[i]||'';}"));
+            client.print(F("for(let i=0;i<")); client.print(numOfAnaOuts); client.println(F(";i++){"
+                            "let aliasInput=document.getElementById('alias_ao_'+(i+1));if(aliasInput)aliasInput.value=data.alias_anaOuts[i]||'';}"));
+            client.println(F("for(let i=0;i<data.alias_ds2438.length;i++){"
+                            "let aliasInput=document.getElementById('alias_ds2438_'+(i+1));if(aliasInput)aliasInput.value=data.alias_ds2438[i]||'';}"
+                            "for(let i=0;i<data.alias_ds18b20.length;i++){"
+                            "let aliasInput=document.getElementById('alias_ds18b20_'+(i+1));if(aliasInput)aliasInput.value=data.alias_ds18b20[i]||'';}"
+                            "let debugEnabled=document.getElementById('debugEnabled');if(debugEnabled)debugEnabled.value=data.debugEnabled.toString();"
+                            "let serialNumberInput=document.getElementById('serialNumber');if(serialNumberInput)serialNumberInput.value=data.serialNumber||'';"
+                            "if(serialNumberInput){if(data.serialLocked)serialNumberInput.classList.add('no-border');"
+                            "else serialNumberInput.classList.remove('no-border');}"
+                            "firstUpdate=false;}"
+                            "});}"));
+            client.println(F("function sendCommand(param,value){"
+                            "if(param.startsWith('hss')||param.startsWith('lss'))pendingCommands[param]=true;"
+                            "ask('/command?'+param+'='+value).then(data=>{"
+                            "if(param.startsWith('hss')||param.startsWith('lss'))delete pendingCommands[param];"
+                            "updateStatus();});}"
+                            "document.addEventListener('DOMContentLoaded',updateStatus);"));
+            client.println(F("</script></head>"));
+
+            // HTML body
+            client.println(F("<body><div class='container'>"
+                            "<div class='reset-button'>"
+                            "<input type='button' onclick=\"window.location.href='/info'\" value='Protocol Docs'>&nbsp;"
+                            "<input type='button' onclick=\"window.open('https://github.com/PavSedl/RAILDUINO', '_blank')\" value='Github'>&nbsp;"
+                            "<input type='button' onclick='reboot()' value='Save&Reboot'>"
+                            "&nbsp;<input type='button' onclick=\"location.href='/debug'\" value='Debug'>&nbsp;<input type='button' onclick=\"location.href='/update'\" value='Update'></div><h2>Railduino Control Panel</h2><p id='paused' style='color:#b00'></p>"));
+
+            // First row: Basic Info and Settings
+            client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
+                            "<h3>Basic Information</h3><table class='basic-info-table'>"
+                            "<tr><td>DIP Switch Address</td><td>")); client.print(boardAddress); client.println(F("</td></tr>"
+                            "<tr><td>IP Address (DHCP)</td><td>")); client.print(Ethernet.localIP()); client.println(F("</td></tr>"
+                            "<tr><td>Gateway</td><td>")); client.print(Ethernet.gatewayIP()); client.println(F("</td></tr>"
+                            "<tr><td>MAC Address</td><td>"));
+            for (int i = 0; i < 6; i++) {
+                if (mac[i] < 16) client.print(F("0"));
+                client.print(mac[i], HEX);
+                if (i < 5) client.print(F(":"));
+            }
+            client.print(F("</td></tr><tr><td>Description</td><td><input type='text' id='description' maxlength='30' value='")); 
+            client.print(urlDecode(String(description))); 
+            client.print(F("' onchange='sendCommand(\"description\",this.value)'></td></tr><tr><td>Serial Number</td><td><input type='text' id='serialNumber' maxlength='30' value='"));
+            client.print(urlDecode(String(serialNumber)));
+            client.print(F("' onchange='sendCommand(\"serialNumber\",this.value)'></td></tr><tr><td>Hardware version</td><td>"));
+            client.print(hwVer);
+            client.print(F("</td></tr><tr><td>Firmware version</td><td>"));
+            client.print(fwVer);
+            client.print(F("</td></tr><tr><td></td><td><tr><td></td><td></td></tr>"));
+            client.print(F("</td></tr></table></td><td width='50%'><h3>Configuration Settings</h3><table class='other-settings-table'><tr><td>1-Wire Cycle</td><td><input type='number' id='oneWireCycle' min='5000' max='60000' style='width:80px;' value='"));
+            client.print(String(oneWireCycle));
+            client.print(F("' onchange='sendCommand(\"oneWireCycle\",this.value)'> ms</td></tr><tr><td>Analog Input Cycle</td><td><input type='number' id='anaInputCycle' min='2000' max='60000' style='width:80px;' value='"));
+            client.print(String(anaInputCycle));
+            client.print(F("' onchange='sendCommand(\"anaInputCycle\",this.value)'> ms</td></tr><tr><td>Pulses Send Cycle</td><td><input type='number' id='pulseSendCycle' min='2000' max='60000' style='width:80px;' value='"));
+            client.print(String(pulseSendCycle));
+            client.print(F("' onchange='sendCommand(\"pulseSendCycle\",this.value)'> ms</td></tr><tr><td>Ping DHCP Cycle</td><td><input type='number' id='checkInterval' min='2000' max='3600000' style='width:80px;' value='"));
+            client.print(String(checkInterval));
+            client.print(F("' onchange='sendCommand(\"checkInterval\",this.value)'> ms</td></tr><tr><td>RS485 Baud Rate</td><td><input type='number' id='baudRate' min='1200' max='115200' style='width:80px;' value='"));
+            client.print(String(baudRate));
+            client.print(F("' onchange='sendCommand(\"baudRate\",this.value)'> Bd</td></tr>"));
+            client.print(F("<tr><td>Outputs control protocol</td><td><select id='useUDPctrl' onchange='sendCommand(\"useUDPctrl\",this.value);"
+                            "let g=document.getElementById(\"gatewayEnabled\");g.disabled=this.value==\"0\";if(this.value==\"0\")g.value=\"0\";'>"));
+            client.print(F("<option value='0' "));
+            if (!useUDPctrl) client.print(F("selected"));
+            client.print(F(">Modbus TCP</option><option value='1' "));
+            if (useUDPctrl) client.print(F("selected"));
+            client.print(F(">UDP</option></select></td></tr>"));
+            client.println(F("<tr><td>Pulse Sensing</td><td>"));
+            client.println(F("<div style='display: flex; gap: 10px;'>"));
+            client.println(F("<div style='white-space: nowrap;'><select id='pulseOnDI10' onchange='sendCommand(\"pulseOnDI10\",this.value)'><option value='0' "));
+            client.print(pulseOnDI10 ? F("") : F("selected"));
+            client.println(F(">Off</option><option value='1' "));
+            client.print(pulseOnDI10 ? F("selected") : F(""));
+            client.println(F(">DI10</option></select></div>"));
+            client.println(F("<div style='white-space: nowrap;'><select id='pulseOnDI11' onchange='sendCommand(\"pulseOnDI11\",this.value)'><option value='0' "));
+            client.print(pulseOnDI11 ? F("") : F("selected"));
+            client.println(F(">Off</option><option value='1' "));
+            client.print(pulseOnDI11 ? F("selected") : F(""));
+            client.println(F(">DI11</option></select></div>"));
+            client.println(F("<div style='white-space: nowrap;'><select id='pulseOnDI12' onchange='sendCommand(\"pulseOnDI12\",this.value)'><option value='0' "));
+            client.print(pulseOnDI12 ? F("") : F("selected"));
+            client.println(F(">Off</option><option value='1' "));
+            client.print(pulseOnDI12 ? F("selected") : F(""));
+            client.println(F(">DI12</option></select></div>"));
+            client.println(F("</div></td></tr>"));
+            client.print(F("<tr><td>LAN-RS485 Gateway (UDP only)</td><td><select id='gatewayEnabled' onchange='sendCommand(\"gatewayEnabled\",this.value)'"));
+            if (!useUDPctrl) client.print(F(" disabled"));
+            client.print(F(">"));
+            client.print(F("<option value='0' "));
+            if (!gatewayEnabled) client.print(F("selected"));
+            client.print(F(">Off</option><option value='1' "));
+            if (gatewayEnabled) client.print(F("selected"));
+            client.print(F(">On</option></select></td></tr><tr><td>Serial Debug (115200 Bd)</td><td><select id='debugEnabled' onchange='sendCommand(\"debugEnabled\",this.value)'>"));
+            client.print(F("<option value='0' "));
+            if (!debugEnabled) client.print(F("selected"));
+            client.print(F(">Off</option><option value='1' "));
+            if (debugEnabled) client.print(F("selected"));
+            client.print(F(">On</option></select></td></tr></table></td></tr></table></div>"));
+
+            security.printSection(client);
+
+            // Second row: Relay Status
+            client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
+                            "<h3>Relay Status</h3><table class='inner'>"));
+            for (int i = 0; i < numOfRelays; i++) {
+                client.print(F("<tr><td title=\"Modbus Register "));
+                if (i < 8) {
+                    client.print(F("0, Bit "));
+                    client.print(i); // Bity 0-7 pro relé 1-8
+                } else {
+                    client.print(F("1, Bit "));
+                    client.print(16 + (i - 8)); // Bity 16-19 pro relé 9-12
+                }
+                client.print(F("\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" ro"));
+                client.print(i + 1);
+                client.print(F(" on'\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" ro"));
+                client.print(i + 1);
+                client.print(F(" off'\">Relay "));
+                client.print(i + 1);
+                client.print(F("</td><td>"
+                            "<input type='checkbox' id='relay"));
+                client.print(i + 1);
+                client.print(F("' name='relay"));
+                client.print(i + 1);
+                client.print(F("' onchange='sendCommand(\"relay"));
+                client.print(i + 1);
+                client.print(F("\",this.checked?1:0)'"));
+                if (bitRead(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8)) client.print(F(" checked"));
+                client.print(F("></td><td>"));
+                printAliasInput(client, F("alias_relay_"), EEPROM_ALIAS_RELAYS, i);
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</table></td><td width='50%'>"));
+
+            // Second row: HSS and LSS Status
+            client.println(F("<table class='inner'><tr><td><h3>High-Side Switches Status (0-255 = 0-V+)</h3><table class='inner'>"));
+            for (int i = 0; i < numOfHSSwitches; i++) {
+                client.print(F("<tr><td title=\"Modbus Register "));
+                client.print(3 + i); // Registry 3-6 pro HSS PWM 1-4
+                client.print(F(" - PWM Value (0-255)\n 0 = OFF, 1 = ON (auto-converts to 255)\n 2-255 = PWM control\n"));
+                client.print(F("UDP: rail"));
+                client.print(boardAddress);
+                client.print(F(" ho"));
+                client.print(i + 1);
+                client.print(F(" on\nUDP: rail"));
+                client.print(boardAddress);
+                client.print(F(" ho"));
+                client.print(i + 1);
+                client.print(F(" off\nUDP: rail"));
+                client.print(boardAddress);
+                client.print(F(" ho"));
+                client.print(i + 1);
+                client.print(F("_pwm VALUE\">HSS "));
+                client.print(i + 1);
+                client.print(F("</td><td>"
+                            "<input type='checkbox' id='hss"));
+                client.print(i + 1);
+                client.print(F("' name='hss"));
+                client.print(i + 1);
+                client.print(F("' onchange='sendCommand(\"hss"));
+                client.print(i + 1);
+                client.print(F("\",this.checked?255:0)'"));
+                if (Mb.MbData[hssPWM1Byte + i] > 0) {
+                    client.print(F(" checked class='status-on'"));
+                } else {
+                    client.print(F(" class='status-off'"));
+                }
+                client.print(F("></td><td><input type='number' id='hssPWM"));
+                client.print(i + 1);
+                client.print(F("' name='hssPWM"));
+                client.print(i + 1);
+                client.print(F("' min='0' max='255' value='"));
+                client.print(Mb.MbData[hssPWM1Byte + i]);
+                client.print(F("' onchange='sendCommand(\"hss"));
+                client.print(i + 1);
+                client.print(F("\",this.value)'>"));
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_hss_"), EEPROM_ALIAS_HSS, i);
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</table></td></tr><tr><td><h3>Low-Side Switches Status (0-255 = 0-V+)</h3><table class='inner'>"));
+            for (int i = 0; i < numOfLSSwitches; i++) {
+                client.print(F("<tr><td title=\""));
+                if (i != 3) { // PWM není podporováno pro LSS4
+                    client.print(F("Modbus Register "));
+                    client.print(7 + i); // Registry 7-9 pro LSS PWM 1-3
+                    client.print(F(" - PWM Value (0-255)\n 0 = OFF, 1 = ON (auto-converts to 255)\n 2-255 = PWM control\n"));
+                } else {
+                    client.print(F("Modbus Register 10 - 0 or 255\n 0 = OFF, 1 = ON (auto-converts to 255)\n")); // LSS4 bez PWM
+                }
+                client.print(F("UDP: rail"));
+                client.print(boardAddress);
+                client.print(F(" lo"));
+                client.print(i + 1);
+                client.print(F(" on\nUDP: rail"));
+                client.print(boardAddress);
+                client.print(F(" lo"));
+                client.print(i + 1);
+                client.print(F(" off"));
+                if (i != 3) { // PWM není podporováno pro LSS4
+                    client.print(F("\nUDP: rail"));
+                    client.print(boardAddress);
+                    client.print(F(" lo"));
+                    client.print(i + 1);
+                    client.print(F("_pwm VALUE"));
+                }
+                client.print(F("\">LSS "));
+                client.print(i + 1);
+                client.print(F("</td><td>"
+                            "<input type='checkbox' id='lss"));
+                client.print(i + 1);
+                client.print(F("' name='lss"));
+                client.print(i + 1);
+                client.print(F("' onchange='sendCommand(\"lss"));
+                client.print(i + 1);
+                client.print(F("\",this.checked?255:0)'"));
+                if (Mb.MbData[lssPWM1Byte + i] > 0) {
+                    client.print(F(" checked class='status-on'"));
+                } else {
+                    client.print(F(" class='status-off'"));
+                }
+                client.print(F("></td><td>"));
+                if (i != 3) {
+                    client.print(F("<input type='number' id='lssPWM"));
+                    client.print(i + 1);
+                    client.print(F("' name='lssPWM"));
+                    client.print(i + 1);
+                    client.print(F("' min='0' max='255' value='"));
+                    client.print(Mb.MbData[lssPWM1Byte + i]);
+                    client.print(F("' onchange='sendCommand(\"lss"));
+                    client.print(i + 1);
+                    client.print(F("\",this.value)'>"));
+                } else {
+                    client.print(F("-"));
+                }
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_lss_"), EEPROM_ALIAS_LSS, i);
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</table></td></tr></table></td></tr></table></div>"));
+
+            // Third row: Digital Inputs
+            client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr>"
+                            "<td width='50%'><h3 class='dig-inputs-title'>Digital Inputs 1-12</h3><table class='inner' id='digInputsTable1'><tbody>"));
+            for (int i = 0; i < 12; i++) {
+                client.print(F("<tr><td title=\"Modbus reg "));
+                if (i < 8) {
+                    client.print(F("13 - bit "));
+                    client.print(208 + i); // Bity 208-215 pro DI 1-8
+                } else {
+                    client.print(F("14 - bit "));
+                    client.print(216 + (i - 8)); // Bity 216-223 pro DI 9-12
+                }
+                client.print(F("\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" di"));
+                client.print(i + 1);
+                client.print(F(" VALUE'\">DI "));
+                client.print(i + 1);
+                client.print(F("</td><td id='di_status"));
+                client.print(i + 1);
+                client.print(F("'>"));
+                client.print(1 - inputStatus[i]);
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_digInput_"), EEPROM_ALIAS_DIGINPUTS, i);
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</tbody></table></td><td width='50%'><h3 class='dig-inputs-title'>Digital Inputs 13-24</h3><table class='inner' id='digInputsTable2'><tbody>"));
+            for (int i = 12; i < 24; i++) {
+                client.print(F("<tr><td title=\"Modbus reg "));
+                if (i < 16) {
+                    client.print(F("14 - bit "));
+                    client.print(216 + (i - 8)); // Bity 216-223 pro DI 9-16
+                } else {
+                    client.print(F("15 - bit "));
+                    client.print(224 + (i - 16)); // Bity 224-231 pro DI 17-24
+                }
+                client.print(F("\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" di"));
+                client.print(i + 1);
+                client.print(F(" VALUE'\">DI "));
+                client.print(i + 1);
+                client.print(F("</td><td id='di_status"));
+                client.print(i + 1);
+                client.print(F("'>"));
+                client.print(1 - inputStatus[i]);
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_digInput_"), EEPROM_ALIAS_DIGINPUTS, i);
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</tbody></table></td></tr></table></div>"));
+
+            // Fourth row: Analog Inputs and Outputs
+            client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
+                            "<h3>Analog Inputs (0-1024 = 0-10V)</h3><table class='inner' id='anaInputsTable'><tbody>"));
+            for (int i = 0; i < numOfAnaInputs; i++) {
+                client.print(F("<tr><td title=\"Modbus reg "));
+                client.print(16 + i); // Registry 16-17 pro AI 1-2
+                client.print(F("\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" ai"));
+                client.print(i + 1);
+                client.print(F(" VALUE'\">AI "));
+                client.print(i + 1);
+                client.print(F("</td><td id='ai_status"));
+                client.print(i + 1);
+                client.print(F("'>"));
+                client.print(analogStatus[i], 2);
+                client.print(F("</td><td>"
+                            "<input type='text' maxlength='30' id='alias_anaInput_"));
+                client.print(i + 1);
+                client.print(F("' name='alias_anaInput_"));
+                client.print(i + 1);
+                client.print(F("' value='"));
+                EEPROM.get(EEPROM_ALIAS_ANA_INPUTS + i * 41, tempAlias);
+                client.print(urlDecode(tempAlias));
+                client.print(F("' onchange='sendCommand(\"alias_anaInput_"));
+                client.print(i + 1);
+                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</tbody></table></td><td width='50%'><h3>Analog Outputs (0-255 = 0-10V)</h3><table class='inner'>"));
+            for (int i = 0; i < numOfAnaOuts; i++) {
+                client.print(F("<tr><td title=\"Modbus reg "));
+                client.print(11 + i); // Registry 11-12 pro AO 1-2
+                client.print(F("\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" ao"));
+                client.print(i + 1);
+                client.print(F(" VALUE'\">AO "));
+                client.print(i + 1);
+                client.print(F("</td><td>"
+                            "<input type='number' id='anaOut"));
+                client.print(i + 1);
+                client.print(F("' name='anaOut"));
+                client.print(i + 1);
+                client.print(F("' min='0' max='255' value='"));
+                client.print(Mb.MbData[anaOut1Byte + i]);
+                client.print(F("' onchange='sendCommand(\"anaOut"));
+                client.print(i + 1);
+                client.print(F("\",this.value)'>"));
+                client.print(F("</td><td id='anaOutVoltage"));
+                client.print(i + 1);
+                client.print(F("'>("));
+                client.print(anaOutsVoltage[i], 1);
+                client.print(F("V)</td><td>"
+                            "<input type='text' maxlength='30' id='alias_anaOut_"));
+                client.print(i + 1);
+                client.print(F("' name='alias_anaOut_"));
+                client.print(i + 1);
+                client.print(F("' value='"));
+                EEPROM.get(EEPROM_ALIAS_ANA_OUTS + i * 41, tempAlias);
+                client.print(urlDecode(tempAlias));
+                client.print(F("' onchange='sendCommand(\"alias_anaOut_"));
+                client.print(i + 1);
+                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</table></td></tr></table></div>"));
+
+            // Fifth row: 1-Wire Sensors
+            client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
+                            "<h3>1-Wire Sensors DS2438</h3><table class='onewire-table' id='ds2438Table'><tbody>"));
+            for (int i = 0; i < DS2438count; i++) {
+                client.print(F("<tr><td title=\"Modbus reg "));
+                if (i == 0) {
+                    client.print(F("19-21 (Temp, Vad, Vsens)")); // První DS2438 senzor
+                } else {
+                    client.print(F("46 (Sensor "));
+                    client.print(i + 1);
+                    client.print(F(")")); // Další senzory v registru 46
+                }
+                client.print(F("\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" 1w SERIAL_NUMBER Temp Vad Vsens'\">DS2438-"));
+                client.print(i + 1);
+                client.print(F("</td><td id='ds2438_sn"));
+                client.print(i + 1);
+                client.print(F("'>"));
+                client.print(oneWireAddressToString(sensors2438[i]));
+                client.print(F("</td><td id='ds2438_temp"));
+                client.print(i + 1);
+                client.print(F("'></td><td id='ds2438_vad"));
+                client.print(i + 1);
+                client.print(F("'></td><td id='ds2438_vsens"));
+                client.print(i + 1);
+                client.print(F("'></td><td>"));
+                printAliasInput(client, F("alias_ds2438_"), EEPROM_ALIAS_DS2438, i);
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</tbody></table></td><td width='50%'><h3>1-Wire Sensors DS18B20</h3><table class='onewire-table' id='ds18b20Table'><tbody>"));
+            for (int i = 0; i < DS18B20count; i++) {
+                client.print(F("<tr><td title=\"Modbus reg "));
+                client.print(47 + i); // Registry 47-57 pro DS18B20
+                client.print(F("\nUDP: 'rail"));
+                client.print(boardAddress);
+                client.print(F(" 1w SERIAL_NUMBER Temp'\">DS18B20-"));
+                client.print(i + 1);
+                client.print(F("</td><td id='ds18b20_sn"));
+                client.print(i + 1);
+                client.print(F("'>"));
+                client.print(oneWireAddressToString(sensors18B20[i]));
+                client.print(F("</td><td id='ds18b20_temp"));
+                client.print(i + 1);
+                client.print(F("'></td><td>"));
+                printAliasInput(client, F("alias_ds18b20_"), EEPROM_ALIAS_DS18B20, i);
+                client.println(F("</td></tr>"));
+            }
+            client.println(F("</tbody></table></td></tr></table></div></div></body></html>"));
+        } else {
+            client.println(F("HTTP/1.1 404 Not Found"));
+            client.println(F("Content-Type: text/plain"));
+            client.println(F("Connection: close"));
+            client.println();
+            client.println(F("404 Not Found"));
         }
     }
     client.stop();
@@ -1728,6 +1514,11 @@ void setup() {
     // Watchdog stays enabled after software reset (resetFunc) - disable it until setup is done
     MCUSR = 0;
     wdt_disable();
+
+    // Must run before the first dbg() - printing on a UART that is not enabled never drains the TX buffer
+    Serial.begin(115200);
+    update.setDebug(&debug);
+    debug.begin(Mb.MbData, pausedOutputs, sizeof(pausedOutputs) / sizeof(word));
 
     // Generic pin and command initialization
     auto initPins = [](int count, const int* pins) {
@@ -1752,11 +1543,13 @@ void setup() {
 
      // Initialize EEPROM variables with validation
     auto initEEPROM = [](int addr, bool& var, bool defaultVal) {
-        EEPROM.get(addr, var);
-        if (var != 0 && var != 1) {
-            var = defaultVal;
-            EEPROM.put(addr, var);
+        // Read as byte: a bool can only be 0 or 1 for the compiler, so the check of an erased cell (0xFF) was optimized out
+        byte raw = EEPROM.read(addr);
+        if (raw > 1) {
+            raw = defaultVal;
+            EEPROM.update(addr, raw);
         }
+        var = raw;
     };
     auto initEEPROMUL = [](int addr, unsigned long& var, unsigned long defaultVal) {
         EEPROM.get(addr, var);
@@ -1790,6 +1583,7 @@ void setup() {
     auto initStringArray = [](int count, int addr) {
         for (int i = 0; i < count; i++) {
             EEPROM.get(addr, tempAlias);
+            tempAlias[40] = 0; // erased EEPROM has no terminating zero
             int len = strnlen(tempAlias, 41);
             for (int j = len; j < 41; j++) tempAlias[j] = 0;
             if (!isValidAlias(tempAlias)) {
@@ -1804,13 +1598,14 @@ void setup() {
     auto initEEPROMString = [](int addr, char* var) {
         char temp[41];
         EEPROM.get(addr, temp);
-        int len = strnlen(temp, 41);
+        temp[40] = 0; // erased EEPROM has no terminating zero
+        int len = strlen(temp);
         for (int j = len; j < 41; j++) temp[j] = 0; // Vynuluje garbage za řetězcem
         if (isValidAlias(temp)) {
             strcpy(var, temp);
         } else {
             var[0] = '\0';
-            EEPROM.put(addr, var);
+            EEPROM.update(addr, 0); // empty string (put() would save the pointer)
         }
     };
 
@@ -1837,7 +1632,9 @@ void setup() {
     EEPROM.get(EEPROM_LANCYCLE, checkInterval);
     EEPROM.get(EEPROM_BAUDRATE, baudRate);
     EEPROM.get(EEPROM_DESCRIPTION, description);
+    description[40] = 0; // erased EEPROM has no terminating zero
     EEPROM.get(EEPROM_SERIALNUMBER, serialNumber);
+    serialNumber[40] = 0; // erased EEPROM has no terminating zero
     EEPROM.get(EEPROM_INITFLAG, initFlag);
     EEPROM.get(EEPROM_UDPCONTROLON, useUDPctrl);
     EEPROM.get(EEPROM_PULSEON_DI10, pulseOnDI10);
@@ -1853,6 +1650,7 @@ void setup() {
         EEPROM.put(EEPROM_PULSEON_DI11, false);
         EEPROM.put(EEPROM_PULSEON_DI12, false);
         EEPROM.put(EEPROM_GATEWAYON, false);
+        EEPROM.put(EEPROM_UDPCONTROLON, true);
         for (int i = 0; i < numOfRelays; i++) EEPROM.put(EEPROM_ALIAS_RELAYS + i * 41, emptyAlias);
         for (int i = 0; i < numOfHSSwitches; i++) EEPROM.put(EEPROM_ALIAS_HSS + i * 41, emptyAlias);
         for (int i = 0; i < numOfLSSwitches; i++) EEPROM.put(EEPROM_ALIAS_LSS + i * 41, emptyAlias);
@@ -1870,6 +1668,11 @@ void setup() {
         EEPROM.put(EEPROM_BAUDRATE, 115200UL);
         initFlag = 0xAA;
         EEPROM.put(EEPROM_INITFLAG, initFlag);
+        // Use the defaults right now, not only after the next restart
+        serialLocked = debugEnabled = pulseOnDI10 = pulseOnDI11 = pulseOnDI12 = gatewayEnabled = false;
+        useUDPctrl = true;
+        checkInterval = 10000UL; oneWireCycle = 30000UL; anaInputCycle = 10000UL; pulseSendCycle = 10000UL; baudRate = 115200UL;
+        serialNumber[0] = description[0] = '\0';
         dbg(F("EEPROM initialized with default values"));
     }
 
@@ -1897,14 +1700,9 @@ void setup() {
         pulseTimer.sleep(pulseSendCycle);
     }
 
-    Serial.begin(115200);
-    
     dbgln(""); // Použije dbgln(const char*)
-    char temp[40];
-    snprintf(temp, sizeof(temp), "Railduino hardware version: %s", hwVer);
-    dbgln(temp); // Použije dbgln(const char*)
-    snprintf(temp, sizeof(temp), "Railduino firmware version: %s", fwVer);
-    dbgln(temp); // Použije dbgln(const char*)
+    dbg(F("Railduino hardware version: ")); dbgln(hwVer);
+    dbg(F("Railduino firmware version: ")); dbgln(fwVer);
 
     // Read board address from DIP switches
     for (int i = 0; i < 4; i++) {
@@ -1922,6 +1720,10 @@ void setup() {
     }
     dbgln(gatewayEnabled ? F("Gateway enabled (text protocol over RS485)") : F("Modbus RTU on RS485"));
 
+    // Password of the webserver and master IP filter
+    security.begin(EEPROM_SECURITY);
+    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip) && !debug.paused(); };
+
     // Initialize Ethernet
     ethernetOK = ethShieldDetected();
     dbgln(ethernetOK ? "Ethernet shield detected" : "Ethernet shield NOT detected");
@@ -1933,6 +1735,7 @@ void setup() {
             digitalWrite(ledPins[0], HIGH);
             dhcpSuccess = Ethernet.begin(mac, dhcpTimeout, dhcpResponseTimeout);
         }
+        limitTcpTimeouts();
         dbgln("Ethernet chip: W5" + String(W5100.getChip() % 10) + "00");
         if (useUDPctrl) {
             udpRecv.begin(listenPort);
@@ -1966,21 +1769,30 @@ void setup() {
 // Main loop
 void loop() {
     wdt_reset(); // Reset watchdog timer
+    debug.loop();
+
+    // Forgotten web password can be deleted over USB
+    security.handleUsb();
 
     // Handle webserver requests if Ethernet is enabled
     if (ethernetOK) {
+        debug.stage(ST_WEB);
         handleWebServer();
+        debug.stage(ST_MODBUS);
         if (!useUDPctrl) {
             Mb.MbsRun(); 
         }
+        debug.stage(ST_DHCP);
         IPrenew();
+        debug.stage(ST_PING);
         if (checkEthernetTimer.isOver()) {
             checkEthernet();
-            checkEthernetTimer.sleep(checkInterval);
+            checkEthernetTimer.sleep(gatewayDown && checkInterval < pingRetryDelay ? pingRetryDelay : checkInterval);
         }
     }
     
     // Process RS485 packets
+    debug.stage(ST_RS485);
     if (!gatewayEnabled) {
         modbus_update();    // using Modbus RTU
     } else {
@@ -1988,15 +1800,19 @@ void loop() {
     }
 
     // Read digital inputs
+    debug.stage(ST_INPUTS);
     readDigInputs();
+    resyncDigInputs();
 
     // Read analog inputs
     readAnaInputs();
 
     // Process incoming commands
+    debug.stage(ST_COMMANDS);
     processCommands();
 
     // Process 1-Wire sensors
+    debug.stage(ST_ONEWIRE);
     processOnewire();
 
     // Update status LED
@@ -2022,12 +1838,23 @@ bool isValidAlias(const char* alias) {
     return true; // Returns true if alias contains only valid ASCII or Czech UTF-8 characters
 }
 
-String urlDecode(String input) { 
-    String result = ""; 
-    for (size_t i = 0; i < input.length(); i++) 
-        if (input[i] == '%') { if (i + 2 < input.length()) { result += (char)strtol(input.substring(i + 1, i + 3).c_str(), NULL, 16); i += 2; } } 
-        else result += input[i] == '+' ? ' ' : input[i]; // Decode %XX and + to space, copy others
-    return result; // Returns URL-decoded string
+// Decodes %XX and + of a saved name for the web page and JSON
+String urlDecode(const String& input) {
+    String result;
+    result.reserve(input.length());
+    for (unsigned int i = 0; i < input.length(); i++) {
+        char c = input[i];
+        if (c == '%') {
+            if (i + 2 >= input.length()) break;
+            char h[3] = {input[i + 1], input[i + 2], 0};
+            c = strtol(h, NULL, 16);
+            i += 2;
+        } else if (c == '+') c = ' ';
+        // Quotes would break the data of the page and names with < > could contain a script
+        if ((byte)c < 32 || c == '"' || c == '\\' || c == '\'' || c == '<' || c == '>') c = ' ';
+        result += c;
+    }
+    return result;
 }
 
 void sendPulsePacket() {
@@ -2063,10 +1890,10 @@ void IPrenew() {
     wdt_reset();
     byte rtnVal = Ethernet.maintain();
     switch(rtnVal) {
-        case 1: dbgln(F("DHCP renew fail")); nextMaintain = millis() + dhcpRetryDelay; break;
-        case 2: dbgln(F("DHCP renew ok")); dhcpSuccess = true; saveEthConfig(); break;
-        case 3: dbgln(F("DHCP rebind fail")); nextMaintain = millis() + dhcpRetryDelay; break;
-        case 4: dbgln(F("DHCP rebind ok")); dhcpSuccess = true; saveEthConfig(); break;
+        case 1: debug.event(F("DHCP renew failed")); dbgln(F("DHCP renew fail")); nextMaintain = millis() + dhcpRetryDelay; break;
+        case 2: dbgln(F("DHCP renew ok")); if (!dhcpSuccess) startFastResync(); dhcpSuccess = true; saveEthConfig(); break;
+        case 3: debug.event(F("DHCP rebind failed")); dbgln(F("DHCP rebind fail")); nextMaintain = millis() + dhcpRetryDelay; break;
+        case 4: dbgln(F("DHCP rebind ok")); if (!dhcpSuccess) startFastResync(); dhcpSuccess = true; saveEthConfig(); break;
     }
 }
 
@@ -2155,7 +1982,8 @@ float dsreadtemp(OneWire ow, byte addr[8]) {
     for (i = 0; i < 9; i++) {
         data[i] = ow.read();
     }
-    if (OneWire::crc8(data, 8) != data[8]) return NAN; // read error
+    // Bus stuck low gives all zeros and CRC of zeros is 0 - configuration register (byte 4) is never 0 in a real sensor
+    if (OneWire::crc8(data, 8) != data[8] || data[4] == 0) return NAN; // read error
     int16_t TReading = (data[1] << 8) | data[0];
     celsius = 0.0625 * TReading;
     return celsius;
@@ -2274,18 +2102,44 @@ void readDigInputs() {
     }
 }
 
+// Repeat states of digital inputs. UDP is not acknowledged and a change is sent only once, so without this a lost
+// packet (or a change during restart) leaves a wrong state in the master until the next change of that input.
+void resyncDigInputs() {
+    static unsigned long lastStep = 0;
+    if (ethernetOK && !dhcpSuccess) return; // nobody would hear it, wait for LAN
+    if (millis() - lastStep < (resyncFast ? (unsigned long)inputResyncFastStep : (unsigned long)inputResyncStep)) return;
+    lastStep = millis();
+    byte i = resyncInput;
+    if (++resyncInput >= numOfDigInputs) {
+        resyncInput = 0;
+        resyncFast = false;
+    }
+    if ((i == 9 && pulseOnDI10) || (i == 10 && pulseOnDI11) || (i == 11 && pulseOnDI12)) return; // pulse counters
+    if (inputStatus[i] != inputStatusNew[i]) return; // change in progress, it will be sent by readDigInputs()
+    if (inputStatus[i]) sendInputOff(i + 1); else sendInputOn(i + 1);
+}
+
+// Start a fast round of repeating input states
+void startFastResync() {
+    resyncInput = 0;
+    resyncFast = true;
+}
+
 // Read analog inputs
 void readAnaInputs() {
     if (!analogTimer.isOver()) {
         return;
     }
     analogTimer.sleep(anaInputCycle);
+    static byte resyncCnt = 0;
+    bool resync = (resyncCnt == 0);
+    if (++resyncCnt >= anaResyncCycles) resyncCnt = 0;
     for (int i = 0; i < numOfAnaInputs; i++) {
         int pin = analogPins[i];
         float value = analogRead(pin); // Read analog value
         float oldValue = analogStatus[i];
         analogStatus[i] = value;
-        if (value != oldValue) {
+        if (value != oldValue || resync) {
             Mb.MbData[anaInp1Byte + i] = (int)value;
             sendAnaInput(i+1, Mb.MbData[anaInp1Byte + i]);
         }
@@ -2332,8 +2186,9 @@ void sendMsg(String message) {
 
     if (ethernetOK) {
         fullMessage.toCharArray(outputPacketBuffer, outputPacketBufferSize);
+        debug.log(LOG_SENT, sendIpAddress, outputPacketBuffer, strlen(outputPacketBuffer));
         udpSend.beginPacket(sendIpAddress, remPort);
-        udpSend.write(outputPacketBuffer, fullMessage.length() + 1);
+        udpSend.write(outputPacketBuffer, strlen(outputPacketBuffer)); // without the terminating zero, as in older versions
         udpSend.endPacket();
         dbgln("Sent via LAN: " + fullMessage);
     }
@@ -2385,11 +2240,21 @@ bool isForThisModule(const char* msg) {
 
 // Receive incoming UDP packet (whole message including "railX" prefix)
 boolean receivePacket(String *cmd) {
+    commandFromWeb = debug.takeTestCommand(cmd);
+    if (commandFromWeb) {
+        *cmd = String(boardAddressRailStr) + " " + *cmd;
+        return true;
+    }
     if (ethernetOK && useUDPctrl) {
         int packetSize = udpRecv.parsePacket();
         if (packetSize) {
             memset(inputPacketBuffer, 0, sizeof(inputPacketBuffer));
             udpRecv.read(inputPacketBuffer, inputPacketBufferSize - 1);
+            commandIP = udpRecv.remoteIP();
+            if (!security.commandAllowed(commandIP)) { // not from the master
+                debug.log(LOG_REJECTED, commandIP, inputPacketBuffer, strlen(inputPacketBuffer));
+                return false;
+            }
             *cmd = String(inputPacketBuffer);
             cmd->trim();
             return true;
@@ -2450,125 +2315,12 @@ void processRS485Message(String rs485Buffer) {
 
             dbgln("Processed RS485 command: [" + cmd + "]");
 
-            if (cmd.length() > 0) {
-                digitalWrite(ledPins[1], HIGH);
-
-                char prefix[5];
-
-                strncpy_P(prefix, relayStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfRelays; i++) {
-                        byte byteNo = (i < 8) ? relOut1Byte : relOut2Byte;
-                        byte bitPos = (i < 8) ? i : i - 8;
-
-                        sprintf(cmdBuffer, "ro%d on", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            bitWrite(Mb.MbData[byteNo], bitPos, 1);
-                            setRelay(i, 1);
-                            dbgln("Relay " + String(i + 1) + " → ON");
-                        }
-
-                        sprintf(cmdBuffer, "ro%d off", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            bitWrite(Mb.MbData[byteNo], bitPos, 0);
-                            setRelay(i, 0);
-                            dbgln("Relay " + String(i + 1) + " → OFF");
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, HSSwitchStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfHSSwitches; i++) {
-                        sprintf(cmdBuffer, "ho%d on", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[hssPWM1Byte + i] = 255;
-                            setHSSwitch(i, 255);
-                            dbgln("HSS " + String(i + 1) + " → ON");
-                        }
-                        sprintf(cmdBuffer, "ho%d off", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[hssPWM1Byte + i] = 0;
-                            setHSSwitch(i, 0);
-                            dbgln("HSS " + String(i + 1) + " → OFF");
-                        }
-                        sprintf(cmdBuffer, "ho%d_pwm ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String valStr = cmd.substring(strlen(cmdBuffer));
-                            int value = valStr.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[hssPWM1Byte + i] = value;
-                                setHSSwitch(i, value);
-                                dbgln("HSS " + String(i + 1) + " PWM = " + String(value));
-                            }
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, LSSwitchStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfLSSwitches; i++) {
-                        sprintf(cmdBuffer, "lo%d on", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[lssPWM1Byte + i] = 255;
-                            setLSSwitch(i, 255);
-                            dbgln("LSS " + String(i + 1) + " → ON");
-                        }
-                        sprintf(cmdBuffer, "lo%d off", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[lssPWM1Byte + i] = 0;
-                            setLSSwitch(i, 0);
-                            dbgln("LSS " + String(i + 1) + " → OFF");
-                        }
-                        sprintf(cmdBuffer, "lo%d_pwm ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String valStr = cmd.substring(strlen(cmdBuffer));
-                            int value = valStr.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[lssPWM1Byte + i] = value;
-                                setLSSwitch(i, value);
-                                dbgln("LSS " + String(i + 1) + " PWM = " + String(value));
-                            }
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, anaOutStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfAnaOuts; i++) {
-                        sprintf(cmdBuffer, "ao%d ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String valStr = cmd.substring(strlen(cmdBuffer));
-                            int value = valStr.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[anaOut1Byte + i] = value;
-                                setAnaOut(i, value);
-                                dbgln("Analog Output " + String(i + 1) + " = " + String(value));
-                            }
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, rstStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (cmd == prefix) {
-                    bitWrite(Mb.MbData[resetByte], 0, 1);
-                    dbgln("Reset command received");
-                }
-
-                digitalWrite(ledPins[1], LOW);
-            }
+            if (cmd.length() > 0) runCommand(cmd, IPAddress(0, 0, 0, 0), false);
         }
 }
 
 // Process incoming commands
 void processCommands() {
-    byte byteNo, bitPos;
-    
     // Process relay outputs
     for (int i = 0; i < numOfRelays; i++) {
         if (i < 8) {
@@ -2619,6 +2371,7 @@ void processCommands() {
     
     // Process reset command
     if (bitRead(Mb.MbData[resetByte], 0)) {
+        debug.restart();
         resetFunc();
     }
 
@@ -2628,6 +2381,7 @@ void processCommands() {
     String cmd;
     if (receivePacket(&cmd)) {
         if (!isForThisModule(cmd.c_str())) {
+            debug.log(LOG_OTHER, commandIP, cmd.c_str(), cmd.length());
             if (gatewayEnabled) {
                 digitalWrite(serial3TxControl, HIGH);
                 Serial3.print(cmd + "\n");
@@ -2636,102 +2390,128 @@ void processCommands() {
                 dbg("Forwarded to RS485: ");
                 dbgln(cmd);
             }
-        } else if (useUDPctrl) {
+        } else if (useUDPctrl || commandFromWeb) {
+            if (!commandFromWeb) {
+                commandReceived = true;
+                lastCommandTime = millis();
+            }
             cmd = cmd.substring(strlen(boardAddressRailStr));
             cmd.trim();
             dbg("Received packet: ");
             dbgln(cmd);
-            digitalWrite(ledPins[1], HIGH);
+            runCommand(cmd, commandIP, commandFromWeb);
+        }
+    }
+}
 
-            char prefix[5];
-            strncpy_P(prefix, relayStr, sizeof(prefix));
-            prefix[sizeof(prefix) - 1] = '\0';
-            if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                for (int i = 0; i < numOfRelays; i++) {
-                    byteNo = (i < 8) ? relOut1Byte : relOut2Byte;
-                    bitPos = (i < 8) ? i : i - 8;
-                    sprintf(cmdBuffer, "ro%d on", i + 1);
-                    if (cmd == cmdBuffer) {
-                        bitWrite(Mb.MbData[byteNo], bitPos, 1);
-                    }
-                    sprintf(cmdBuffer, "ro%d off", i + 1);
-                    if (cmd == cmdBuffer) {
-                        bitWrite(Mb.MbData[byteNo], bitPos, 0);
-                    }
+// Executes a command from LAN, RS485 or the debug page, during the pause it is only remembered
+void runCommand(const String& cmd, IPAddress from, bool web) {
+    digitalWrite(ledPins[1], HIGH);
+    bool paused = debug.paused() && !web;
+    bool restart = false;
+    if (paused) debug.commandBegin();
+    bool known = executeCommand(cmd, &restart);
+    if (paused) debug.commandEnd();
+    if (restart && !paused) bitWrite(Mb.MbData[resetByte], 0, 1);
+    debug.log(!known ? LOG_UNKNOWN : web ? LOG_TEST : paused ? LOG_PAUSED : LOG_DONE, from, cmd.c_str(), cmd.length());
+    digitalWrite(ledPins[1], LOW);
+}
+
+// Executes a command without the module name by changing the output registers, returns false if it is not known.
+// The outputs are set from the registers in the next pass of loop().
+bool executeCommand(const String& cmd, bool* restart) {
+    byte byteNo, bitPos;
+    bool known = false;
+    char prefix[5];
+    strncpy_P(prefix, relayStr, sizeof(prefix));
+    prefix[sizeof(prefix) - 1] = '\0';
+    if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+        for (int i = 0; i < numOfRelays; i++) {
+            byteNo = (i < 8) ? relOut1Byte : relOut2Byte;
+            bitPos = (i < 8) ? i : i - 8;
+            sprintf(cmdBuffer, "ro%d on", i + 1);
+            if (cmd == cmdBuffer) {
+                bitWrite(Mb.MbData[byteNo], bitPos, 1);
+                known = true;
+            }
+            sprintf(cmdBuffer, "ro%d off", i + 1);
+            if (cmd == cmdBuffer) {
+                bitWrite(Mb.MbData[byteNo], bitPos, 0);
+                known = true;
+            }
+        }
+    } else {
+        strncpy_P(prefix, HSSwitchStr, sizeof(prefix));
+        prefix[sizeof(prefix) - 1] = '\0';
+        if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+            for (int i = 0; i < numOfHSSwitches; i++) {
+                sprintf(cmdBuffer, "ho%d on", i + 1);
+                if (cmd == cmdBuffer) {
+                    Mb.MbData[hssPWM1Byte + i] = 255;
+                    known = true;
                 }
-            } else {
-                strncpy_P(prefix, HSSwitchStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfHSSwitches; i++) {
-                        sprintf(cmdBuffer, "ho%d on", i + 1);
-                        if (cmd == cmdBuffer) {
-                            Mb.MbData[hssPWM1Byte + i] = 255;
-                            setHSSwitch(i, 255);
-                        }
-                        sprintf(cmdBuffer, "ho%d off", i + 1);
-                        if (cmd == cmdBuffer) {
-                            Mb.MbData[hssPWM1Byte + i] = 0;
-                            setHSSwitch(i, 0);
-                        }
-                        sprintf(cmdBuffer, "ho%d_pwm ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String pwmValue = cmd.substring(strlen(cmdBuffer));
-                            int value = pwmValue.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[hssPWM1Byte + i] = value;
-                                setHSSwitch(i, value);
-                            }
-                        }
-                    }
-                } else {
-                    strncpy_P(prefix, LSSwitchStr, sizeof(prefix));
-                    prefix[sizeof(prefix) - 1] = '\0';
-                    if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                        for (int i = 0; i < numOfLSSwitches; i++) {
-                            sprintf(cmdBuffer, "lo%d on", i + 1);
-                            if (cmd == cmdBuffer) {
-                                Mb.MbData[lssPWM1Byte + i] = 255;
-                                setLSSwitch(i, 255);
-                            }
-                            sprintf(cmdBuffer, "lo%d off", i + 1);
-                            if (cmd == cmdBuffer) {
-                                Mb.MbData[lssPWM1Byte + i] = 0;
-                                setLSSwitch(i, 0);
-                            }
-                            sprintf(cmdBuffer, "lo%d_pwm ", i + 1);
-                            if (cmd.startsWith(cmdBuffer)) {
-                                String pwmValue = cmd.substring(strlen(cmdBuffer));
-                                int value = pwmValue.toInt();
-                                if (value >= 0 && value <= 255) {
-                                    Mb.MbData[lssPWM1Byte + i] = value;
-                                    setLSSwitch(i, value);
-                                }
-                            }
-                        }
-                    } else {
-                        strncpy_P(prefix, anaOutStr, sizeof(prefix));
-                        prefix[sizeof(prefix) - 1] = '\0';
-                        if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                            for (int i = 0; i < numOfAnaOuts; i++) {
-                                sprintf(cmdBuffer, "ao%d ", i + 1);
-                                if (cmd.substring(0, strlen(cmdBuffer)) == cmdBuffer) {
-                                    String anaOutValue = cmd.substring(strlen(cmdBuffer));
-                                    Mb.MbData[anaOut1Byte + i] = anaOutValue.toInt();
-                                }
-                            }
-                        } else {
-                            strncpy_P(prefix, rstStr, sizeof(prefix));
-                            prefix[sizeof(prefix) - 1] = '\0';
-                            if (cmd == prefix) {
-                                bitWrite(Mb.MbData[resetByte], 0, 1);
-                            }
-                        }
+                sprintf(cmdBuffer, "ho%d off", i + 1);
+                if (cmd == cmdBuffer) {
+                    Mb.MbData[hssPWM1Byte + i] = 0;
+                    known = true;
+                }
+                sprintf(cmdBuffer, "ho%d_pwm ", i + 1);
+                if (cmd.startsWith(cmdBuffer)) {
+                    String pwmValue = cmd.substring(strlen(cmdBuffer));
+                    int value = pwmValue.toInt();
+                    if (value >= 0 && value <= 255) {
+                        Mb.MbData[hssPWM1Byte + i] = value;
+                        known = true;
                     }
                 }
             }
-
-            digitalWrite(ledPins[1], LOW);
+        } else {
+            strncpy_P(prefix, LSSwitchStr, sizeof(prefix));
+            prefix[sizeof(prefix) - 1] = '\0';
+            if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+                for (int i = 0; i < numOfLSSwitches; i++) {
+                    sprintf(cmdBuffer, "lo%d on", i + 1);
+                    if (cmd == cmdBuffer) {
+                        Mb.MbData[lssPWM1Byte + i] = 255;
+                        known = true;
+                    }
+                    sprintf(cmdBuffer, "lo%d off", i + 1);
+                    if (cmd == cmdBuffer) {
+                        Mb.MbData[lssPWM1Byte + i] = 0;
+                        known = true;
+                    }
+                    sprintf(cmdBuffer, "lo%d_pwm ", i + 1);
+                    if (cmd.startsWith(cmdBuffer)) {
+                        String pwmValue = cmd.substring(strlen(cmdBuffer));
+                        int value = pwmValue.toInt();
+                        if (value >= 0 && value <= 255) {
+                            Mb.MbData[lssPWM1Byte + i] = value;
+                            known = true;
+                        }
+                    }
+                }
+            } else {
+                strncpy_P(prefix, anaOutStr, sizeof(prefix));
+                prefix[sizeof(prefix) - 1] = '\0';
+                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+                    for (int i = 0; i < numOfAnaOuts; i++) {
+                        sprintf(cmdBuffer, "ao%d ", i + 1);
+                        if (cmd.substring(0, strlen(cmdBuffer)) == cmdBuffer) {
+                            String anaOutValue = cmd.substring(strlen(cmdBuffer));
+                            Mb.MbData[anaOut1Byte + i] = constrain(anaOutValue.toInt(), 0, 255);
+                            known = true;
+                        }
+                    }
+                } else {
+                    strncpy_P(prefix, rstStr, sizeof(prefix));
+                    prefix[sizeof(prefix) - 1] = '\0';
+                    if (cmd == prefix) {
+                        *restart = true;
+                        known = true;
+                    }
+                }
+            }
         }
     }
+    return known;
 }

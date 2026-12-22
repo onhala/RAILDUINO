@@ -173,19 +173,38 @@ void MgsModbus::MbmProcess()
 
 
 //****************** Recieve data for ModBusSlave ****************
+// Check addresses and lengths of the received request
+boolean MgsModbus::MbsRequestValid(int Length)
+{
+  unsigned long First = word(MbsByteArray[8],MbsByteArray[9]);
+  unsigned long Count = word(MbsByteArray[10],MbsByteArray[11]);
+  switch (MbsByteArray[7]) {
+    case 1: case 2: return Count >= 1 && Count <= 2000 && First + ((Count + 7) / 8) * 8 <= MbDataLen * 16UL;
+    case 3: case 4: return Count >= 1 && Count <= 125 && First + Count <= MbDataLen;
+    case 5: return First < MbDataLen * 16UL;
+    case 6: return First < MbDataLen;
+    case 15: return Count >= 1 && Count <= 1968 && First + Count <= MbDataLen * 16UL && Length >= 13 + (int)((Count + 7) / 8);
+    case 16: return Count >= 1 && Count <= 123 && First + Count <= MbDataLen && Length >= 13 + (int)Count * 2;
+  }
+  return false;
+}
+
 void MgsModbus::MbsRun()
 {  
   //****************** Read from socket ****************
   EthernetClient client = MbServer.available();
   if(client.available())
   {
+    if (MbsFilter && !MbsFilter(client.remoteIP())) {client.stop(); return;}
     delay(10);
     int i = 0;
     while(client.available())
     {
-      MbsByteArray[i] = client.read();
-      i++;
+      int c = client.read();
+      if (i < (int)sizeof(MbsByteArray)) MbsByteArray[i++] = c;  // longer request must not overwrite memory
     }
+    // Incomplete request or registers outside of MbData - close the connection
+    if (i < 12 || !MbsRequestValid(i)) {client.stop(); return;}
     MbsFC = SetFC(MbsByteArray[7]);  //Byte 7 of request is FC
   } else {client.stop();}
   int Start, WordDataLength, ByteDataLength, CoilDataLength, MessageLength;

@@ -68,3 +68,41 @@ This tab displays detected **1-wire sensors** (DS2438 or DS18B20) with according
 	- when the last read of a sensor failed, the sensor is shown in **red** with **ERR** - the tooltip shows the number of failed reads in a row  
 	- failed reads are not sent to UDP / Modbus - the supervisory system keeps the last valid value  
 	- with Serial Debug enabled the failed read is logged as "1-wire read error: [sensor address]"
+
+## Password and Miniserver IP
+
+The webserver is **read only until a password is set**. The user name is always **admin**, the password has 8-30 characters without diacritics.
+
+- without the password nothing can be read or changed
+- after 5 wrong passwords the login is locked for 30 seconds
+- **Miniserver IP** - when it is set, UDP and Modbus TCP commands from other addresses are ignored. Let the Miniserver send a command first, then press **Use last** and **Save**. Empty = any address
+- forgotten password or wrong IP: connect USB (115200 Bd) and send `password reset` or `filter off`
+
+!!! warning "HTTP is not encrypted"
+	The password protects against accidental access and foreign web pages, not against somebody who can listen to the network. Do not open the webserver to the internet.
+
+!!! info "Scripts"
+	Requests which change something (`/command`, `/pause`, `/test`, `/reboot`, `/security`, `/update`) need the password and the header `X-Railduino: 1`.
+
+## Debug page
+
+The page **/debug** (button Debug) replaces the USB cable:
+
+- received and sent messages with time, source, destination and meaning, filter, export to CSV
+- **Pause Miniserver** (max. 60 min) - commands from the Miniserver are only remembered, the last requested state is applied at the end. Alarms, pumps and valves do not react during the pause
+- test command, for example `ro1 on`
+- health of the module: free memory, longest pass of the program, number of restarts and the reason of the last one
+
+## Firmware update
+
+The page **/update** (button Update) installs a new firmware over the network. No ISP programmer is needed and the bootloader is not changed.
+
+1. The first firmware with this function has to be uploaded over USB as usual.
+2. Open **/update**, choose the `.hex` file and press **Update**. The module works normally while the file is being sent.
+3. The module checks the whole file (checksum, type of the module), then rewrites its firmware for about 20 seconds. Outputs keep their state, commands are not executed.
+4. The module restarts with the outputs off and the page shows the new version.
+
+A power failure during the installation does not matter, it continues after start. A firmware which does not start has to be replaced over USB.
+
+!!! info "LED module"
+	The LED module has the same pages for password, debugging and update. Its main page controls 16 LED outputs (color, dimming, breathing), 12 analog outputs and shows 1-wire sensors. Modbus TCP is off by default and can be enabled there.
