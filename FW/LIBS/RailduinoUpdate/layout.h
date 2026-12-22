@@ -5,6 +5,10 @@
 
 #define UPD_COPIER  0x3BB00UL      // copier, 4 pages (the stock bootloader erases pages below 0x3C000 only)
 #define UPD_RECORD  0x3BF00UL      // record of the pending update, 1 page
+// After a watchdog reset the stock bootloader starts the application by EICALL with EIND = 1, so it jumps to 0x20000
+// instead of 0. With empty flash the program runs through it back to the bootloader and starts at the second attempt,
+// but a stored firmware would be executed there. So this page contains jumps to 0 and the stored firmware skips it.
+#define UPD_TRAMPOLINE_PAGE 0x200
 #define UPD_MAGIC   0x31555244UL   // "DRU1"
 
 typedef struct {
@@ -13,6 +17,16 @@ typedef struct {
   uint16_t stage;                  // first page of the received firmware
   uint16_t pages;
 } UpdateRecord;
+
+static inline uint16_t updStage(uint16_t pages) { // first page of the area for a firmware of this length
+  uint16_t stage = (UPD_COPIER >> 8) - pages;
+  return stage <= UPD_TRAMPOLINE_PAGE ? stage - 1 : stage;
+}
+static inline uint32_t updStageAddr(uint16_t stage, uint16_t page) {
+  uint16_t p = stage + page;
+  if (stage < UPD_TRAMPOLINE_PAGE && p >= UPD_TRAMPOLINE_PAGE) p++;
+  return (uint32_t)p << 8;
+}
 
 // Local variables of the bootloader's main() as its code expects them at register Y
 #define UPD_DATA       11          // data of the page
