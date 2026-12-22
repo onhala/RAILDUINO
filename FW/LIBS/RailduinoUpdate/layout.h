@@ -22,7 +22,9 @@ typedef struct {
 
 // Interrupt after 32 ms (erase + write take max. 9 ms), a second timeout would reset the board
 #define UPD_INTERRUPT_ON() do { \
-    wdt_reset(); MCUSR = 0; WDTCSR = _BV(WDCE) | _BV(WDE); WDTCSR = _BV(WDIF) | _BV(WDIE) | _BV(WDE) | _BV(WDP0); \
+    MCUSR = 0; \
+    asm volatile("wdr\n sts %0,%1\n sts %0,%2\n" :: "n"(_SFR_MEM_ADDR(WDTCSR)), "r"((uint8_t)(_BV(WDCE) | _BV(WDE))), \
+                 "r"((uint8_t)(_BV(WDIF) | _BV(WDIE) | _BV(WDE) | _BV(WDP0)))); \
   } while (0)
 
 // Code of vectors is not readable during the write, so no other interrupt may come
