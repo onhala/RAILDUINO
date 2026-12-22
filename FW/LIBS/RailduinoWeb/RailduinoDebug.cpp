@@ -273,7 +273,7 @@ table{border-collapse:collapse;width:100%;font:13px monospace}th{position:sticky
 <input type="button" value="Pause Miniserver" onclick="pause()"> <input type="button" value="Resume" onclick="act('/pause?min=0')"></div>
 <div class="box">Test command <input id="tc" maxlength="40" placeholder="ro1 on" onkeydown="if(event.key=='Enter')test()"> <input type="button" value="Run" onclick="test()"> <span id="health"></span></div>
 <div class="box">Show <select id="kind" onchange="draw()"><option value="">all</option><option value="r">received</option><option value="5">sent</option><option value="p">problems</option><option value="6">events</option></select>
-Text <input id="flt" oninput="draw()" placeholder="di2 or 10.0.20.10"> <input type="button" id="stop" value="Stop" onclick="run=!run;this.value=run?'Stop':'Start'">
+Text <input id="flt" oninput="draw()" placeholder="di2 or 192.168.1.10"> <input type="button" id="stop" value="Stop" onclick="run=!run;this.value=run?'Stop':'Start'">
 <input type="button" value="Clear" onclick="rows=[];draw()"> <input type="button" value="Save CSV" onclick="save()"> <span id="cnt"></span></div>
 <div id="wrap"><table><thead><tr><th>No.</th><th>Time</th><th>Source</th><th>Destination</th><th>Length</th><th>Data</th><th>Meaning</th></tr></thead><tbody id="log"></tbody></table></div>
 <script>
