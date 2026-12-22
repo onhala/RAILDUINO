@@ -85,12 +85,14 @@ void __attribute__((naked, used, section(".init5"))) updStart() { asm volatile("
 #define BOOT_CHECK_LEN  228
 #define BOOT_CHECK_CRC  0xFF4E07ACUL
 
+static const uint8_t jumpToStart[] PROGMEM = {0x0C, 0x94, 0x00, 0x00}; // jmp 0
+
 const __FlashStringHelper* FirmwareUpdate::begin(uint32_t newSize, uint32_t newCrc, bool force) {
   size = 0;
   if (newSize < 10000 || newSize > UPD_COPIER / 2) return F("The size of the firmware is wrong.");
   uint16_t pages = (newSize + 255) >> 8;
-  stage = (UPD_COPIER >> 8) - pages;
-  if (((uint32_t)stage << 8) < firmwareEnd()) return F("Not enough free flash.");
+  stage = updStage(pages);
+  if (pages > stage || ((uint32_t)stage << 8) < firmwareEnd()) return F("Not enough free flash.");
   if (loader != 1) {
     // Code of the bootloader may be readable, then it has to be the known one. A locked one is tested by the first write only.
     uint32_t c = 0xFFFFFFFFUL;
@@ -107,6 +109,9 @@ const __FlashStringHelper* FirmwareUpdate::begin(uint32_t newSize, uint32_t newC
     if (!writePage((uint32_t)stage << 8)) { loader = 2; return F("Test write to flash has failed. The update over the web is not possible, use USB."); }
     loader = 1;
   }
+  // Must be ready before anything is stored in this part of flash, see layout.h
+  for (uint16_t i = 0; i < 256; i++) updFrameArea[UPD_DATA + i] = pgm_read_byte(jumpToStart + (i & 3));
+  if (!writePage((uint32_t)UPD_TRAMPOLINE_PAGE << 8)) return F("Write to flash has failed.");
   size = newSize;
   crc = newCrc;
   received = 0;
@@ -127,7 +132,7 @@ const __FlashStringHelper* FirmwareUpdate::receive(BufferedClient& client, uint3
       else if (!client.connected() || millis() - start > 1500) return F("Data have not arrived.");
     }
     wdt_reset();
-    if (!writePage(((uint32_t)stage << 8) + received)) return F("Write to flash has failed.");
+    if (!writePage(updStageAddr(stage, received >> 8))) return F("Write to flash has failed.");
     received += want;
   }
   return NULL;
@@ -136,20 +141,26 @@ const __FlashStringHelper* FirmwareUpdate::receive(BufferedClient& client, uint3
 // Checks the whole received firmware
 const __FlashStringHelper* FirmwareUpdate::check(uint32_t* id) {
   if (!size || received != size) return F("The firmware is not complete.");
-  uint32_t from = (uint32_t)stage << 8, own = pgm_get_far_address(firmwareMarker), marker = 0, c = 0xFFFFFFFFUL;
+  uint32_t from = 0, own = pgm_get_far_address(firmwareMarker), marker = 0, c = 0xFFFFFFFFUL;
   byte same = 0, prefix = 0;
   for (byte colons = 0; colons < 3; prefix++) if (pgm_read_byte_far(own + prefix) == ':') colons++;
   for (uint32_t i = 0; i < size; i++) {
-    if (!(byte)i) wdt_reset();
-    byte b = pgm_read_byte_far(from + i);
+    if (!(byte)i) { wdt_reset(); from = updStageAddr(stage, i >> 8); }
+    byte b = pgm_read_byte_far(from + (byte)i);
     c = crcByte(c, b);
     if (marker) continue;
-    if (b == pgm_read_byte_far(own + same)) { if (++same == prefix) marker = from + i + 1 - prefix; }
+    if (b == pgm_read_byte_far(own + same)) { if (++same == prefix) marker = i + 1 - prefix; }
     else same = b == pgm_read_byte_far(own) ? 1 : 0;
   }
   if (~c != crc) return F("Wrong checksum of the firmware.");
   if (!marker) return F("This firmware is for another module or it does not support the update over the web.");
-  *id = markerId(marker);
+  c = 0xFFFFFFFFUL;
+  for (byte i = 0; i < 80; i++, marker++) {
+    byte b = pgm_read_byte_far(updStageAddr(stage, marker >> 8) + (byte)marker);
+    if (b == ';') break;
+    c = crcByte(c, b);
+  }
+  *id = c;
   return NULL;
 }
 
@@ -225,7 +236,7 @@ void FirmwareUpdate::printInfo(BufferedClient& client) {
   head(client, F("200 OK"), F("application/json"));
   client.print(F("{\"fw\":\"")); client.print((const __FlashStringHelper*)firmwareMarker);
   client.print(F("\",\"used\":")); client.print(firmwareEnd());
-  client.print(F(",\"max\":")); client.print(min(UPD_COPIER / 2, UPD_COPIER - firmwareEnd()));
+  client.print(F(",\"max\":")); client.print(min(((UPD_COPIER >> 9) - 1) << 8, UPD_COPIER - 256 - firmwareEnd()));
   client.print(F(",\"size\":")); client.print(size);
   client.print(F(",\"received\":")); client.print(received);
   client.print(F(",\"loader\":")); client.print(loader);

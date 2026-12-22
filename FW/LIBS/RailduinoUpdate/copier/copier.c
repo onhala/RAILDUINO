@@ -61,7 +61,7 @@ static uint8_t writePage(uint32_t addr) {
 }
 
 static uint8_t copyPage(uint16_t page) {
-  uint32_t from = ((uint32_t)(rec.stage + page)) << 8;
+  uint32_t from = updStageAddr(rec.stage, page);
   for (uint16_t i = 0; i < 256; i++) frame[UPD_DATA + i] = pgm_read_byte_far(from + i);
   return writePage((uint32_t)page << 8);
 }
