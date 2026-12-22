@@ -134,6 +134,7 @@ word pausedOutputs[anaOutFirstByte + 12]; // outputs requested by the master dur
 #define EEPROM_SECURITY 3000     // WEB_SEC_EEPROM_SIZE bytes, same as in FW 2.1
 bool modbusTcpOn = false;
 
+#define ledFrameTime 10          // refresh of LED outputs (ms)
 #define testLedTime 5000         // white light started from the webserver to find the channel (ms)
 byte testLed = 0;                // 1-16, 0 = off
 unsigned long testLedStart = 0;
@@ -288,6 +289,7 @@ void setup() {
     FastLED.addLeds<WS2811,65,RGB>(leds, NUM_LEDS);
 
     for (int i = 0; i < numOfLEDControllers; i++) {
+        FastLED[i].setDither(DISABLE_DITHER); // it alternates brightness between frames and could be visible at 100 frames per second
         Mb.MbData[rgbOutFirstByte + i * 5 + 3] = ledDimValue[i];
     }
 
@@ -871,6 +873,11 @@ void sendMsg(String message) {
 
 
 void setLedsShow() {
+    // 100 frames per second are enough for smooth breathing. Without the limit the LEDs took almost all the time of the processor
+    // and blocked interrupts, commands and the webserver were slower.
+    static unsigned long lastFrame = 0;
+    if (millis() - lastFrame < ledFrameTime) return;
+    lastFrame = millis();
     for (int i = 0; i < numOfLEDControllers; i++) {
        fill_solid(leds, 1,  CRGB( Mb.MbData[rgbOutFirstByte + i*5], Mb.MbData[rgbOutFirstByte + i*5 + 1], Mb.MbData[rgbOutFirstByte + i*5 + 2]));
        uint16_t blk = Mb.MbData[rgbOutFirstByte + i * 5 + 4];
@@ -907,7 +914,7 @@ void setAnaOut() {
 const char pageHead[] PROGMEM = R"=====(<!DOCTYPE HTML><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>Railduino LED</title><style>
 body{font-family:Arial,sans-serif;font-size:14px}.container{max-width:1000px;margin:0 auto;position:relative}h2,h3{color:#444}
 table.outer{border:1px solid #ccc;width:100%;border-radius:8px;background-color:#f8f9fa;padding:0 10px 10px 15px}
-td{vertical-align:top;padding:2px}table table td{vertical-align:middle;height:26px}
+td{vertical-align:top;padding:2px}table table td{vertical-align:middle;height:26px;white-space:nowrap}
 input{font-size:14px;color:#555;padding:3px;border:1px solid #ccc;border-radius:4px}input[type=color]{padding:0;width:40px;height:24px}
 input[type=number]{width:60px}.name{width:150px}.top{position:absolute;top:0;right:0}.err{color:red}.note{color:#777}
 .other-settings-table td:first-child{width:170px}
@@ -920,7 +927,7 @@ const cmd=q=>ask('/command?'+q).then(updateStatus);
 const enc=encodeURIComponent;
 function el(p,t,a){let e=document.createElement(t);Object.assign(e,a);p.appendChild(e);return e;}
 function cell(r,t,a){let c=el(r,'td',{});return el(c,t,a);}
-function set(i,v){let e=$(i);if(e&&document.activeElement!==e&&e.value!=v)e.value=v;}
+function set(i,v){let e=$(i);if(e&&document.activeElement!==e&&e.value!==String(v))e.value=v;}
 const hex=l=>'#'+l.slice(0,3).map(x=>(x&255).toString(16).padStart(2,'0')).join('');
 function build(d){
 d.led.forEach((l,i)=>{let n=i+1,r=el($('leds'),'tr',{});
@@ -940,7 +947,7 @@ function updateStatus(){return fetch('/status').then(r=>r.json()).then(d=>{secUp
 $('paused').textContent=d.pause?'Miniserver is paused on the Debug page, '+Math.ceil(d.pause/60)+' min left':'';
 $('info').textContent='rail'+d.addr+' | IP '+d.ip+' | gateway '+d.gw+' | MAC '+d.mac+' | firmware '+d.ver+' | running '+Math.floor(d.up/86400)+' d '+Math.floor(d.up%86400/3600)+' h '+Math.floor(d.up%3600/60)+' min';
 d.led.forEach((l,i)=>{let n=i+1;set('c'+n,hex(l));set('d'+n,l[3]);set('b'+n,l[4]);});
-d.ao.forEach((v,i)=>{let n=i+1;set('a'+n,v);$('v'+n).textContent=v+' ('+(v/25.5).toFixed(1)+' V)';});
+d.ao.forEach((v,i)=>{let n=i+1;set('a'+n,v);$('v'+n).textContent=v+' ('+(v/25.5).toFixed(1)+'\u00a0V)';});
 let s=$('sens');s.textContent='';d.sensors.forEach(x=>{let r=el(s,'tr',{className:x.err?'err':''});
 let u=x.vad!==undefined;let h=Math.min(100,Math.max(0,-12.5+25*x.vad));
 [x.bus,x.sn,x.ok?x.temp.toFixed(2)+' °C':'-',u&&x.ok?h.toFixed(0)+' % ('+x.vad.toFixed(2)+' V)':'',u&&x.ok?Math.max(0,x.vsens*4000).toFixed(0)+' lx ('+x.vsens.toFixed(3)+' V)':'',x.err?'read error '+x.err+'x':''].forEach(t=>el(r,'td',{textContent:t}));});
