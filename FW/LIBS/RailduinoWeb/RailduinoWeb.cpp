@@ -1,5 +1,7 @@
 #include "RailduinoWeb.h"
 #include <EEPROM.h>
+#include <SPI.h>
+#include <utility/w5100.h>
 
 // EEPROM layout: 0 password mark, 1-8 salt, 9-40 hash, 41 CRC of 1-40, 42 filter mark, 43-46 IP address, 47 CRC of 43-46
 #define SEC_MARK 0x5A
@@ -13,8 +15,18 @@
 #define WEB_REPLY_MAX 5000       // ms, longest reply
 
 void limitTcpTimeouts() {
-  Ethernet.setRetransmissionTimeout(200);
-  Ethernet.setRetransmissionCount(3); // 200 + 400 + 800 + 1600 ms, then the connection is closed
+  // 200 + 400 + 800 + 1600 ms, then the connection is closed
+  if (W5100.getChip() == 55) {
+    // Ethernet.setRetransmission...() writes to the W5100 addresses, W5500 has these registers elsewhere
+    uint8_t rtr[2] = {2000 >> 8, 2000 & 0xFF}, rcr = 3;
+    SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+    W5100.write(0x0019, rtr, 2);
+    W5100.write(0x001B, &rcr, 1);
+    SPI.endTransaction();
+  } else {
+    Ethernet.setRetransmissionTimeout(200);
+    Ethernet.setRetransmissionCount(3);
+  }
 }
 
 void BufferedClient::flush() {
