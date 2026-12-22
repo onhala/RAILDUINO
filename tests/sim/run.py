@@ -51,7 +51,8 @@ def build():
         v = re.search(r'#define (?:FW_VERSION|fwVer) "([^"]+)"', s)[1]
         firmware(k + '_test', s.replace(f'"{v}"', f'"{v} TEST"'))
     inc = ['-I' + d for d in ('/usr/include/simavr', '/usr/include/simavr/avr') if os.path.isdir(d)] + os.environ.get('SIMAVR_CFLAGS', '').split()
-    lib = os.environ.get('SIMAVR_LIBS', '-lsimavr -lelf').split()
+    # Staticky: sdílená libsimavr volá svůj vlastní model SPI a avr_spi_fast.c by se nepoužil
+    lib = os.environ.get('SIMAVR_LIBS', '-l:libsimavr.a -lelf').split()
     for c in ('board', 'soak'):
         sh(['gcc', '-O3', '-w', *inc, '-o', out(c), os.path.join(HERE, c + '.c'), os.path.join(HERE, 'avr_spi_fast.c'), *lib, '-lm']); print('simulátor', c)
     first_boot()
