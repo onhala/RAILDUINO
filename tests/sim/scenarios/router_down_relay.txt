@@ -1,0 +1,4 @@
+0 noping 1
+5000 stat
+38000 stat
+40000 udp rail1 ro1 on

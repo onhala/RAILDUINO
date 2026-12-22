@@ -1,0 +1,222 @@
+0 di 2 1
+0 di 10 1
+3000 udp rail3 led1 rgb 255000127
+3600 di 3 0
+4500 udp rail3 led2 blk 700
+5100 di 4 1
+6000 udp rail3 ao5 100
+6600 di 5 0
+7500 udp rail3 ao5 0
+8100 di 6 1
+9000 udp rail3 led99 dim 1
+9600 di 3 0
+10500 udp rail3 led1 rgb 255000127
+11100 di 4 1
+12000 udp rail3 led2 blk 700
+12600 di 5 0
+13500 udp rail3 ao5 100
+14100 di 6 1
+15000 udp rail3 ao5 0
+15600 di 3 0
+16500 udp rail3 led99 dim 1
+17100 di 4 1
+18000 udp rail3 led1 rgb 255000127
+18600 di 5 0
+19500 udp rail3 led2 blk 700
+20100 di 6 1
+21000 udp rail3 ao5 100
+21600 di 3 0
+22500 udp rail3 ao5 0
+23100 di 4 1
+24000 udp rail3 led99 dim 1
+24600 di 5 0
+25500 udp rail3 led1 rgb 255000127
+26100 di 6 1
+27000 udp rail3 led2 blk 700
+27600 di 3 0
+28500 udp rail3 ao5 100
+29100 di 4 1
+30000 udp rail3 ao5 0
+30600 di 5 0
+31500 udp rail3 led99 dim 1
+32100 di 6 1
+33000 udp rail3 led1 rgb 255000127
+33600 di 3 0
+34500 udp rail3 led2 blk 700
+35100 di 4 1
+36000 udp rail3 ao5 100
+36600 di 5 0
+37500 udp rail3 ao5 0
+38100 di 6 1
+39000 udp rail3 led99 dim 1
+39600 di 3 0
+40500 udp rail3 led1 rgb 255000127
+41100 di 4 1
+42000 udp rail3 led2 blk 700
+42600 di 5 0
+43500 udp rail3 ao5 100
+44100 di 6 1
+45000 udp rail3 ao5 0
+45600 di 3 0
+46500 udp rail3 led99 dim 1
+47100 di 4 1
+48000 udp rail3 led1 rgb 255000127
+48600 di 5 0
+49500 udp rail3 led2 blk 700
+50100 di 6 1
+51000 udp rail3 ao5 100
+51600 di 3 0
+52500 udp rail3 ao5 0
+53100 di 4 1
+54000 udp rail3 led99 dim 1
+54600 di 5 0
+55500 udp rail3 led1 rgb 255000127
+56100 di 6 1
+57000 udp rail3 led2 blk 700
+57600 di 3 0
+58500 udp rail3 ao5 100
+59100 di 4 1
+60000 udp rail3 ao5 0
+60600 di 5 0
+61500 udp rail3 led99 dim 1
+62100 di 6 1
+63000 udp rail3 led1 rgb 255000127
+63600 di 3 0
+64500 udp rail3 led2 blk 700
+65100 di 4 1
+66000 udp rail3 ao5 100
+66600 di 5 0
+67500 udp rail3 ao5 0
+68100 di 6 1
+69000 udp rail3 led99 dim 1
+69600 di 3 0
+70500 udp rail3 led1 rgb 255000127
+71100 di 4 1
+72000 udp rail3 led2 blk 700
+72600 di 5 0
+73500 udp rail3 ao5 100
+74100 di 6 1
+75000 udp rail3 ao5 0
+75600 di 3 0
+76500 udp rail3 led99 dim 1
+77100 di 4 1
+78000 udp rail3 led1 rgb 255000127
+78600 di 5 0
+79500 udp rail3 led2 blk 700
+80100 di 6 1
+81000 udp rail3 ao5 100
+81600 di 3 0
+82500 udp rail3 ao5 0
+83100 di 4 1
+84000 udp rail3 led99 dim 1
+84600 di 5 0
+85500 udp rail3 led1 rgb 255000127
+86100 di 6 1
+87000 udp rail3 led2 blk 700
+87600 di 3 0
+88500 udp rail3 ao5 100
+89100 di 4 1
+90000 udp rail3 ao5 0
+90600 di 5 0
+91500 udp rail3 led99 dim 1
+92100 di 6 1
+93000 udp rail3 led1 rgb 255000127
+93600 di 3 0
+94500 udp rail3 led2 blk 700
+95100 di 4 1
+96000 udp rail3 ao5 100
+96600 di 5 0
+97500 udp rail3 ao5 0
+98100 di 6 1
+99000 udp rail3 led99 dim 1
+99600 di 3 0
+100500 udp rail3 led1 rgb 255000127
+101100 di 4 1
+102000 udp rail3 led2 blk 700
+102600 di 5 0
+103500 udp rail3 ao5 100
+104100 di 6 1
+105000 udp rail3 ao5 0
+105600 di 3 0
+106500 udp rail3 led99 dim 1
+107100 di 4 1
+108000 udp rail3 led1 rgb 255000127
+108600 di 5 0
+109500 udp rail3 led2 blk 700
+110100 di 6 1
+111000 udp rail3 ao5 100
+111600 di 3 0
+112500 udp rail3 ao5 0
+113100 di 4 1
+114000 udp rail3 led99 dim 1
+114600 di 5 0
+115500 udp rail3 led1 rgb 255000127
+116100 di 6 1
+117000 udp rail3 led2 blk 700
+117600 di 3 0
+118500 udp rail3 ao5 100
+119100 di 4 1
+120000 udp rail3 ao5 0
+120600 di 5 0
+121500 udp rail3 led99 dim 1
+122100 di 6 1
+123000 udp rail3 led1 rgb 255000127
+123600 di 3 0
+124500 udp rail3 led2 blk 700
+125100 di 4 1
+126000 udp rail3 ao5 100
+126600 di 5 0
+127500 udp rail3 ao5 0
+128100 di 6 1
+129000 udp rail3 led99 dim 1
+129600 di 3 0
+130500 udp rail3 led1 rgb 255000127
+131100 di 4 1
+132000 udp rail3 led2 blk 700
+132600 di 5 0
+133500 udp rail3 ao5 100
+134100 di 6 1
+135000 udp rail3 ao5 0
+135600 di 3 0
+136500 udp rail3 led99 dim 1
+137100 di 4 1
+138000 udp rail3 led1 rgb 255000127
+138600 di 5 0
+139500 udp rail3 led2 blk 700
+140100 di 6 1
+141000 udp rail3 ao5 100
+141600 di 3 0
+142500 udp rail3 ao5 0
+143100 di 4 1
+144000 udp rail3 led99 dim 1
+144600 di 5 0
+145500 udp rail3 led1 rgb 255000127
+146100 di 6 1
+147000 udp rail3 led2 blk 700
+147600 di 3 0
+148500 udp rail3 ao5 100
+149100 di 4 1
+150000 udp rail3 ao5 0
+150600 di 5 0
+151500 udp rail3 led99 dim 1
+152100 di 6 1
+153000 udp rail3 led1 rgb 255000127
+153600 di 3 0
+154500 udp rail3 led2 blk 700
+155100 di 4 1
+156000 udp rail3 ao5 100
+156600 di 5 0
+157500 udp rail3 ao5 0
+158100 di 6 1
+159000 udp rail3 led99 dim 1
+159600 di 3 0
+160500 udp rail3 led1 rgb 255000127
+161100 di 4 1
+162000 udp rail3 led2 blk 700
+162600 di 5 0
+163500 udp rail3 ao5 100
+164100 di 6 1
+165000 udp rail3 ao5 0
+165600 di 3 0
+166500 udp rail3 led99 dim 1
+167100 di 4 1
