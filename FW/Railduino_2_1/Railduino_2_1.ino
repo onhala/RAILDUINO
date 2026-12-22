@@ -140,6 +140,7 @@ Security:
 #include <avr/wdt.h>
 #include <EEPROM.h>
 #include <RailduinoWeb.h>
+#include <RailduinoDebug.h>
 
 // Ethernet configuration
 byte mac[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0}; // Device MAC address
@@ -222,6 +223,10 @@ EthernetUDP udpRecv; // UDP receiver
 EthernetUDP udpSend; // UDP sender
 EthernetServer server(httpPort); // HTTP server on port 80
 WebSecurity security; // Password of the webserver, master IP filter
+ModuleDebug debug; // Message log, pause of the master, health of the module
+word pausedOutputs[13]; // Outputs requested by the master during the pause (registers 0-12)
+IPAddress commandIP; // Source of the last received message
+bool commandFromWeb = false; // Test command from the debug page
 
 // Timing cycles for various operations
 unsigned long oneWireCycle = 30000;   // Cycle for 1-Wire sensors (ms)
@@ -488,6 +493,7 @@ void checkEthernet() {
         return;
     }
     pingFailCount++;
+    debug.event(F("gateway does not answer ping"));
     dbg(F("Gateway ping failed: ")); dbgln(String(pingFailCount));
     if (pingFailCount >= pingFailLimit) {
         if (commandReceived && millis() - lastCommandTime < commandAliveTime) { // only the router is down
@@ -496,6 +502,7 @@ void checkEthernet() {
             return;
         }
         dbgln(F("Gateway unreachable, resetting Ethernet module."));
+        debug.event(F("gateway unreachable, Ethernet module reset"));
         resetEthernetModule();
         pingFailCount = 0;
     }
@@ -520,6 +527,10 @@ void handleWebServer() {
     // Only the first line of the request is kept, the password and other headers are processed separately
     String request;
     if (!security.readRequest(client, request) || !security.authorize(client, request)) {
+        client.stop();
+        return;
+    }
+    if (debug.handleRequest(client, request)) {
         client.stop();
         return;
     }
@@ -636,6 +647,7 @@ void handleWebServer() {
         client.print(F("\"description\":\"")); client.print(urlDecode(String(description))); client.print(F("\","));
         client.print(F("\"baudRate\":")); client.print(baudRate); client.print(F(","));
         security.printStatus(client); client.print(F(","));
+        debug.printStatus(client); client.print(F(","));
 
         // Print analog input voltages
         client.print(F("\"anaInputsVoltage\":[")); 
@@ -735,8 +747,9 @@ void handleWebServer() {
         client.println(F("<script>setTimeout(function(){window.location.href='/';}, 5000);</script>"));
         client.println(F("</body></html>"));
         client.stop();
-        delay(100); 
-        resetFunc(); 
+        delay(100);
+        debug.restart();
+        resetFunc();
     } else if (request.indexOf("GET /info") != -1) {
         // Handle /info endpoint: Serves the firmware documentation page
         client.println(F("HTTP/1.1 200 OK"));
@@ -1142,7 +1155,7 @@ void handleWebServer() {
         }
 
         // Trigger reset
-        if (request.indexOf(F("reset=1")) != -1) { client.stop(); resetFunc(); }
+        if (request.indexOf(F("reset=1")) != -1) { client.stop(); debug.restart(); resetFunc(); }
     } else {
         // Main page with HTML and AJAX
         if (request.indexOf(F("GET / ")) != -1 || request.indexOf(F("GET /?")) != -1) {
@@ -1193,7 +1206,8 @@ void handleWebServer() {
             client.println(F("function owErr(els,err){els.forEach(e=>{e.style.color=err?'red':'';"
                             "e.title=err?'Read error '+err+'x in a row - last valid value shown':'';});}"));
             client.println(F("function updateStatus(){"));
-            client.println(F("fetch('/status').then(response => response.json()).then(data => {secUpdate(data);"));
+            client.println(F("fetch('/status').then(response => response.json()).then(data => {secUpdate(data);"
+                            "document.getElementById('paused').textContent=data.pause?'Miniserver is paused on the Debug page, '+Math.ceil(data.pause/60)+' min left':'';"));
             // Update relays
             client.print(F("for(let i=0;i<")); client.print(numOfRelays); client.println(F(";i++){"
                             "let relay=document.getElementById('relay'+(i+1));if(relay)relay.checked=data.relays[i];}"));
@@ -1289,7 +1303,7 @@ void handleWebServer() {
                             "<input type='button' onclick=\"window.location.href='/info'\" value='Protocol Docs'>&nbsp;"
                             "<input type='button' onclick=\"window.open('https://github.com/PavSedl/RAILDUINO', '_blank')\" value='Github'>&nbsp;"
                             "<input type='button' onclick='reboot()' value='Save&Reboot'>"
-                            "</div><h2>Railduino Control Panel</h2>"));
+                            "&nbsp;<input type='button' onclick=\"location.href='/debug'\" value='Debug'></div><h2>Railduino Control Panel</h2><p id='paused' style='color:#b00'></p>"));
 
             // First row: Basic Info and Settings
             client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
@@ -1753,6 +1767,7 @@ void setup() {
 
     // Must run before the first dbg() - printing on a UART that is not enabled never drains the TX buffer
     Serial.begin(115200);
+    debug.begin(Mb.MbData, pausedOutputs, sizeof(pausedOutputs) / sizeof(word));
 
     // Generic pin and command initialization
     auto initPins = [](int count, const int* pins) {
@@ -1955,7 +1970,7 @@ void setup() {
 
     // Password of the webserver and master IP filter
     security.begin(EEPROM_SECURITY);
-    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip); };
+    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip) && !debug.paused(); };
 
     // Initialize Ethernet
     ethernetOK = ethShieldDetected();
@@ -2001,17 +2016,22 @@ void setup() {
 // Main loop
 void loop() {
     wdt_reset(); // Reset watchdog timer
+    debug.loop();
 
     // Forgotten web password can be deleted over USB
     security.handleUsb();
 
     // Handle webserver requests if Ethernet is enabled
     if (ethernetOK) {
+        debug.stage(ST_WEB);
         handleWebServer();
+        debug.stage(ST_MODBUS);
         if (!useUDPctrl) {
             Mb.MbsRun(); 
         }
+        debug.stage(ST_DHCP);
         IPrenew();
+        debug.stage(ST_PING);
         if (checkEthernetTimer.isOver()) {
             checkEthernet();
             checkEthernetTimer.sleep(gatewayDown && checkInterval < pingRetryDelay ? pingRetryDelay : checkInterval);
@@ -2019,6 +2039,7 @@ void loop() {
     }
     
     // Process RS485 packets
+    debug.stage(ST_RS485);
     if (!gatewayEnabled) {
         modbus_update();    // using Modbus RTU
     } else {
@@ -2026,6 +2047,7 @@ void loop() {
     }
 
     // Read digital inputs
+    debug.stage(ST_INPUTS);
     readDigInputs();
     resyncDigInputs();
 
@@ -2033,9 +2055,11 @@ void loop() {
     readAnaInputs();
 
     // Process incoming commands
+    debug.stage(ST_COMMANDS);
     processCommands();
 
     // Process 1-Wire sensors
+    debug.stage(ST_ONEWIRE);
     processOnewire();
 
     // Update status LED
@@ -2102,9 +2126,9 @@ void IPrenew() {
     wdt_reset();
     byte rtnVal = Ethernet.maintain();
     switch(rtnVal) {
-        case 1: dbgln(F("DHCP renew fail")); nextMaintain = millis() + dhcpRetryDelay; break;
+        case 1: debug.event(F("DHCP renew failed")); dbgln(F("DHCP renew fail")); nextMaintain = millis() + dhcpRetryDelay; break;
         case 2: dbgln(F("DHCP renew ok")); if (!dhcpSuccess) startFastResync(); dhcpSuccess = true; saveEthConfig(); break;
-        case 3: dbgln(F("DHCP rebind fail")); nextMaintain = millis() + dhcpRetryDelay; break;
+        case 3: debug.event(F("DHCP rebind failed")); dbgln(F("DHCP rebind fail")); nextMaintain = millis() + dhcpRetryDelay; break;
         case 4: dbgln(F("DHCP rebind ok")); if (!dhcpSuccess) startFastResync(); dhcpSuccess = true; saveEthConfig(); break;
     }
 }
@@ -2398,6 +2422,7 @@ void sendMsg(String message) {
 
     if (ethernetOK) {
         fullMessage.toCharArray(outputPacketBuffer, outputPacketBufferSize);
+        debug.log(LOG_SENT, sendIpAddress, outputPacketBuffer, strlen(outputPacketBuffer));
         udpSend.beginPacket(sendIpAddress, remPort);
         udpSend.write(outputPacketBuffer, strlen(outputPacketBuffer)); // without the terminating zero, as in older versions
         udpSend.endPacket();
@@ -2451,12 +2476,21 @@ bool isForThisModule(const char* msg) {
 
 // Receive incoming UDP packet (whole message including "railX" prefix)
 boolean receivePacket(String *cmd) {
+    commandFromWeb = debug.takeTestCommand(cmd);
+    if (commandFromWeb) {
+        *cmd = String(boardAddressRailStr) + " " + *cmd;
+        return true;
+    }
     if (ethernetOK && useUDPctrl) {
         int packetSize = udpRecv.parsePacket();
         if (packetSize) {
             memset(inputPacketBuffer, 0, sizeof(inputPacketBuffer));
             udpRecv.read(inputPacketBuffer, inputPacketBufferSize - 1);
-            if (!security.commandAllowed(udpRecv.remoteIP())) return false; // not from the master
+            commandIP = udpRecv.remoteIP();
+            if (!security.commandAllowed(commandIP)) { // not from the master
+                debug.log(LOG_REJECTED, commandIP, inputPacketBuffer, strlen(inputPacketBuffer));
+                return false;
+            }
             *cmd = String(inputPacketBuffer);
             cmd->trim();
             return true;
@@ -2634,8 +2668,6 @@ void processRS485Message(String rs485Buffer) {
 
 // Process incoming commands
 void processCommands() {
-    byte byteNo, bitPos;
-    
     // Process relay outputs
     for (int i = 0; i < numOfRelays; i++) {
         if (i < 8) {
@@ -2686,6 +2718,7 @@ void processCommands() {
     
     // Process reset command
     if (bitRead(Mb.MbData[resetByte], 0)) {
+        debug.restart();
         resetFunc();
     }
 
@@ -2695,6 +2728,7 @@ void processCommands() {
     String cmd;
     if (receivePacket(&cmd)) {
         if (!isForThisModule(cmd.c_str())) {
+            debug.log(LOG_OTHER, commandIP, cmd.c_str(), cmd.length());
             if (gatewayEnabled) {
                 digitalWrite(serial3TxControl, HIGH);
                 Serial3.print(cmd + "\n");
@@ -2703,104 +2737,123 @@ void processCommands() {
                 dbg("Forwarded to RS485: ");
                 dbgln(cmd);
             }
-        } else if (useUDPctrl) {
-            commandReceived = true;
-            lastCommandTime = millis();
+        } else if (useUDPctrl || commandFromWeb) {
+            if (!commandFromWeb) {
+                commandReceived = true;
+                lastCommandTime = millis();
+            }
             cmd = cmd.substring(strlen(boardAddressRailStr));
             cmd.trim();
             dbg("Received packet: ");
             dbgln(cmd);
             digitalWrite(ledPins[1], HIGH);
-
-            char prefix[5];
-            strncpy_P(prefix, relayStr, sizeof(prefix));
-            prefix[sizeof(prefix) - 1] = '\0';
-            if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                for (int i = 0; i < numOfRelays; i++) {
-                    byteNo = (i < 8) ? relOut1Byte : relOut2Byte;
-                    bitPos = (i < 8) ? i : i - 8;
-                    sprintf(cmdBuffer, "ro%d on", i + 1);
-                    if (cmd == cmdBuffer) {
-                        bitWrite(Mb.MbData[byteNo], bitPos, 1);
-                    }
-                    sprintf(cmdBuffer, "ro%d off", i + 1);
-                    if (cmd == cmdBuffer) {
-                        bitWrite(Mb.MbData[byteNo], bitPos, 0);
-                    }
-                }
-            } else {
-                strncpy_P(prefix, HSSwitchStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfHSSwitches; i++) {
-                        sprintf(cmdBuffer, "ho%d on", i + 1);
-                        if (cmd == cmdBuffer) {
-                            Mb.MbData[hssPWM1Byte + i] = 255;
-                            setHSSwitch(i, 255);
-                        }
-                        sprintf(cmdBuffer, "ho%d off", i + 1);
-                        if (cmd == cmdBuffer) {
-                            Mb.MbData[hssPWM1Byte + i] = 0;
-                            setHSSwitch(i, 0);
-                        }
-                        sprintf(cmdBuffer, "ho%d_pwm ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String pwmValue = cmd.substring(strlen(cmdBuffer));
-                            int value = pwmValue.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[hssPWM1Byte + i] = value;
-                                setHSSwitch(i, value);
-                            }
-                        }
-                    }
-                } else {
-                    strncpy_P(prefix, LSSwitchStr, sizeof(prefix));
-                    prefix[sizeof(prefix) - 1] = '\0';
-                    if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                        for (int i = 0; i < numOfLSSwitches; i++) {
-                            sprintf(cmdBuffer, "lo%d on", i + 1);
-                            if (cmd == cmdBuffer) {
-                                Mb.MbData[lssPWM1Byte + i] = 255;
-                                setLSSwitch(i, 255);
-                            }
-                            sprintf(cmdBuffer, "lo%d off", i + 1);
-                            if (cmd == cmdBuffer) {
-                                Mb.MbData[lssPWM1Byte + i] = 0;
-                                setLSSwitch(i, 0);
-                            }
-                            sprintf(cmdBuffer, "lo%d_pwm ", i + 1);
-                            if (cmd.startsWith(cmdBuffer)) {
-                                String pwmValue = cmd.substring(strlen(cmdBuffer));
-                                int value = pwmValue.toInt();
-                                if (value >= 0 && value <= 255) {
-                                    Mb.MbData[lssPWM1Byte + i] = value;
-                                    setLSSwitch(i, value);
-                                }
-                            }
-                        }
-                    } else {
-                        strncpy_P(prefix, anaOutStr, sizeof(prefix));
-                        prefix[sizeof(prefix) - 1] = '\0';
-                        if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                            for (int i = 0; i < numOfAnaOuts; i++) {
-                                sprintf(cmdBuffer, "ao%d ", i + 1);
-                                if (cmd.substring(0, strlen(cmdBuffer)) == cmdBuffer) {
-                                    String anaOutValue = cmd.substring(strlen(cmdBuffer));
-                                    Mb.MbData[anaOut1Byte + i] = anaOutValue.toInt();
-                                }
-                            }
-                        } else {
-                            strncpy_P(prefix, rstStr, sizeof(prefix));
-                            prefix[sizeof(prefix) - 1] = '\0';
-                            if (cmd == prefix) {
-                                bitWrite(Mb.MbData[resetByte], 0, 1);
-                            }
-                        }
-                    }
-                }
-            }
-
+            bool paused = debug.paused() && !commandFromWeb;
+            bool restart = false;
+            if (paused) debug.commandBegin();
+            bool known = executeCommand(cmd, &restart);
+            if (paused) debug.commandEnd();
+            if (restart && !paused) bitWrite(Mb.MbData[resetByte], 0, 1);
+            debug.log(!known ? LOG_UNKNOWN : commandFromWeb ? LOG_TEST : paused ? LOG_PAUSED : LOG_DONE, commandIP, cmd.c_str(), cmd.length());
             digitalWrite(ledPins[1], LOW);
         }
     }
+}
+
+// Executes a command without the module name by changing the output registers, returns false if it is not known.
+// The outputs are set from the registers in the next pass of loop().
+bool executeCommand(const String& cmd, bool* restart) {
+    byte byteNo, bitPos;
+    bool known = false;
+    char prefix[5];
+    strncpy_P(prefix, relayStr, sizeof(prefix));
+    prefix[sizeof(prefix) - 1] = '\0';
+    if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+        for (int i = 0; i < numOfRelays; i++) {
+            byteNo = (i < 8) ? relOut1Byte : relOut2Byte;
+            bitPos = (i < 8) ? i : i - 8;
+            sprintf(cmdBuffer, "ro%d on", i + 1);
+            if (cmd == cmdBuffer) {
+                bitWrite(Mb.MbData[byteNo], bitPos, 1);
+                known = true;
+            }
+            sprintf(cmdBuffer, "ro%d off", i + 1);
+            if (cmd == cmdBuffer) {
+                bitWrite(Mb.MbData[byteNo], bitPos, 0);
+                known = true;
+            }
+        }
+    } else {
+        strncpy_P(prefix, HSSwitchStr, sizeof(prefix));
+        prefix[sizeof(prefix) - 1] = '\0';
+        if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+            for (int i = 0; i < numOfHSSwitches; i++) {
+                sprintf(cmdBuffer, "ho%d on", i + 1);
+                if (cmd == cmdBuffer) {
+                    Mb.MbData[hssPWM1Byte + i] = 255;
+                    known = true;
+                }
+                sprintf(cmdBuffer, "ho%d off", i + 1);
+                if (cmd == cmdBuffer) {
+                    Mb.MbData[hssPWM1Byte + i] = 0;
+                    known = true;
+                }
+                sprintf(cmdBuffer, "ho%d_pwm ", i + 1);
+                if (cmd.startsWith(cmdBuffer)) {
+                    String pwmValue = cmd.substring(strlen(cmdBuffer));
+                    int value = pwmValue.toInt();
+                    if (value >= 0 && value <= 255) {
+                        Mb.MbData[hssPWM1Byte + i] = value;
+                        known = true;
+                    }
+                }
+            }
+        } else {
+            strncpy_P(prefix, LSSwitchStr, sizeof(prefix));
+            prefix[sizeof(prefix) - 1] = '\0';
+            if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+                for (int i = 0; i < numOfLSSwitches; i++) {
+                    sprintf(cmdBuffer, "lo%d on", i + 1);
+                    if (cmd == cmdBuffer) {
+                        Mb.MbData[lssPWM1Byte + i] = 255;
+                        known = true;
+                    }
+                    sprintf(cmdBuffer, "lo%d off", i + 1);
+                    if (cmd == cmdBuffer) {
+                        Mb.MbData[lssPWM1Byte + i] = 0;
+                        known = true;
+                    }
+                    sprintf(cmdBuffer, "lo%d_pwm ", i + 1);
+                    if (cmd.startsWith(cmdBuffer)) {
+                        String pwmValue = cmd.substring(strlen(cmdBuffer));
+                        int value = pwmValue.toInt();
+                        if (value >= 0 && value <= 255) {
+                            Mb.MbData[lssPWM1Byte + i] = value;
+                            known = true;
+                        }
+                    }
+                }
+            } else {
+                strncpy_P(prefix, anaOutStr, sizeof(prefix));
+                prefix[sizeof(prefix) - 1] = '\0';
+                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
+                    for (int i = 0; i < numOfAnaOuts; i++) {
+                        sprintf(cmdBuffer, "ao%d ", i + 1);
+                        if (cmd.substring(0, strlen(cmdBuffer)) == cmdBuffer) {
+                            String anaOutValue = cmd.substring(strlen(cmdBuffer));
+                            Mb.MbData[anaOut1Byte + i] = constrain(anaOutValue.toInt(), 0, 255);
+                            known = true;
+                        }
+                    }
+                } else {
+                    strncpy_P(prefix, rstStr, sizeof(prefix));
+                    prefix[sizeof(prefix) - 1] = '\0';
+                    if (cmd == prefix) {
+                        *restart = true;
+                        known = true;
+                    }
+                }
+            }
+        }
+    }
+    return known;
 }

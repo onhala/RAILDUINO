@@ -9,6 +9,28 @@
 #define SEC_MAX_WRONG 5
 #define SEC_LOCK_TIME 30000UL
 
+#define WEB_STALL_MAX 1500       // ms, longest wait for a client which does not take the data
+#define WEB_REPLY_MAX 5000       // ms, longest reply
+
+void limitTcpTimeouts() {
+  Ethernet.setRetransmissionTimeout(200);
+  Ethernet.setRetransmissionCount(3); // 200 + 400 + 800 + 1600 ms, then the connection is closed
+}
+
+void BufferedClient::flush() {
+  if (!len) return;
+  unsigned long start = millis();
+  while (!dead) {
+    if (!eth.connected() || millis() - start > WEB_STALL_MAX || millis() - born > WEB_REPLY_MAX) dead = true;
+    else if (eth.availableForWrite() >= len) break;
+  }
+  if (!dead) {
+    wdt_reset();
+    if (eth.write(buf, len) == 0) dead = true;
+  }
+  len = 0;
+}
+
 // ---------------------------------------------------------------- SHA-256
 static const uint32_t shaK[64] PROGMEM = {
   0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
@@ -277,7 +299,8 @@ bool WebSecurity::authorize(BufferedClient& client, const String& request) {
   bool password = request.indexOf(F("GET /password")) != -1;
   bool security = request.indexOf(F("GET /security?")) != -1;
   bool change = password || security || request.indexOf(F("GET /command?")) != -1
-                || request.indexOf(F("GET /reboot")) != -1 || request.indexOf(F("?lock=")) != -1;
+                || request.indexOf(F("GET /reboot")) != -1 || request.indexOf(F("?lock=")) != -1
+                || request.indexOf(F("GET /pause?")) != -1 || request.indexOf(F("GET /test?")) != -1;
 
   if (passSet && !verify(authHeader)) {
     if (locked()) {
