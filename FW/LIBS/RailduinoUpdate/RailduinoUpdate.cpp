@@ -257,6 +257,10 @@ bool FirmwareUpdate::handleRequest(BufferedClient& client, const String& request
   } else {
     error = F("Unknown command.");
   }
+  if (error) { // the rest of the data has to be read, otherwise the browser gets a closed connection instead of the message
+    unsigned long last = millis();
+    for (uint16_t n = 0; n < UPD_CHUNK && client.connected() && millis() - last < 200;) if (client.available()) { client.read(); n++; last = millis(); }
+  }
   head(client, error ? F("409 Conflict") : F("200 OK"), F("text/plain"));
   client.println(error ? error : F("OK"));
   if (finish) {
