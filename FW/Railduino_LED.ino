@@ -517,6 +517,12 @@ bool pingGateway()
   // W5100 has only 4 sockets - if all are in use, close UDP receiver for the time of the ping
   bool udpRecvClosed = false;
   uint8_t s = findFreeSocket();
+  static byte skipped = 0;
+  if (s == MAX_SOCK_NUM && skipped < 5) { // sockets are often busy only for a moment - do not risk lost commands
+    skipped++;
+    return true;
+  }
+  skipped = 0;
   if (s == MAX_SOCK_NUM) {
     udpRecv.stop();
     udpRecvClosed = true;
@@ -575,6 +581,7 @@ bool pingGateway()
 void checkEthernet()
 {
   static byte pingFailCount = 0;
+  static byte failLimit = pingFailLimit; // it grows, so a long outage of the router does not mean a reset every 30 s
   if (!dhcpSuccess) return; // no IP yet, DHCP retries are handled by IPrenew()
   if (Ethernet.localIP()[0] == 0) { // module lost its configuration (spontaneous reset)
     dbgln(F("Ethernet module lost configuration, re-initializing."));
@@ -585,21 +592,23 @@ void checkEthernet()
   saveEthConfig();
   if (pingGateway()) {
     pingFailCount = 0;
+    failLimit = pingFailLimit;
     gatewayDown = false;
     return;
   }
   pingFailCount++;
   debug.event(F("gateway does not answer ping"));
   dbgln("Gateway ping failed: " + String(pingFailCount));
-  if (pingFailCount >= pingFailLimit) {
-    if (commandReceived && millis() - lastCommandTime < commandAliveTime) { // only the router is down
-      pingFailCount = pingFailLimit - 1;
+  if (pingFailCount >= failLimit) {
+    if ((commandReceived && millis() - lastCommandTime < commandAliveTime) || udpDataWaiting(listenPort)) { // only the router is down
+      pingFailCount = failLimit - 1;
       gatewayDown = true;
       return;
     }
     dbgln(F("Gateway unreachable, re-initializing Ethernet module."));
     resetEthernetModule();
     pingFailCount = 0;
+    if (failLimit < 30) failLimit *= 2;
   }
 }
 
