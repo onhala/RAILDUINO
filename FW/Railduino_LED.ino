@@ -98,6 +98,7 @@
 #include <utility/w5100.h>
 #include <EEPROM.h>
 #include <RailduinoWeb.h>
+#include <RailduinoDebug.h>
 #include <avr/wdt.h>
 
 byte mac[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0};
@@ -123,6 +124,8 @@ EthernetUDP udpRecv;
 EthernetUDP udpSend;
 EthernetServer server(80);
 WebSecurity security;            // password of the webserver, master IP filter
+ModuleDebug debug;               // message log, pause of the master, health of the module
+word pausedOutputs[anaOutFirstByte + 12]; // outputs requested by the master during the pause
 
 #define EEPROM_MODBUSON 1        // 1 = MODBUS TCP enabled
 #define EEPROM_DESCRIPTION 91
@@ -247,6 +250,8 @@ SensorValue values2438[2][maxSensors], values18B20[2][maxSensors];
 // The Arduino IDE does not generate prototypes behind the long texts of the web page
 void handleWebServer();
 void processCommands();
+bool isForThisModule(const char* msg);
+bool executeCommand(const String& cmd, bool* restart);
 
 void setup() {
     // Watchdog stays enabled after a watchdog reset - disable it until setup is done
@@ -254,6 +259,7 @@ void setup() {
     wdt_disable();
 
     memset(Mb.MbData, 0, sizeof(Mb.MbData));
+    debug.begin(Mb.MbData, pausedOutputs, anaOutFirstByte + numOfAnaOuts);
     
     Serial.begin(115200);  
    
@@ -320,7 +326,7 @@ void setup() {
     boardAddressRailStr = railStr + String(boardAddress);
 
     security.begin(EEPROM_SECURITY);
-    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip); };
+    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip) && !debug.paused(); };
     modbusTcpOn = EEPROM.read(EEPROM_MODBUSON) == 1;
 
     if (ethOn) {
@@ -371,29 +377,38 @@ void setup() {
 void loop() {
 
     wdt_reset();
+    debug.loop();
 
     security.handleUsb();
-    
+
+    debug.stage(ST_COMMANDS);
     processCommands();
-    
+
+    debug.stage(ST_ONEWIRE);
     processOnewire();
 
     statusLed();
 
+    debug.stage(ST_OUTPUTS);
     setLedsShow();
 
     setAnaOut();
        
     if (ethOn) {
+      debug.stage(ST_WEB);
       handleWebServer();
+      debug.stage(ST_MODBUS);
       if (modbusTcpOn) Mb.MbsRun();
+      debug.stage(ST_DHCP);
       IPrenew();
+      debug.stage(ST_PING);
       if (checkEthernetTimer.isOver()) {
         checkEthernet();
         checkEthernetTimer.sleep(gatewayDown ? pingRetryDelay : checkEthernetCycle);
       }
     }
 
+    debug.stage(ST_RS485);
     if (rtuOn) {modbus_update(); heartBeat();}   
 
 }
@@ -416,6 +431,7 @@ void IPrenew()
   switch(rtnVal) {
        case 1: dbgln(F("DHCP renew fail"));
                nextMaintain = millis() + dhcpRetryDelay;
+               debug.event(F("DHCP renew failed"));
                break;
        case 2: dbgln(F("DHCP renew ok"));
                dhcpSuccess = true;
@@ -423,6 +439,7 @@ void IPrenew()
                break;
        case 3: dbgln(F("DHCP rebind fail"));
                nextMaintain = millis() + dhcpRetryDelay;
+               debug.event(F("DHCP rebind failed"));
                break;
        case 4: dbgln(F("DHCP rebind ok"));
                dhcpSuccess = true;
@@ -457,6 +474,7 @@ void resetEthernetModule()
   udpRecv.begin(listenPort);
   udpSend.begin(sendPort);
   server.begin();
+  debug.event(F("Ethernet module re-initialized"));
   dbgln(F("Ethernet module re-initialized"));
 }
 
@@ -567,6 +585,7 @@ void checkEthernet()
     return;
   }
   pingFailCount++;
+  debug.event(F("gateway does not answer ping"));
   dbgln("Gateway ping failed: " + String(pingFailCount));
   if (pingFailCount >= pingFailLimit) {
     if (commandReceived && millis() - lastCommandTime < commandAliveTime) { // only the router is down
@@ -825,6 +844,7 @@ void processOnewire() {
 void sendMsg(String message) {
     message = railStr + boardAddressStr + " " + message;
     message.toCharArray(outputPacketBuffer, outputPacketBufferSize);
+    debug.log(LOG_SENT, sendIpAddress, outputPacketBuffer, strlen(outputPacketBuffer));
    
     digitalWrite(ledPins[1],HIGH);
     
@@ -915,6 +935,7 @@ cell(r,'span',{id:'v'+n});
 cell(r,'input',{className:'name',maxLength:30,value:d.aoNames[i],onchange:e=>cmd('aoName='+n+'&name='+enc(e.target.value))});});
 $('desc').value=d.desc;$('modbus').checked=d.modbus==1;built=true;}
 function updateStatus(){return fetch('/status').then(r=>r.json()).then(d=>{secUpdate(d);if(!built)build(d);
+$('paused').textContent=d.pause?'Miniserver is paused on the Debug page, '+Math.ceil(d.pause/60)+' min left':'';
 $('info').textContent='rail'+d.addr+' | IP '+d.ip+' | gateway '+d.gw+' | MAC '+d.mac+' | firmware '+d.ver+' | running '+Math.floor(d.up/86400)+' d '+Math.floor(d.up%86400/3600)+' h '+Math.floor(d.up%3600/60)+' min';
 d.led.forEach((l,i)=>{let n=i+1;set('c'+n,hex(l));set('d'+n,l[3]);set('b'+n,l[4]);});
 d.ao.forEach((v,i)=>{let n=i+1;set('a'+n,v);$('v'+n).textContent=v+' ('+(v/25.5).toFixed(1)+' V)';});
@@ -923,8 +944,8 @@ let u=x.vad!==undefined;let h=Math.min(100,Math.max(0,-12.5+25*x.vad));
 [x.bus,x.sn,x.ok?x.temp.toFixed(2)+' °C':'-',u&&x.ok?h.toFixed(0)+' % ('+x.vad.toFixed(2)+' V)':'',u&&x.ok?Math.max(0,x.vsens*4000).toFixed(0)+' lx ('+x.vsens.toFixed(3)+' V)':'',x.err?'read error '+x.err+'x':''].forEach(t=>el(r,'td',{textContent:t}));});
 });}
 document.addEventListener('DOMContentLoaded',()=>{updateStatus();setInterval(updateStatus,3000);});
-</script></head><body><div class="container"><div class="top"><input type="button" value="Reboot" onclick="reboot()"></div>
-<h2>Railduino LED</h2><p id="info"></p>
+</script></head><body><div class="container"><div class="top"><input type="button" value="Debug" onclick="location.href='/debug'"> <input type="button" value="Reboot" onclick="reboot()"></div>
+<h2>Railduino LED</h2><p id="info"></p><p id="paused" class="err"></p>
 )=====";
 
 const char pageBody[] PROGMEM = R"=====(
@@ -1059,6 +1080,8 @@ void sendStatus(BufferedClient& client) {
   }
   client.print(F("],"));
   security.printStatus(client);
+  client.print(',');
+  debug.printStatus(client);
   client.println('}');
 }
 
@@ -1108,7 +1131,9 @@ void handleWebServer() {
   BufferedClient client(ethClient);
   String request;
   if (security.readRequest(client, request) && security.authorize(client, request)) {
-    if (request.startsWith(F("GET /status "))) {
+    if (debug.handleRequest(client, request)) {
+      // done
+    } else if (request.startsWith(F("GET /status "))) {
       sendStatus(client);
     } else if (request.startsWith(F("GET /command?"))) {
       handleWebCommand(client, request);
@@ -1116,6 +1141,7 @@ void handleWebServer() {
       client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nRebooting"));
       client.stop();
       delay(100);
+      debug.restart();
       resetFunc();
     } else if (request.startsWith(F("GET / "))) {
       client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nCache-Control: no-store\r\nConnection: close\r\n"));
@@ -1131,13 +1157,19 @@ void handleWebServer() {
   client.stop();
 }
 
+IPAddress commandIP;             // source of the last received command, 0.0.0.0 = RS485
+bool commandFromWeb = false;     // test command from the debug page
+
 boolean receivePacket(String *cmd) {
+    commandIP = IPAddress(0, 0, 0, 0);
+    commandFromWeb = debug.takeTestCommand(cmd);
+    if (commandFromWeb) return true;
 
     if (!rtuOn) {
       while (Serial3.available() > 0) {    
         *cmd = Serial3.readStringUntil('\n'); 
-        if (cmd->startsWith(boardAddressRailStr)) {
-          cmd->replace(boardAddressRailStr, "");
+        if (isForThisModule(cmd->c_str())) {
+          *cmd = cmd->substring(boardAddressRailStr.length());
           cmd->trim();
           return true;
         }   
@@ -1149,14 +1181,18 @@ boolean receivePacket(String *cmd) {
       if (packetSize) {
         memset(inputPacketBuffer, 0, sizeof(inputPacketBuffer));
         udpRecv.read(inputPacketBuffer, inputPacketBufferSize - 1);
-        if (!security.commandAllowed(udpRecv.remoteIP())) return false; // not from the master
-        *cmd = String(inputPacketBuffer);
-        if (cmd->startsWith(boardAddressRailStr)) {
-            commandReceived = true;
-            lastCommandTime = millis();
-            cmd->replace(boardAddressRailStr, "");
-            cmd->trim();
-            return true;
+        commandIP = udpRecv.remoteIP();
+        byte len = strlen(inputPacketBuffer);
+        if (!security.commandAllowed(commandIP)) { // not from the master
+          debug.log(LOG_REJECTED, commandIP, inputPacketBuffer, packetSize);
+        } else if (!isForThisModule(inputPacketBuffer)) {
+          debug.log(LOG_OTHER, commandIP, inputPacketBuffer, len);
+        } else {
+          commandReceived = true;
+          lastCommandTime = millis();
+          *cmd = String(inputPacketBuffer + boardAddressRailStr.length());
+          cmd->trim();
+          return true;
         }
       }
     }
@@ -1164,15 +1200,33 @@ boolean receivePacket(String *cmd) {
     return false;
 }
 
+// "rail1 ..." must not match module 10
+bool isForThisModule(const char* msg) {
+    byte len = boardAddressRailStr.length();
+    return strncmp(msg, boardAddressRailStr.c_str(), len) == 0 && (msg[len] == ' ' || msg[len] == 0);
+}
 
 void processCommands() {
     String cmd;
-     
- 
-    if (receivePacket(&cmd)) {
-        dbg("Received packet: ")
-        dbgln(cmd);
-        digitalWrite(ledPins[1],HIGH);
+    if (!receivePacket(&cmd)) return;
+    digitalWrite(ledPins[1],HIGH);
+    bool paused = debug.paused() && !commandFromWeb;
+    bool restart = false;
+    if (paused) debug.commandBegin();
+    bool known = executeCommand(cmd, &restart);
+    if (paused) debug.commandEnd();
+    debug.log(commandFromWeb && known ? LOG_TEST : !known ? LOG_UNKNOWN : paused ? LOG_PAUSED : LOG_DONE, commandIP, cmd.c_str(), cmd.length());
+    digitalWrite(ledPins[1],LOW);
+    if (restart && !paused) {
+        dbgln("Reset command received");
+        debug.restart();
+        resetFunc();
+    }
+}
+
+// Executes a command without the module name, returns false if it is not known
+bool executeCommand(const String& cmd, bool* restart) {
+    bool known = false;
         if (cmd.startsWith(ledStr)) {
             String ledControllerStr = cmd.substring(0,ledStr.length() + 2);
             ledControllerStr.trim();
@@ -1189,18 +1243,21 @@ void processCommands() {
                   Mb.MbData[rgbOutFirstByte + i * 5] = red;
                   Mb.MbData[rgbOutFirstByte + i * 5 + 1] = green;
                   Mb.MbData[rgbOutFirstByte + i * 5 + 2] = blue;
+                  known = true;
                   dbgln("Writing to LED output " + String(i + 1) + " RGB value " + String(red) + " " + String(green) + " " + String(blue));
                  } else if (ledCmdStr == ledCmdsStr[1]) {  // dim command
                   // value = rest of the command (same parsing as blk)
                   String ledDimVal = cmd.substring(ledStr.length() + 6);
                   ledDimVal.trim();
                   Mb.MbData[rgbOutFirstByte + i * 5 + 3] = constrain(ledDimVal.toInt(), 0, 255);
+                  known = true;
                   dbgln("Writing to LED output " + String(i + 1) + " DIM value " + String(Mb.MbData[rgbOutFirstByte + i * 5 + 3]));
                 } else if (ledCmdStr == ledCmdsStr[2]) {  // blink command
                   // value = rest of the command: the fixed end index cut the 4th digit on led10 - led16 ("led12 blk 1000" set 100 ms)
                   String ledBlkVal = cmd.substring(ledStr.length() + 6);
                   ledBlkVal.trim();
                   Mb.MbData[rgbOutFirstByte + i * 5 + 4] = constrain(ledBlkVal.toInt(), 0, 9999);
+                  known = true;
                   dbgln("Writing to LED output " + String(i + 1) + " BLINK cycle value " + String(Mb.MbData[rgbOutFirstByte + i * 5 + 4]) + " ms");
                 } 
                } 
@@ -1212,15 +1269,15 @@ void processCommands() {
                 String anaOutCmd = cmd.substring(0,anaOutStr.length() + 2);
                 anaOutCmd.trim();
                 if (anaOutCmd == anaOutCommand[i]) {
-                    Mb.MbData[anaOutFirstByte + i] = anaOutValue.toInt();
+                    Mb.MbData[anaOutFirstByte + i] = constrain(anaOutValue.toInt(), 0, 255);
+                    known = true;
                     dbgln("Writing to analog output " + String(i+1) + " value " + String(anaOutValue.toInt()));
                 } 
             }
-        } else if (cmd.startsWith(rstStr)) {
+        } else if (cmd == rstStr) {
             // documented in the header but was not implemented (same as FW 2.1)
-            dbgln("Reset command received");
-            resetFunc();
-        } 
-        digitalWrite(ledPins[1],LOW);
-      }
- }
+            *restart = true;
+            known = true;
+        }
+    return known;
+}

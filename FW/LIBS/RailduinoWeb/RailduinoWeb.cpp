@@ -277,7 +277,8 @@ bool WebSecurity::authorize(BufferedClient& client, const String& request) {
   bool password = request.indexOf(F("GET /password")) != -1;
   bool security = request.indexOf(F("GET /security?")) != -1;
   bool change = password || security || request.indexOf(F("GET /command?")) != -1
-                || request.indexOf(F("GET /reboot")) != -1 || request.indexOf(F("?lock=")) != -1;
+                || request.indexOf(F("GET /reboot")) != -1 || request.indexOf(F("?lock=")) != -1
+                || request.indexOf(F("GET /pause?")) != -1 || request.indexOf(F("GET /test?")) != -1;
 
   if (passSet && !verify(authHeader)) {
     if (locked()) {
