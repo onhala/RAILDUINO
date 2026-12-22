@@ -1701,11 +1701,8 @@ void setup() {
     }
 
     dbgln(""); // Použije dbgln(const char*)
-    char temp[40];
-    snprintf(temp, sizeof(temp), "Railduino hardware version: %s", hwVer);
-    dbgln(temp); // Použije dbgln(const char*)
-    snprintf(temp, sizeof(temp), "Railduino firmware version: %s", fwVer);
-    dbgln(temp); // Použije dbgln(const char*)
+    dbg(F("Railduino hardware version: ")); dbgln(hwVer);
+    dbg(F("Railduino firmware version: ")); dbgln(fwVer);
 
     // Read board address from DIP switches
     for (int i = 0; i < 4; i++) {
@@ -2318,118 +2315,7 @@ void processRS485Message(String rs485Buffer) {
 
             dbgln("Processed RS485 command: [" + cmd + "]");
 
-            if (cmd.length() > 0) {
-                digitalWrite(ledPins[1], HIGH);
-
-                char prefix[5];
-
-                strncpy_P(prefix, relayStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfRelays; i++) {
-                        byte byteNo = (i < 8) ? relOut1Byte : relOut2Byte;
-                        byte bitPos = (i < 8) ? i : i - 8;
-
-                        sprintf(cmdBuffer, "ro%d on", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            bitWrite(Mb.MbData[byteNo], bitPos, 1);
-                            setRelay(i, 1);
-                            dbgln("Relay " + String(i + 1) + " → ON");
-                        }
-
-                        sprintf(cmdBuffer, "ro%d off", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            bitWrite(Mb.MbData[byteNo], bitPos, 0);
-                            setRelay(i, 0);
-                            dbgln("Relay " + String(i + 1) + " → OFF");
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, HSSwitchStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfHSSwitches; i++) {
-                        sprintf(cmdBuffer, "ho%d on", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[hssPWM1Byte + i] = 255;
-                            setHSSwitch(i, 255);
-                            dbgln("HSS " + String(i + 1) + " → ON");
-                        }
-                        sprintf(cmdBuffer, "ho%d off", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[hssPWM1Byte + i] = 0;
-                            setHSSwitch(i, 0);
-                            dbgln("HSS " + String(i + 1) + " → OFF");
-                        }
-                        sprintf(cmdBuffer, "ho%d_pwm ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String valStr = cmd.substring(strlen(cmdBuffer));
-                            int value = valStr.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[hssPWM1Byte + i] = value;
-                                setHSSwitch(i, value);
-                                dbgln("HSS " + String(i + 1) + " PWM = " + String(value));
-                            }
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, LSSwitchStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfLSSwitches; i++) {
-                        sprintf(cmdBuffer, "lo%d on", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[lssPWM1Byte + i] = 255;
-                            setLSSwitch(i, 255);
-                            dbgln("LSS " + String(i + 1) + " → ON");
-                        }
-                        sprintf(cmdBuffer, "lo%d off", i + 1);
-                        if (cmd == cmdBuffer || cmd.startsWith(cmdBuffer)) {
-                            Mb.MbData[lssPWM1Byte + i] = 0;
-                            setLSSwitch(i, 0);
-                            dbgln("LSS " + String(i + 1) + " → OFF");
-                        }
-                        sprintf(cmdBuffer, "lo%d_pwm ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String valStr = cmd.substring(strlen(cmdBuffer));
-                            int value = valStr.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[lssPWM1Byte + i] = value;
-                                setLSSwitch(i, value);
-                                dbgln("LSS " + String(i + 1) + " PWM = " + String(value));
-                            }
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, anaOutStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (strncmp(cmd.c_str(), prefix, strlen(prefix)) == 0) {
-                    for (int i = 0; i < numOfAnaOuts; i++) {
-                        sprintf(cmdBuffer, "ao%d ", i + 1);
-                        if (cmd.startsWith(cmdBuffer)) {
-                            String valStr = cmd.substring(strlen(cmdBuffer));
-                            int value = valStr.toInt();
-                            if (value >= 0 && value <= 255) {
-                                Mb.MbData[anaOut1Byte + i] = value;
-                                setAnaOut(i, value);
-                                dbgln("Analog Output " + String(i + 1) + " = " + String(value));
-                            }
-                        }
-                    }
-                }
-
-                strncpy_P(prefix, rstStr, sizeof(prefix));
-                prefix[sizeof(prefix) - 1] = '\0';
-                if (cmd == prefix) {
-                    bitWrite(Mb.MbData[resetByte], 0, 1);
-                    dbgln("Reset command received");
-                }
-
-                digitalWrite(ledPins[1], LOW);
-            }
+            if (cmd.length() > 0) runCommand(cmd, IPAddress(0, 0, 0, 0), false);
         }
 }
 
@@ -2513,17 +2399,22 @@ void processCommands() {
             cmd.trim();
             dbg("Received packet: ");
             dbgln(cmd);
-            digitalWrite(ledPins[1], HIGH);
-            bool paused = debug.paused() && !commandFromWeb;
-            bool restart = false;
-            if (paused) debug.commandBegin();
-            bool known = executeCommand(cmd, &restart);
-            if (paused) debug.commandEnd();
-            if (restart && !paused) bitWrite(Mb.MbData[resetByte], 0, 1);
-            debug.log(!known ? LOG_UNKNOWN : commandFromWeb ? LOG_TEST : paused ? LOG_PAUSED : LOG_DONE, commandIP, cmd.c_str(), cmd.length());
-            digitalWrite(ledPins[1], LOW);
+            runCommand(cmd, commandIP, commandFromWeb);
         }
     }
+}
+
+// Executes a command from LAN, RS485 or the debug page, during the pause it is only remembered
+void runCommand(const String& cmd, IPAddress from, bool web) {
+    digitalWrite(ledPins[1], HIGH);
+    bool paused = debug.paused() && !web;
+    bool restart = false;
+    if (paused) debug.commandBegin();
+    bool known = executeCommand(cmd, &restart);
+    if (paused) debug.commandEnd();
+    if (restart && !paused) bitWrite(Mb.MbData[resetByte], 0, 1);
+    debug.log(!known ? LOG_UNKNOWN : web ? LOG_TEST : paused ? LOG_PAUSED : LOG_DONE, from, cmd.c_str(), cmd.length());
+    digitalWrite(ledPins[1], LOW);
 }
 
 // Executes a command without the module name by changing the output registers, returns false if it is not known.
