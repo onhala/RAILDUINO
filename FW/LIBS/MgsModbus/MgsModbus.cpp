@@ -195,6 +195,7 @@ void MgsModbus::MbsRun()
   EthernetClient client = MbServer.available();
   if(client.available())
   {
+    if (MbsFilter && !MbsFilter(client.remoteIP())) {client.stop(); return;}
     delay(10);
     int i = 0;
     while(client.available())

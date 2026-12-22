@@ -92,6 +92,7 @@ public:
   IPAddress remSlaveIP;
   // modbus slave
   void MbsRun();  
+  boolean (*MbsFilter)(IPAddress ip) = 0; // optional: returns false for clients which must not control the module
   word GetDataLen();
 private: 
   // general
