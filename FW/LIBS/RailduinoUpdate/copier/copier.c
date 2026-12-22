@@ -94,6 +94,8 @@ void copierMain(void) {
     }
   }
   // Start of the new firmware, or another attempt if something has failed
+  EIND = 0;
+  RAMPZ = 0;
   wdt_enable(WDTO_15MS);
   for (;;);
 }
