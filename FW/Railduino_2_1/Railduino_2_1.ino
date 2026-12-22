@@ -13,7 +13,8 @@
 */
 
 const char hwVer[] = "2.1"; // Statická hodnota pro hardware verzi
-const char fwVer[] = "22122026"; // Statická hodnota pro firmware verzi
+#define FW_VERSION "22122026.2"
+const char fwVer[] = FW_VERSION; // Statická hodnota pro firmware verzi
 
 // Documentation content stored in PROGMEM, split into smaller chunks
 const char docsContentHeader[] PROGMEM = R"=====(
@@ -141,6 +142,7 @@ Security:
 #include <EEPROM.h>
 #include <RailduinoWeb.h>
 #include <RailduinoDebug.h>
+#include <RailduinoUpdate.h>
 
 // Ethernet configuration
 byte mac[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0}; // Device MAC address
@@ -223,7 +225,9 @@ EthernetUDP udpRecv; // UDP receiver
 EthernetUDP udpSend; // UDP sender
 EthernetServer server(httpPort); // HTTP server on port 80
 WebSecurity security; // Password of the webserver, master IP filter
+UPDATE_FIRMWARE_MARKER("relay", FW_VERSION)
 ModuleDebug debug; // Message log, pause of the master, health of the module
+FirmwareUpdate update;           // update of the firmware over the web
 word pausedOutputs[13]; // Outputs requested by the master during the pause (registers 0-12)
 IPAddress commandIP; // Source of the last received message
 bool commandFromWeb = false; // Test command from the debug page
@@ -614,7 +618,7 @@ void handleWebServer() {
         client.stop();
         return;
     }
-    if (debug.handleRequest(client, request)) {
+    if (debug.handleRequest(client, request) || update.handleRequest(client, request)) {
         client.stop();
         return;
     }
@@ -1105,7 +1109,7 @@ void handleWebServer() {
                             "<input type='button' onclick=\"window.location.href='/info'\" value='Protocol Docs'>&nbsp;"
                             "<input type='button' onclick=\"window.open('https://github.com/PavSedl/RAILDUINO', '_blank')\" value='Github'>&nbsp;"
                             "<input type='button' onclick='reboot()' value='Save&Reboot'>"
-                            "&nbsp;<input type='button' onclick=\"location.href='/debug'\" value='Debug'></div><h2>Railduino Control Panel</h2><p id='paused' style='color:#b00'></p>"));
+                            "&nbsp;<input type='button' onclick=\"location.href='/debug'\" value='Debug'>&nbsp;<input type='button' onclick=\"location.href='/update'\" value='Update'></div><h2>Railduino Control Panel</h2><p id='paused' style='color:#b00'></p>"));
 
             // First row: Basic Info and Settings
             client.println(F("<div style='margin-bottom:10px;'><table class='outer'><tr><td width='50%'>"
@@ -1513,6 +1517,7 @@ void setup() {
 
     // Must run before the first dbg() - printing on a UART that is not enabled never drains the TX buffer
     Serial.begin(115200);
+    update.setDebug(&debug);
     debug.begin(Mb.MbData, pausedOutputs, sizeof(pausedOutputs) / sizeof(word));
 
     // Generic pin and command initialization

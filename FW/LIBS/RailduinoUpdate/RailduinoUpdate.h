@@ -1,0 +1,50 @@
+/*
+  RailduinoUpdate - update of the firmware over the web without a change of the bootloader and without an ISP programmer
+
+  - page /update: a .hex or .bin file is sent to the unused half of flash while the module works normally
+  - the whole firmware is checked (CRC, type of the module), then the copier rewrites the running firmware (about 15 s)
+  - outputs keep their state during the copying and switch off with the following restart
+  - a power failure during the copying does not matter, it continues after start
+  - a firmware which does not start has to be repaired over USB, the bootloader is never changed
+
+  Flash is written by the code of the stock bootloader of Arduino Mega 2560 (stk500boot_v2_mega2560.hex).
+*/
+#ifndef RAILDUINO_UPDATE_H
+#define RAILDUINO_UPDATE_H
+
+#include <RailduinoWeb.h>
+#include <RailduinoDebug.h>
+#include "layout.h"
+
+#define UPD_CHUNK 2048
+
+// Once in the sketch: UPDATE_FIRMWARE_MARKER("relay", "22122026")
+// A firmware is accepted only when the text up to the third colon is the same
+#define UPDATE_FIRMWARE_MARKER(product, version) \
+  extern const char firmwareMarker[] PROGMEM; \
+  const char firmwareMarker[] PROGMEM = "RAILDUINO-FW:1:" product ":" version " " __DATE__ " " __TIME__ ";";
+extern const char firmwareMarker[] PROGMEM;
+
+class FirmwareUpdate {
+  public:
+    // Returns true if the request was for the update. Call after WebSecurity::authorize().
+    bool handleRequest(BufferedClient& client, const String& request);
+    bool running() { return size != 0; }
+    void setDebug(ModuleDebug* d) { debug = d; }
+
+  private:
+    ModuleDebug* debug;
+    uint32_t size;       // of the received firmware, 0 = no update
+    uint32_t crc;
+    uint32_t received;
+    uint16_t stage;      // first page
+    byte loader;         // 0 = not tested, 1 = OK, 2 = unknown bootloader
+
+    const __FlashStringHelper* begin(uint32_t newSize, uint32_t newCrc, bool force);
+    const __FlashStringHelper* receive(BufferedClient& client, uint32_t offset);
+    const __FlashStringHelper* check(uint32_t* id);
+    void install(uint32_t id);
+    void printInfo(BufferedClient& client);
+};
+
+#endif
