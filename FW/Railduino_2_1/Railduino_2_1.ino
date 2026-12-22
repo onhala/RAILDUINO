@@ -529,6 +529,80 @@ String parseParam(const String& request, const String& param, int& startIdx, int
 }
 
 // Handle HTTP requests for the webserver
+// Saves names from the request: alias_relay_1=...
+void saveAliases(const String& request, const __FlashStringHelper* prefix, int addr, int count) {
+    if (request.indexOf(prefix) == -1) return;
+    for (int i = 0; i < count; i++) {
+        String param = String(prefix) + String(i + 1) + "=";
+        if (request.indexOf(param) == -1) continue;
+        int startIdx, endIdx;
+        String value = parseParam(request, param, startIdx, endIdx);
+        if (startIdx == -1 || !isValidAlias(value.c_str())) continue;
+        value.toCharArray(tempAlias, 41);
+        EEPROM.put(addr + i * 41, tempAlias);
+        dbg(param); dbgln(value);
+    }
+}
+
+// Value of an output from the request (relay1=1), returns false if it is missing or out of range
+bool outputParam(const String& request, const __FlashStringHelper* name, int i, long maxVal, long& val) {
+    String param = String(name) + String(i + 1) + "=";
+    if (request.indexOf(param) == -1) return false;
+    int startIdx, endIdx;
+    val = (int)parseParam(request, param, startIdx, endIdx).toInt();
+    if (val < 0 || val > maxVal) return false;
+    dbg(param); dbgln(String(val));
+    return true;
+}
+
+// Saves a cycle (ms) from the request, returns true if it has been changed
+bool cycleParam(const String& request, const __FlashStringHelper* name, unsigned long minVal, unsigned long maxVal, int addr, unsigned long& cycle) {
+    if (request.indexOf(name) == -1) return false;
+    int startIdx, endIdx;
+    unsigned long val = parseParam(request, name, startIdx, endIdx).toInt();
+    if (startIdx == -1 || val < minVal || val > maxVal) return false;
+    cycle = val;
+    EEPROM.put(addr, cycle);
+    dbg(name); dbgln(String(val));
+    return true;
+}
+
+// Parts of /status
+void printSetting(BufferedClient& client, const __FlashStringHelper* name, unsigned long value) {
+    client.print('"'); client.print(name); client.print(F("\":")); client.print(value); client.print(',');
+}
+
+void printRegisters(BufferedClient& client, const __FlashStringHelper* name, int first, int count, bool onOff) {
+    client.print('"'); client.print(name); client.print(F("\":["));
+    for (int i = 0; i < count; i++) {
+        if (i) client.print(',');
+        word w = Mb.MbData[first + i];
+        client.print(onOff ? (w > 0 ? 1 : 0) : w);
+    }
+    client.print(F("],"));
+}
+
+void printAliases(BufferedClient& client, const __FlashStringHelper* name, int addr, int count) {
+    client.print('"'); client.print(name); client.print(F("\":["));
+    for (int i = 0; i < count; i++) {
+        if (i) client.print(',');
+        EEPROM.get(addr + i * 41, tempAlias);
+        client.print('"'); client.print(urlDecode(tempAlias)); client.print('"');
+    }
+    client.print(']');
+}
+
+// Input with a name on the main page
+void printAliasInput(BufferedClient& client, const __FlashStringHelper* name, int addr, int i) {
+    client.print(F("<input type='text' maxlength='30' id='")); client.print(name); client.print(i + 1);
+    client.print(F("' name='")); client.print(name); client.print(i + 1);
+    client.print(F("' value='"));
+    EEPROM.get(addr + i * 41, tempAlias);
+    client.print(urlDecode(tempAlias));
+    client.print(F("' onchange='sendCommand(\"")); client.print(name); client.print(i + 1);
+    client.print(F("\",encodeURIComponent(this.value))'>"));
+}
+
 void handleWebServer() {
     EthernetClient ethClient = server.available();
     if (!ethClient) return;
@@ -566,39 +640,19 @@ void handleWebServer() {
         }
 
         // Print high-side switch states
-        client.print(F("\"hss\":[")); 
-        for (int i = 0; i < numOfHSSwitches; i++) {
-            client.print(Mb.MbData[hssPWM1Byte + i] > 0 ? 1 : 0);
-            client.print(i < numOfHSSwitches - 1 ? F(",") : F("],"));
-        }
+        printRegisters(client, F("hss"), hssPWM1Byte, numOfHSSwitches, true);
 
         // Print low-side switch states
-        client.print(F("\"lss\":[")); 
-        for (int i = 0; i < numOfLSSwitches; i++) {
-            client.print(Mb.MbData[lssPWM1Byte + i] > 0 ? 1 : 0);
-            client.print(i < numOfLSSwitches - 1 ? F(",") : F("],"));
-        }
+        printRegisters(client, F("lss"), lssPWM1Byte, numOfLSSwitches, true);
 
         // Print high-side switch PWM values
-        client.print(F("\"hssPWM\":[")); 
-        for (int i = 0; i < numOfHSSwitches; i++) {
-            client.print(Mb.MbData[hssPWM1Byte + i]);
-            client.print(i < numOfHSSwitches - 1 ? F(",") : F("],"));
-        }
+        printRegisters(client, F("hssPWM"), hssPWM1Byte, numOfHSSwitches, false);
 
         // Print low-side switch PWM values
-        client.print(F("\"lssPWM\":[")); 
-        for (int i = 0; i < numOfLSSwitches; i++) {
-            client.print(Mb.MbData[lssPWM1Byte + i]);
-            client.print(i < numOfLSSwitches - 1 ? F(",") : F("],"));
-        }
+        printRegisters(client, F("lssPWM"), lssPWM1Byte, numOfLSSwitches, false);
 
         // Print analog output values
-        client.print(F("\"anaOuts\":[")); 
-        for (int i = 0; i < numOfAnaOuts; i++) {
-            client.print(Mb.MbData[anaOut1Byte + i]);
-            client.print(i < numOfAnaOuts - 1 ? F(",") : F("],"));
-        }
+        printRegisters(client, F("anaOuts"), anaOut1Byte, numOfAnaOuts, false);
 
         // Print digital input states (inverted due to negated logic)
         client.print(F("\"digInputs\":[")); 
@@ -642,20 +696,20 @@ void handleWebServer() {
         }
         // Print pulse counts and configuration values
         client.print(F("\"pulseCounts\":[")); client.print(sentPulse1); client.print(F(",")); client.print(sentPulse2); client.print(F(",")); client.print(sentPulse3); client.print(F("],"));
-        client.print(F("\"oneWireCycle\":")); client.print(oneWireCycle); client.print(F(","));
-        client.print(F("\"anaInputCycle\":")); client.print(anaInputCycle); client.print(F(","));
-        client.print(F("\"useUDPctrl\":")); client.print(useUDPctrl ? 1 : 0); client.print(F(","));
-        client.print(F("\"pulseOnDI10\":")); client.print(pulseOnDI10 ? 1 : 0); client.print(F(","));
-        client.print(F("\"pulseOnDI11\":")); client.print(pulseOnDI11 ? 1 : 0); client.print(F(","));
-        client.print(F("\"pulseOnDI12\":")); client.print(pulseOnDI12 ? 1 : 0); client.print(F(","));
-        client.print(F("\"pulseSendCycle\":")); client.print(pulseSendCycle); client.print(F(","));
-        client.print(F("\"gatewayEnabled\":")); client.print(gatewayEnabled ? 1 : 0); client.print(F(","));
-        client.print(F("\"checkInterval\":")); client.print(checkInterval); client.print(F(","));
-        client.print(F("\"debugEnabled\":")); client.print(debugEnabled ? 1 : 0); client.print(F(","));
+        printSetting(client, F("oneWireCycle"), oneWireCycle);
+        printSetting(client, F("anaInputCycle"), anaInputCycle);
+        printSetting(client, F("useUDPctrl"), useUDPctrl);
+        printSetting(client, F("pulseOnDI10"), pulseOnDI10);
+        printSetting(client, F("pulseOnDI11"), pulseOnDI11);
+        printSetting(client, F("pulseOnDI12"), pulseOnDI12);
+        printSetting(client, F("pulseSendCycle"), pulseSendCycle);
+        printSetting(client, F("gatewayEnabled"), gatewayEnabled);
+        printSetting(client, F("checkInterval"), checkInterval);
+        printSetting(client, F("debugEnabled"), debugEnabled);
         client.print(F("\"serialNumber\":\"")); client.print(urlDecode(String(serialNumber))); client.print(F("\","));
-        client.print(F("\"serialLocked\":")); client.print(serialLocked ? 1 : 0); client.print(F(","));
+        printSetting(client, F("serialLocked"), serialLocked);
         client.print(F("\"description\":\"")); client.print(urlDecode(String(description))); client.print(F("\","));
-        client.print(F("\"baudRate\":")); client.print(baudRate); client.print(F(","));
+        printSetting(client, F("baudRate"), baudRate);
         security.printStatus(client); client.print(F(","));
         debug.printStatus(client); client.print(F(","));
 
@@ -673,77 +727,15 @@ void handleWebServer() {
             client.print(i < numOfAnaOuts - 1 ? F(",") : F("],"));
         }
 
-        // Print relay aliases
-        client.print(F("\"alias_relays\":[")); 
-        for (int i = 0; i < numOfRelays; i++) {
-            EEPROM.get(EEPROM_ALIAS_RELAYS + i * 41, tempAlias);
-            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-            client.print(i < numOfRelays - 1 ? F(",") : F("],"));
-        }
-
-
-        // Print high-side switch aliases
-        client.print(F("\"alias_hss\":[")); 
-        for (int i = 0; i < numOfHSSwitches; i++) {
-            EEPROM.get(EEPROM_ALIAS_HSS + i * 41, tempAlias);
-            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-            client.print(i < numOfHSSwitches - 1 ? F(",") : F("],"));
-        }
-
-        // Print low-side switch aliases
-        client.print(F("\"alias_lss\":[")); 
-        for (int i = 0; i < numOfLSSwitches; i++) {
-            EEPROM.get(EEPROM_ALIAS_LSS + i * 41, tempAlias);
-            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-            client.print(i < numOfLSSwitches - 1 ? F(",") : F("],"));
-        }
-
-        // Print digital input aliases
-        client.print(F("\"alias_digInputs\":[")); 
-        for (int i = 0; i < numOfDigInputs; i++) {
-            EEPROM.get(EEPROM_ALIAS_DIGINPUTS + i * 41, tempAlias);
-            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-            client.print(i < numOfDigInputs - 1 ? F(",") : F("],"));
-        }
-
-        // Print analog input aliases
-        client.print(F("\"alias_anaInputs\":[")); 
-        for (int i = 0; i < numOfAnaInputs; i++) {
-            EEPROM.get(EEPROM_ALIAS_ANA_INPUTS + i * 41, tempAlias);
-            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-            client.print(i < numOfAnaInputs - 1 ? F(",") : F("],"));
-        }
-
-        // Print analog output aliases
-        client.print(F("\"alias_anaOuts\":[")); 
-        for (int i = 0; i < numOfAnaOuts; i++) {
-            EEPROM.get(EEPROM_ALIAS_ANA_OUTS + i * 41, tempAlias);
-            client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-            client.print(i < numOfAnaOuts - 1 ? F(",") : F("],"));
-        }
-
-        // Print DS2438 aliases
-        client.print(F("\"alias_ds2438\":[")); 
-        if (DS2438count > 0) {
-            for (int i = 0; i < DS2438count; i++) {
-                EEPROM.get(EEPROM_ALIAS_DS2438 + i * 41, tempAlias);
-                client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                client.print(i < DS2438count - 1 ? F(",") : F("],"));
-            }
-        } else {
-            client.print(F("],"));   
-        }
-        // Print DS18B20 aliases
-        client.print(F("\"alias_ds18b20\":[")); 
-        if (DS18B20count > 0) {
-            for (int i = 0; i < DS18B20count; i++) {
-                EEPROM.get(EEPROM_ALIAS_DS18B20 + i * 41, tempAlias);
-                client.print(F("\"")); client.print(urlDecode(tempAlias)); client.print(F("\""));
-                client.print(i < DS18B20count - 1 ? F(",") : F("]"));
-            }
-        } else {
-            client.print(F("]"));   
-        }
+        // Print names
+        printAliases(client, F("alias_relays"), EEPROM_ALIAS_RELAYS, numOfRelays); client.print(',');
+        printAliases(client, F("alias_hss"), EEPROM_ALIAS_HSS, numOfHSSwitches); client.print(',');
+        printAliases(client, F("alias_lss"), EEPROM_ALIAS_LSS, numOfLSSwitches); client.print(',');
+        printAliases(client, F("alias_digInputs"), EEPROM_ALIAS_DIGINPUTS, numOfDigInputs); client.print(',');
+        printAliases(client, F("alias_anaInputs"), EEPROM_ALIAS_ANA_INPUTS, numOfAnaInputs); client.print(',');
+        printAliases(client, F("alias_anaOuts"), EEPROM_ALIAS_ANA_OUTS, numOfAnaOuts); client.print(',');
+        printAliases(client, F("alias_ds2438"), EEPROM_ALIAS_DS2438, DS2438count); client.print(',');
+        printAliases(client, F("alias_ds18b20"), EEPROM_ALIAS_DS18B20, DS18B20count);
         // Close JSON object
         client.println(F("}"));
     } else if (request.indexOf("GET /reboot") != -1) {
@@ -805,61 +797,12 @@ void handleWebServer() {
             }
         }
 
-        // Update 1-Wire cycle
-        if (request.indexOf(F("oneWireCycle=")) != -1) {
-            value = parseParam(request, F("oneWireCycle="), startIdx, endIdx);
-            if (startIdx != -1) {
-                unsigned long val = value.toInt();
-                if (val >= 5000 && val <= 60000) {
-                    oneWireCycle = val;
-                    oneWireTimer.sleep(oneWireCycle);
-                    EEPROM.put(EEPROM_1WIRECYCLE, oneWireCycle);
-                    dbg(F("oneWireCycle updated: ")); dbgln(String(val));
-                }
-            }
-        }
-
-        // Update analog input cycle
-        if (request.indexOf(F("anaInputCycle=")) != -1) {
-            value = parseParam(request, F("anaInputCycle="), startIdx, endIdx);
-            if (startIdx != -1) {
-                unsigned long val = value.toInt();
-                if (val >= 2000 && val <= 60000) {
-                    anaInputCycle = val;
-                    analogTimer.sleep(anaInputCycle);
-                    EEPROM.put(EEPROM_ANAINCYCLE, anaInputCycle);
-                    dbg(F("anaInputCycle updated: ")); dbgln(String(val));
-                }
-            }
-        }
-
-        // Update pulse send cycle
-        if (request.indexOf(F("pulseSendCycle=")) != -1) {
-            value = parseParam(request, F("pulseSendCycle="), startIdx, endIdx);
-            if (startIdx != -1) {
-                unsigned long val = value.toInt();
-                if (val >= 2000 && val <= 60000) {
-                    pulseSendCycle = val;
-                    EEPROM.put(EEPROM_PULSECYCLE, pulseSendCycle);
-                    if (pulseOnDI10 || pulseOnDI11 || pulseOnDI12) pulseTimer.sleep(pulseSendCycle);
-                    dbg(F("pulseSendCycle updated: ")); dbgln(String(val));
-                }
-            }
-        }
-
-        // Update check interval
-        if (request.indexOf(F("checkInterval=")) != -1) {
-            value = parseParam(request, F("checkInterval="), startIdx, endIdx);
-            if (startIdx != -1) {
-                unsigned long val = value.toInt();
-                if (val >= 2000 && val <= 3600000) {
-                    checkInterval = val;
-                    checkEthernetTimer.sleep(checkInterval);
-                    EEPROM.put(EEPROM_LANCYCLE, checkInterval);
-                    dbg(F("checkInterval updated: ")); dbgln(String(val));
-                }
-            }
-        }
+        // Update cycles
+        if (cycleParam(request, F("oneWireCycle="), 5000, 60000, EEPROM_1WIRECYCLE, oneWireCycle)) oneWireTimer.sleep(oneWireCycle);
+        if (cycleParam(request, F("anaInputCycle="), 2000, 60000, EEPROM_ANAINCYCLE, anaInputCycle)) analogTimer.sleep(anaInputCycle);
+        if (cycleParam(request, F("pulseSendCycle="), 2000, 60000, EEPROM_PULSECYCLE, pulseSendCycle)
+            && (pulseOnDI10 || pulseOnDI11 || pulseOnDI12)) pulseTimer.sleep(pulseSendCycle);
+        if (cycleParam(request, F("checkInterval="), 2000, 3600000, EEPROM_LANCYCLE, checkInterval)) checkEthernetTimer.sleep(checkInterval);
 
         // Update baudRate
         if (request.indexOf(F("baudRate=")) != -1) {
@@ -980,188 +923,37 @@ void handleWebServer() {
             }
         }
 
-        // Update relay aliases
-        if (request.indexOf(F("alias_relay_")) != -1) {
-            for (int i = 0; i < numOfRelays; i++) {
-                String aliasParam = "alias_relay_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_RELAYS + (i * 41), tempAlias);
-                        dbg(F("alias_relay_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
-        }
+        // Update names
+        saveAliases(request, F("alias_relay_"), EEPROM_ALIAS_RELAYS, numOfRelays);
+        saveAliases(request, F("alias_hss_"), EEPROM_ALIAS_HSS, numOfHSSwitches);
+        saveAliases(request, F("alias_lss_"), EEPROM_ALIAS_LSS, numOfLSSwitches);
+        saveAliases(request, F("alias_digInput_"), EEPROM_ALIAS_DIGINPUTS, numOfDigInputs);
+        saveAliases(request, F("alias_anaInput_"), EEPROM_ALIAS_ANA_INPUTS, numOfAnaInputs);
+        saveAliases(request, F("alias_anaOut_"), EEPROM_ALIAS_ANA_OUTS, numOfAnaOuts);
+        saveAliases(request, F("alias_ds2438_"), EEPROM_ALIAS_DS2438, DS2438count);
+        saveAliases(request, F("alias_ds18b20_"), EEPROM_ALIAS_DS18B20, DS18B20count);
 
-        // Update high-side switch aliases
-        if (request.indexOf(F("alias_hss_")) != -1) {
-            for (int i = 0; i < numOfHSSwitches; i++) {
-                String aliasParam = "alias_hss_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_HSS + (i * 41), tempAlias);
-                        dbg(F("alias_hss_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
+        // Update outputs
+        long val;
+        for (int i = 0; i < numOfRelays; i++) {
+            if (!outputParam(request, F("relay"), i, 1, val)) continue;
+            bitWrite(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8, val);
+            setRelay(i, val);
         }
-
-        // Update low-side switch aliases
-        if (request.indexOf(F("alias_lss_")) != -1) {
-            for (int i = 0; i < numOfLSSwitches; i++) {
-                String aliasParam = "alias_lss_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_LSS + (i * 41), tempAlias);
-                        dbg(F("alias_lss_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
+        for (int i = 0; i < numOfHSSwitches; i++) {
+            if (!outputParam(request, F("hss"), i, 255, val)) continue;
+            Mb.MbData[hssPWM1Byte + i] = val;
+            setHSSwitch(i, val);
         }
-
-        // Update digital input aliases
-        if (request.indexOf(F("alias_digInput_")) != -1) {
-            for (int i = 0; i < numOfDigInputs; i++) {
-                String aliasParam = "alias_digInput_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_DIGINPUTS + (i * 41), tempAlias);
-                        dbg(F("alias_digInput_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
+        for (int i = 0; i < numOfLSSwitches; i++) {
+            if (!outputParam(request, F("lss"), i, 255, val)) continue;
+            Mb.MbData[lssPWM1Byte + i] = val;
+            setLSSwitch(i, val);
         }
-
-        // Update analog input aliases
-        if (request.indexOf(F("alias_anaInput_")) != -1) {
-            for (int i = 0; i < numOfAnaInputs; i++) {
-                String aliasParam = "alias_anaInput_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_ANA_INPUTS + (i * 41), tempAlias);
-                        dbg(F("alias_anaInput_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
-        }
-
-        // Update analog output aliases
-        if (request.indexOf(F("alias_anaOut_")) != -1) {
-            for (int i = 0; i < numOfAnaOuts; i++) {
-                String aliasParam = "alias_anaOut_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_ANA_OUTS + (i * 41), tempAlias);
-                        dbg(F("alias_anaOut_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
-        }
-
-        // Update DS2438 aliases
-        if (request.indexOf(F("alias_ds2438_")) != -1) {
-            for (int i = 0; i < DS2438count; i++) {
-                String aliasParam = "alias_ds2438_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_DS2438 + (i * 41), tempAlias);
-                        dbg(F("alias_ds2438_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
-        }
-
-        // Update DS18B20 aliases
-        if (request.indexOf(F("alias_ds18b20_")) != -1) {
-            for (int i = 0; i < DS18B20count; i++) {
-                String aliasParam = "alias_ds18b20_" + String(i + 1) + "=";
-                if (request.indexOf(aliasParam) != -1) {
-                    value = parseParam(request, aliasParam, startIdx, endIdx);
-                    if (startIdx != -1 && isValidAlias(value.c_str())) {
-                        value.toCharArray(tempAlias, 41);
-                        EEPROM.put(EEPROM_ALIAS_DS18B20 + (i * 41), tempAlias);
-                        dbg(F("alias_ds18b20_")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(value);
-                    }
-                }
-            }
-        }
-
-        // Update relay states
-        if (request.indexOf("relay") != -1) {
-            for (int i = 0; i < numOfRelays; i++) {
-                String relayParam = "relay" + String(i + 1) + "=";
-                if (request.indexOf(relayParam) != -1) {
-                    value = parseParam(request, relayParam, startIdx, endIdx);
-                    int val = value.toInt();
-                    if (val >= 0 && val <= 1) {
-                        bitWrite(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8, val);
-                        setRelay(i, val);
-                        dbg(F("Relay ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                    }
-                }
-            }
-        }
-
-        // Update high-side switch states and PWM
-        if (request.indexOf("hss") != -1) {
-            for (int i = 0; i < numOfHSSwitches; i++) {
-                String hssParam = "hss" + String(i + 1) + "=";
-                if (request.indexOf(hssParam) != -1) {
-                    value = parseParam(request, hssParam, startIdx, endIdx);
-                    int val = value.toInt();
-                    if (val >= 0 && val <= 255) {
-                        Mb.MbData[hssPWM1Byte + i] = val;
-                        setHSSwitch(i, val);
-                        dbg(F("HSS ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                    }
-                }
-            }
-        }
-
-        // Update low-side switch states and PWM
-        if (request.indexOf("lss") != -1) {
-            for (int i = 0; i < numOfLSSwitches; i++) {
-                String lssParam = "lss" + String(i + 1) + "=";
-                if (request.indexOf(lssParam) != -1) {
-                    value = parseParam(request, lssParam, startIdx, endIdx);
-                    int val = value.toInt();
-                    if (val >= 0 && val <= 255) {
-                        Mb.MbData[lssPWM1Byte + i] = val;
-                        setLSSwitch(i, val);
-                        dbg(F("LSS ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                    }
-                }
-            }
-        }
-
-        // Update analog output values
-        if (request.indexOf("anaOut") != -1) {
-            for (int i = 0; i < numOfAnaOuts; i++) {
-                String anaOutParam = "anaOut" + String(i + 1) + "=";
-                if (request.indexOf(anaOutParam) != -1) {
-                    value = parseParam(request, anaOutParam, startIdx, endIdx);
-                    int val = value.toInt();
-                    if (val >= 0 && val <= 255) {
-                        Mb.MbData[anaOut1Byte + i] = val;
-                        setAnaOut(i, val);
-                        dbg(F("Analog Output ")); dbg(String(i + 1)); dbg(F(" updated: ")); dbgln(String(val));
-                    }
-                }
-            }
+        for (int i = 0; i < numOfAnaOuts; i++) {
+            if (!outputParam(request, F("anaOut"), i, 255, val)) continue;
+            Mb.MbData[anaOut1Byte + i] = val;
+            setAnaOut(i, val);
         }
 
         // Trigger reset
@@ -1419,16 +1211,8 @@ void handleWebServer() {
                 client.print(i + 1);
                 client.print(F("\",this.checked?1:0)'"));
                 if (bitRead(Mb.MbData[i < 8 ? relOut1Byte : relOut2Byte], i % 8)) client.print(F(" checked"));
-                client.print(F("></td><td><input type='text' maxlength='30' id='alias_relay_"));
-                client.print(i + 1);
-                client.print(F("' name='alias_relay_"));
-                client.print(i + 1);
-                client.print(F("' value='"));
-                EEPROM.get(EEPROM_ALIAS_RELAYS + i * 41, tempAlias);
-                client.print(urlDecode(tempAlias));
-                client.print(F("' onchange='sendCommand(\"alias_relay_"));
-                client.print(i + 1);
-                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.print(F("></td><td>"));
+                printAliasInput(client, F("alias_relay_"), EEPROM_ALIAS_RELAYS, i);
                 client.println(F("</td></tr>"));
             }
             client.println(F("</table></td><td width='50%'>"));
@@ -1475,16 +1259,8 @@ void handleWebServer() {
                 client.print(F("' onchange='sendCommand(\"hss"));
                 client.print(i + 1);
                 client.print(F("\",this.value)'>"));
-                client.print(F("</td><td><input type='text' maxlength='30' id='alias_hss_"));
-                client.print(i + 1);
-                client.print(F("' name='alias_hss_"));
-                client.print(i + 1);
-                client.print(F("' value='"));
-                EEPROM.get(EEPROM_ALIAS_HSS + i * 41, tempAlias);
-                client.print(urlDecode(tempAlias));
-                client.print(F("' onchange='sendCommand(\"alias_hss_"));
-                client.print(i + 1);
-                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_hss_"), EEPROM_ALIAS_HSS, i);
                 client.println(F("</td></tr>"));
             }
             client.println(F("</table></td></tr><tr><td><h3>Low-Side Switches Status (0-255 = 0-V+)</h3><table class='inner'>"));
@@ -1542,16 +1318,8 @@ void handleWebServer() {
                 } else {
                     client.print(F("-"));
                 }
-                client.print(F("</td><td><input type='text' maxlength='30' id='alias_lss_"));
-                client.print(i + 1);
-                client.print(F("' name='alias_lss_"));
-                client.print(i + 1);
-                client.print(F("' value='"));
-                EEPROM.get(EEPROM_ALIAS_LSS + i * 41, tempAlias);
-                client.print(urlDecode(tempAlias));
-                client.print(F("' onchange='sendCommand(\"alias_lss_"));
-                client.print(i + 1);
-                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_lss_"), EEPROM_ALIAS_LSS, i);
                 client.println(F("</td></tr>"));
             }
             client.println(F("</table></td></tr></table></td></tr></table></div>"));
@@ -1578,16 +1346,8 @@ void handleWebServer() {
                 client.print(i + 1);
                 client.print(F("'>"));
                 client.print(1 - inputStatus[i]);
-                client.print(F("</td><td><input type='text' maxlength='30' id='alias_digInput_"));
-                client.print(i + 1);
-                client.print(F("' name='alias_digInput_"));
-                client.print(i + 1);
-                client.print(F("' value='"));
-                EEPROM.get(EEPROM_ALIAS_DIGINPUTS + i * 41, tempAlias);
-                client.print(urlDecode(tempAlias));
-                client.print(F("' onchange='sendCommand(\"alias_digInput_"));
-                client.print(i + 1);
-                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_digInput_"), EEPROM_ALIAS_DIGINPUTS, i);
                 client.println(F("</td></tr>"));
             }
             client.println(F("</tbody></table></td><td width='50%'><h3 class='dig-inputs-title'>Digital Inputs 13-24</h3><table class='inner' id='digInputsTable2'><tbody>"));
@@ -1610,16 +1370,8 @@ void handleWebServer() {
                 client.print(i + 1);
                 client.print(F("'>"));
                 client.print(1 - inputStatus[i]);
-                client.print(F("</td><td><input type='text' maxlength='30' id='alias_digInput_"));
-                client.print(i + 1);
-                client.print(F("' name='alias_digInput_"));
-                client.print(i + 1);
-                client.print(F("' value='"));
-                EEPROM.get(EEPROM_ALIAS_DIGINPUTS + i * 41, tempAlias);
-                client.print(urlDecode(tempAlias));
-                client.print(F("' onchange='sendCommand(\"alias_digInput_"));
-                client.print(i + 1);
-                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.print(F("</td><td>"));
+                printAliasInput(client, F("alias_digInput_"), EEPROM_ALIAS_DIGINPUTS, i);
                 client.println(F("</td></tr>"));
             }
             client.println(F("</tbody></table></td></tr></table></div>"));
@@ -1718,16 +1470,8 @@ void handleWebServer() {
                 client.print(i + 1);
                 client.print(F("'></td><td id='ds2438_vsens"));
                 client.print(i + 1);
-                client.print(F("'></td><td><input type='text' maxlength='30' id='alias_ds2438_"));
-                client.print(i + 1);
-                client.print(F("' name='alias_ds2438_"));
-                client.print(i + 1);
-                client.print(F("' value='"));
-                EEPROM.get(EEPROM_ALIAS_DS2438 + i * 41, tempAlias);
-                client.print(urlDecode(tempAlias));
-                client.print(F("' onchange='sendCommand(\"alias_ds2438_"));
-                client.print(i + 1);
-                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.print(F("'></td><td>"));
+                printAliasInput(client, F("alias_ds2438_"), EEPROM_ALIAS_DS2438, i);
                 client.println(F("</td></tr>"));
             }
             client.println(F("</tbody></table></td><td width='50%'><h3>1-Wire Sensors DS18B20</h3><table class='onewire-table' id='ds18b20Table'><tbody>"));
@@ -1744,16 +1488,8 @@ void handleWebServer() {
                 client.print(oneWireAddressToString(sensors18B20[i]));
                 client.print(F("</td><td id='ds18b20_temp"));
                 client.print(i + 1);
-                client.print(F("'></td><td><input type='text' maxlength='30' id='alias_ds18b20_"));
-                client.print(i + 1);
-                client.print(F("' name='alias_ds18b20_"));
-                client.print(i + 1);
-                client.print(F("' value='"));
-                EEPROM.get(EEPROM_ALIAS_DS18B20 + i * 41, tempAlias);
-                client.print(urlDecode(tempAlias));
-                client.print(F("' onchange='sendCommand(\"alias_ds18b20_"));
-                client.print(i + 1);
-                client.print(F("\",encodeURIComponent(this.value))'>"));
+                client.print(F("'></td><td>"));
+                printAliasInput(client, F("alias_ds18b20_"), EEPROM_ALIAS_DS18B20, i);
                 client.println(F("</td></tr>"));
             }
             client.println(F("</tbody></table></td></tr></table></div></div></body></html>"));
