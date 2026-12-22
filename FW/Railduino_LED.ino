@@ -86,7 +86,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026"
+#define fwVer "LED 1.1 22122026.2"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -99,6 +99,7 @@
 #include <EEPROM.h>
 #include <RailduinoWeb.h>
 #include <RailduinoDebug.h>
+#include <RailduinoUpdate.h>
 #include <avr/wdt.h>
 
 byte mac[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0};
@@ -124,7 +125,9 @@ EthernetUDP udpRecv;
 EthernetUDP udpSend;
 EthernetServer server(80);
 WebSecurity security;            // password of the webserver, master IP filter
+UPDATE_FIRMWARE_MARKER("led", fwVer)
 ModuleDebug debug;               // message log, pause of the master, health of the module
+FirmwareUpdate update;           // update of the firmware over the web
 word pausedOutputs[anaOutFirstByte + 12]; // outputs requested by the master during the pause
 
 #define EEPROM_MODBUSON 1        // 1 = MODBUS TCP enabled
@@ -260,6 +263,7 @@ void setup() {
     wdt_disable();
 
     memset(Mb.MbData, 0, sizeof(Mb.MbData));
+    update.setDebug(&debug);
     debug.begin(Mb.MbData, pausedOutputs, anaOutFirstByte + numOfAnaOuts);
     
     Serial.begin(115200);  
@@ -962,7 +966,7 @@ let u=x.vad!==undefined;let h=Math.min(100,Math.max(0,-12.5+25*x.vad));
 [x.bus,x.sn,x.ok?x.temp.toFixed(2)+' °C':'-',u&&x.ok?h.toFixed(0)+' % ('+x.vad.toFixed(2)+' V)':'',u&&x.ok?Math.max(0,x.vsens*4000).toFixed(0)+' lx ('+x.vsens.toFixed(3)+' V)':'',x.err?'read error '+x.err+'x':''].forEach(t=>el(r,'td',{textContent:t}));});
 });}
 document.addEventListener('DOMContentLoaded',()=>{updateStatus();setInterval(updateStatus,3000);});
-</script></head><body><div class="container"><div class="top"><input type="button" value="Debug" onclick="location.href='/debug'"> <input type="button" value="Reboot" onclick="reboot()"></div>
+</script></head><body><div class="container"><div class="top"><input type="button" value="Debug" onclick="location.href='/debug'"> <input type="button" value="Update" onclick="location.href='/update'"> <input type="button" value="Reboot" onclick="reboot()"></div>
 <h2>Railduino LED</h2><p id="info"></p><p id="paused" class="err"></p>
 )=====";
 
@@ -1149,7 +1153,7 @@ void handleWebServer() {
   BufferedClient client(ethClient);
   String request;
   if (security.readRequest(client, request) && security.authorize(client, request)) {
-    if (debug.handleRequest(client, request)) {
+    if (debug.handleRequest(client, request) || update.handleRequest(client, request)) {
       // done
     } else if (request.startsWith(F("GET /status "))) {
       sendStatus(client);
