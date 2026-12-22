@@ -30,6 +30,12 @@
      LAN check (gateway ping):       10000 ms    // Ethernet module re-initialized after 3 failed pings in a row
    watchdog: 8 s, the board restarts when the main loop gets stuck
 
+   webserver (port 80): status, manual control, names, settings
+     - read only until a password is set, user name is admin
+     - with Miniserver IP set, UDP and Modbus TCP commands from other addresses are ignored
+     - forgotten password: send "password reset" over USB (115200 Bd), "filter off" turns the IP filter off
+     - MODBUS TCP is off by default, it is enabled in the webserver
+
    MODBUS TCP commands: FC1 - FC16
    MODBUS RTU commands: FC3, FC6, FC16
    
@@ -80,6 +86,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
+#define fwVer "LED 1.1 22122026"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -89,6 +96,8 @@
 #include <MgsModbus.h>
 #include <FastLED.h>
 #include <utility/w5100.h>
+#include <EEPROM.h>
+#include <RailduinoWeb.h>
 #include <avr/wdt.h>
 
 byte mac[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0};
@@ -112,6 +121,19 @@ char outputPacketBuffer[outputPacketBufferSize];
 
 EthernetUDP udpRecv;
 EthernetUDP udpSend;
+EthernetServer server(80);
+WebSecurity security;            // password of the webserver, master IP filter
+
+#define EEPROM_MODBUSON 1        // 1 = MODBUS TCP enabled
+#define EEPROM_DESCRIPTION 91
+#define EEPROM_LED_NAMES 200     // 16 x 41 bytes
+#define EEPROM_AO_NAMES 856      // 12 x 41 bytes
+#define EEPROM_SECURITY 3000     // WEB_SEC_EEPROM_SIZE bytes, same as in FW 2.1
+bool modbusTcpOn = false;
+
+#define testLedTime 5000         // white light started from the webserver to find the channel (ms)
+byte testLed = 0;                // 1-16, 0 = off
+unsigned long testLedStart = 0;
 
 #define oneWireCycle 60000
 #define oneWireSubCycle 5000
@@ -218,6 +240,14 @@ float tempDS2438_1, tempDS2438_2;
 float voltDS2438_1, voltDS2438_2;
 float currDS2438_1, currDS2438_2;
 
+// Last valid values for the webserver
+struct SensorValue { float temp, vad, vsens; byte errors; bool valid; };
+SensorValue values2438[2][maxSensors], values18B20[2][maxSensors];
+
+// The Arduino IDE does not generate prototypes behind the long texts of the web page
+void handleWebServer();
+void processCommands();
+
 void setup() {
     // Watchdog stays enabled after a watchdog reset - disable it until setup is done
     MCUSR = 0;
@@ -225,7 +255,7 @@ void setup() {
 
     memset(Mb.MbData, 0, sizeof(Mb.MbData));
     
-    Serial.begin(9600);  
+    Serial.begin(115200);  
    
     dbg("Railduino firmware version: ");
     dbgln(ver);
@@ -289,6 +319,10 @@ void setup() {
     boardAddressStr = String(boardAddress);  
     boardAddressRailStr = railStr + String(boardAddress);
 
+    security.begin(EEPROM_SECURITY);
+    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip); };
+    modbusTcpOn = EEPROM.read(EEPROM_MODBUSON) == 1;
+
     if (ethOn) {
       mac[5] = (0xED + boardAddress);
       listenIpAddress = IPAddress(192, 168, 150, 150 + boardAddress);
@@ -307,6 +341,7 @@ void setup() {
          
       udpRecv.begin(listenPort);
       udpSend.begin(sendPort);
+      server.begin();
 
       dbg("IP: ");
       printIPAddress();
@@ -336,6 +371,8 @@ void setup() {
 void loop() {
 
     wdt_reset();
+
+    security.handleUsb();
     
     processCommands();
     
@@ -348,7 +385,8 @@ void loop() {
     setAnaOut();
        
     if (ethOn) {
-      Mb.MbsRun();
+      handleWebServer();
+      if (modbusTcpOn) Mb.MbsRun();
       IPrenew();
       if (checkEthernetTimer.isOver()) {
         checkEthernet();
@@ -370,7 +408,11 @@ void IPrenew()
   if ((long)(millis() - nextMaintain) < 0) return;
   nextMaintain = millis() + 1000;
   wdt_reset();
+  // W5100 has only 4 sockets, with MODBUS TCP all are in use and DHCP needs one
+  bool freeSocket = modbusTcpOn && W5100.getChip() == 51;
+  if (freeSocket) udpSend.stop();
   byte rtnVal = Ethernet.maintain();
+  if (freeSocket) udpSend.begin(sendPort);
   switch(rtnVal) {
        case 1: dbgln(F("DHCP renew fail"));
                nextMaintain = millis() + dhcpRetryDelay;
@@ -414,6 +456,7 @@ void resetEthernetModule()
   Ethernet.begin(mac, ethIP, ethDns, ethGateway, ethSubnet);
   udpRecv.begin(listenPort);
   udpSend.begin(sendPort);
+  server.begin();
   dbgln(F("Ethernet module re-initialized"));
 }
 
@@ -640,6 +683,16 @@ float dsreadtemp(OneWire ow, byte addr[8]) {
 }
 
 
+// Store a value for the webserver, the last valid one is kept after a failed read
+void storeValue(SensorValue& s, bool ok, float temp, float vad, float vsens) {
+  if (!ok) { if (s.errors < 255) s.errors++; return; }
+  s.temp = temp;
+  s.vad = vad;
+  s.vsens = vsens;
+  s.errors = 0;
+  s.valid = true;
+}
+
 void processOnewire() {
   
    static byte oneWireState = 0;
@@ -664,7 +717,8 @@ void processOnewire() {
        if ((oneWireCnt < DS2438count[0])){          
           ds2438[0].begin();
           ds2438[0].update(sensors2438[0][oneWireCnt]);
-           if (!ds2438[0].isError()) {
+           storeValue(values2438[0][oneWireCnt], !ds2438[0].isError(), ds2438[0].getTemperature(), ds2438[0].getVoltage(DS2438_CHA), ds2438[0].getVoltage(DS2438_CHB));
+          if (!ds2438[0].isError()) {
              tempDS2438_1 = ds2438[0].getTemperature();
              voltDS2438_1 = ds2438[0].getVoltage(DS2438_CHA);
              currDS2438_1 = ds2438[0].getVoltage(DS2438_CHB);
@@ -686,6 +740,7 @@ void processOnewire() {
        if ((oneWireCnt < DS2438count[1])){          
           ds2438[1].begin();
           ds2438[1].update(sensors2438[1][oneWireCnt]);
+          storeValue(values2438[1][oneWireCnt], !ds2438[1].isError(), ds2438[1].getTemperature(), ds2438[1].getVoltage(DS2438_CHA), ds2438[1].getVoltage(DS2438_CHB));
           if (!ds2438[1].isError()) {
              tempDS2438_2 = ds2438[1].getTemperature();
              voltDS2438_2 = ds2438[1].getVoltage(DS2438_CHA);
@@ -720,6 +775,7 @@ void processOnewire() {
       if ((oneWireCnt < DS18B20count[0])){
            // read once - the value sent over UDP and the one in Modbus must be the same reading
            float temp = dsreadtemp(ds[0],sensors18B20[0][oneWireCnt]);
+           storeValue(values18B20[0][oneWireCnt], !isnan(temp), temp, 0, 0);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + oneWireCnt] = temp*100;
              sendMsg("1w1 " + oneWireAddressToString(sensors18B20[0][oneWireCnt]) + " " + String(temp, 2));
@@ -751,6 +807,7 @@ void processOnewire() {
      }
       if ((oneWireCnt < DS18B20count[1])){
            float temp = dsreadtemp(ds[1],sensors18B20[1][oneWireCnt]);
+           storeValue(values18B20[1][oneWireCnt], !isnan(temp), temp, 0, 0);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + maxSensors + oneWireCnt] = temp*100;
              sendMsg("1w2 " + oneWireAddressToString(sensors18B20[1][oneWireCnt]) + " " + String(temp, 2));
@@ -796,6 +853,14 @@ void setLedsShow() {
        fill_solid(leds, 1,  CRGB( Mb.MbData[rgbOutFirstByte + i*5], Mb.MbData[rgbOutFirstByte + i*5 + 1], Mb.MbData[rgbOutFirstByte + i*5 + 2]));
        uint16_t blk = Mb.MbData[rgbOutFirstByte + i * 5 + 4];
        uint8_t dim = Mb.MbData[rgbOutFirstByte + i * 5 + 3];
+       if (testLed == i + 1) {
+          if (millis() - testLedStart < testLedTime) {
+            fill_solid(leds, 1, CRGB(255, 255, 255));
+            FastLED[i].showLeds(255);
+            continue;
+          }
+          testLed = 0;
+       }
        if (blk > 0) {
           // Phase within one cycle only: millis() itself must not be converted to float,
           // on AVR float has a 24-bit mantissa and the breathing gets choppy after days of uptime.
@@ -815,6 +880,257 @@ void setAnaOut() {
    
 }
 
+// ---------------------------------------------------------------- webserver
+// Page of the LED module, the rows are created in the browser from /status
+const char pageHead[] PROGMEM = R"=====(<!DOCTYPE HTML><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>Railduino LED</title><style>
+body{font-family:Arial,sans-serif;font-size:14px}.container{max-width:1000px;margin:0 auto;position:relative}h2,h3{color:#444}
+table.outer{border:1px solid #ccc;width:100%;border-radius:8px;background-color:#f8f9fa;padding:0 10px 10px 15px}
+td{vertical-align:top;padding:2px}table table td{vertical-align:middle;height:26px}
+input{font-size:14px;color:#555;padding:3px;border:1px solid #ccc;border-radius:4px}input[type=color]{padding:0;width:40px;height:24px}
+input[type=number]{width:60px}.name{width:150px}.top{position:absolute;top:0;right:0}.err{color:red}.note{color:#777}
+.other-settings-table td:first-child{width:170px}
+</style><script>
+)=====";
+
+const char pageScript[] PROGMEM = R"=====(
+let built=false;const $=i=>document.getElementById(i);
+const cmd=q=>ask('/command?'+q).then(updateStatus);
+const enc=encodeURIComponent;
+function el(p,t,a){let e=document.createElement(t);Object.assign(e,a);p.appendChild(e);return e;}
+function cell(r,t,a){let c=el(r,'td',{});return el(c,t,a);}
+function set(i,v){let e=$(i);if(e&&document.activeElement!==e&&e.value!=v)e.value=v;}
+const hex=l=>'#'+l.slice(0,3).map(x=>(x&255).toString(16).padStart(2,'0')).join('');
+function build(d){
+d.led.forEach((l,i)=>{let n=i+1,r=el($('leds'),'tr',{});
+cell(r,'span',{textContent:'LED '+n,title:'UDP: rail'+d.addr+' led'+n+' rgb BBBGGGRRR | dim 0-255 | blk 0-9999'});
+cell(r,'input',{type:'color',id:'c'+n,onchange:e=>cmd('led='+n+'&rgb='+e.target.value.slice(1))});
+cell(r,'input',{type:'number',id:'d'+n,min:0,max:255,onchange:e=>cmd('led='+n+'&dim='+e.target.value)});
+cell(r,'input',{type:'number',id:'b'+n,min:0,max:9999,onchange:e=>cmd('led='+n+'&blk='+e.target.value)});
+cell(r,'input',{type:'button',value:'Test',onclick:()=>cmd('test='+n)});
+cell(r,'input',{className:'name',maxLength:30,value:d.ledNames[i],onchange:e=>cmd('ledName='+n+'&name='+enc(e.target.value))});});
+d.ao.forEach((v,i)=>{let n=i+1,r=el($('aos'),'tr',{});
+cell(r,'span',{textContent:'AO '+n,title:'UDP: rail'+d.addr+' ao'+n+' 0-255'});
+cell(r,'input',{type:'range',id:'a'+n,min:0,max:255,onchange:e=>cmd('ao='+n+'&val='+e.target.value)});
+cell(r,'span',{id:'v'+n});
+cell(r,'input',{className:'name',maxLength:30,value:d.aoNames[i],onchange:e=>cmd('aoName='+n+'&name='+enc(e.target.value))});});
+$('desc').value=d.desc;$('modbus').checked=d.modbus==1;built=true;}
+function updateStatus(){return fetch('/status').then(r=>r.json()).then(d=>{secUpdate(d);if(!built)build(d);
+$('info').textContent='rail'+d.addr+' | IP '+d.ip+' | gateway '+d.gw+' | MAC '+d.mac+' | firmware '+d.ver+' | running '+Math.floor(d.up/86400)+' d '+Math.floor(d.up%86400/3600)+' h '+Math.floor(d.up%3600/60)+' min';
+d.led.forEach((l,i)=>{let n=i+1;set('c'+n,hex(l));set('d'+n,l[3]);set('b'+n,l[4]);});
+d.ao.forEach((v,i)=>{let n=i+1;set('a'+n,v);$('v'+n).textContent=v+' ('+(v/25.5).toFixed(1)+' V)';});
+let s=$('sens');s.textContent='';d.sensors.forEach(x=>{let r=el(s,'tr',{className:x.err?'err':''});
+let u=x.vad!==undefined;let h=Math.min(100,Math.max(0,-12.5+25*x.vad));
+[x.bus,x.sn,x.ok?x.temp.toFixed(2)+' °C':'-',u&&x.ok?h.toFixed(0)+' % ('+x.vad.toFixed(2)+' V)':'',u&&x.ok?Math.max(0,x.vsens*4000).toFixed(0)+' lx ('+x.vsens.toFixed(3)+' V)':'',x.err?'read error '+x.err+'x':''].forEach(t=>el(r,'td',{textContent:t}));});
+});}
+document.addEventListener('DOMContentLoaded',()=>{updateStatus();setInterval(updateStatus,3000);});
+</script></head><body><div class="container"><div class="top"><input type="button" value="Reboot" onclick="reboot()"></div>
+<h2>Railduino LED</h2><p id="info"></p>
+)=====";
+
+const char pageBody[] PROGMEM = R"=====(
+<table class="outer"><tr><td><h3>LED outputs</h3><table><tr><td></td><td>Color</td><td>Dim</td><td>Breathing (ms)</td><td></td><td>Name</td></tr><tbody id="leds"></tbody></table>
+<p class="note">Breathing = half of the cycle in ms, 0 = steady light. Values set here last until the next command from the Miniserver.</p></td>
+<td><h3>Analog outputs</h3><table id="aos"></table></td></tr></table><br>
+<table class="outer"><tr><td><h3>1-Wire sensors</h3><table cellspacing="6"><tr><td>Bus</td><td>ID</td><td>Temperature</td><td>Humidity</td><td>Light</td><td></td></tr><tbody id="sens"></tbody></table></td></tr></table><br>
+<table class="outer"><tr><td><h3>Settings</h3><table class="other-settings-table"><tr><td>Description</td><td><input class="name" id="desc" maxlength="30" onchange="cmd('desc='+enc(this.value))"></td></tr>
+<tr><td>Modbus TCP (port 502)</td><td><input type="checkbox" id="modbus" onchange="cmd('modbus='+(this.checked?1:0))"> applied after reboot</td></tr></table></td></tr></table><br>
+</div></body></html>
+)=====";
+
+// Value of a URL parameter, returns false if it is not in the request
+bool urlParam(const String& request, const __FlashStringHelper* name, String& value) {
+  String key = String(name) + "=";
+  int from = request.indexOf("?" + key);
+  if (from == -1) from = request.indexOf("&" + key);
+  if (from == -1) return false;
+  from += key.length() + 1;
+  int to = from;
+  while (to < (int)request.length() && request[to] != '&' && request[to] != ' ') to++;
+  value = request.substring(from, to);
+  return true;
+}
+
+// Number within limits, returns -1 if it is missing or wrong
+long urlNumber(const String& request, const __FlashStringHelper* name, long minVal, long maxVal) {
+  String value;
+  if (!urlParam(request, name, value) || value.length() == 0 || value.length() > 5) return -1;
+  for (byte i = 0; i < value.length(); i++) if (!isDigit(value[i])) return -1;
+  long n = value.toInt();
+  return (n >= minVal && n <= maxVal) ? n : -1;
+}
+
+// Text of max. 40 bytes without characters with a meaning in HTML or JSON, a UTF-8 character is never cut in half
+void saveText(int addr, const String& encoded) {
+  char text[41];
+  byte len = 0;
+  for (unsigned int i = 0; i < encoded.length() && len < 40; i++) {
+    char c = encoded[i];
+    if (c == '+') c = ' ';
+    if (c == '%') {
+      if (i + 2 >= encoded.length()) break;
+      char h[3] = {encoded[i + 1], encoded[i + 2], 0};
+      c = strtol(h, NULL, 16);
+      i += 2;
+    }
+    if ((byte)c < 32 || c == 127 || strchr("<>&\"'\\", c)) continue;
+    text[len++] = c;
+  }
+  if (len == 40) { // the last character may not be complete
+    byte start = len;
+    while (start > 0 && ((byte)text[start - 1] & 0xC0) == 0x80) start--;
+    if (start > 0 && (byte)text[start - 1] >= 0xC0) {
+      byte lead = text[start - 1];
+      byte need = lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : 2);
+      if (len - (start - 1) < need) len = start - 1;
+    }
+  }
+  for (byte i = 0; i < 41; i++) EEPROM.update(addr + i, i < len ? text[i] : 0);
+}
+
+void printText(Print& out, int addr) {
+  out.print('"');
+  for (byte i = 0; i < 40; i++) {
+    byte c = EEPROM.read(addr + i);
+    if (c == 0 || c == 0xFF) break;
+    out.write(c);
+  }
+  out.print('"');
+}
+
+void printSensor(Print& out, bool& first, byte bus, byte* address, const SensorValue& v, bool isDS2438) {
+  if (!first) out.print(',');
+  first = false;
+  out.print(F("{\"bus\":")); out.print(bus + 1);
+  out.print(F(",\"sn\":\"")); out.print(oneWireAddressToString(address));
+  out.print(F("\",\"ok\":")); out.print(v.valid ? 1 : 0);
+  out.print(F(",\"err\":")); out.print(v.errors);
+  out.print(F(",\"temp\":")); out.print(v.temp, 2);
+  if (isDS2438) {
+    out.print(F(",\"vad\":")); out.print(v.vad, 2);
+    out.print(F(",\"vsens\":")); out.print(v.vsens, 3);
+  }
+  out.print('}');
+}
+
+void sendStatus(BufferedClient& client) {
+  client.println(F("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n"));
+  client.print(F("{\"addr\":")); client.print(boardAddress);
+  client.print(F(",\"ip\":\"")); client.print(Ethernet.localIP());
+  client.print(F("\",\"gw\":\"")); client.print(Ethernet.gatewayIP());
+  client.print(F("\",\"mac\":\""));
+  for (byte i = 0; i < 6; i++) {
+    if (mac[i] < 16) client.print('0');
+    client.print(mac[i], HEX);
+    if (i < 5) client.print(':');
+  }
+  client.print(F("\",\"ver\":\"")); client.print(F(fwVer));
+  client.print(F("\",\"up\":")); client.print(millis() / 1000);
+  client.print(F(",\"modbus\":")); client.print(EEPROM.read(EEPROM_MODBUSON) == 1 ? 1 : 0);
+  client.print(F(",\"desc\":")); printText(client, EEPROM_DESCRIPTION);
+  client.print(F(",\"led\":["));
+  for (byte i = 0; i < numOfLEDControllers; i++) {
+    client.print(i ? F(",[") : F("["));
+    for (byte j = 0; j < 5; j++) {
+      if (j) client.print(',');
+      client.print(Mb.MbData[rgbOutFirstByte + i * 5 + j]);
+    }
+    client.print(']');
+  }
+  client.print(F("],\"ao\":["));
+  for (byte i = 0; i < numOfAnaOuts; i++) {
+    if (i) client.print(',');
+    client.print(Mb.MbData[anaOutFirstByte + i]);
+  }
+  client.print(F("],\"ledNames\":["));
+  for (byte i = 0; i < numOfLEDControllers; i++) {
+    if (i) client.print(',');
+    printText(client, EEPROM_LED_NAMES + i * 41);
+  }
+  client.print(F("],\"aoNames\":["));
+  for (byte i = 0; i < numOfAnaOuts; i++) {
+    if (i) client.print(',');
+    printText(client, EEPROM_AO_NAMES + i * 41);
+  }
+  client.print(F("],\"sensors\":["));
+  bool first = true;
+  for (byte b = 0; b < 2; b++) {
+    for (byte i = 0; i < DS2438count[b]; i++) printSensor(client, first, b, sensors2438[b][i], values2438[b][i], true);
+    for (byte i = 0; i < DS18B20count[b]; i++) printSensor(client, first, b, sensors18B20[b][i], values18B20[b][i], false);
+  }
+  client.print(F("],"));
+  security.printStatus(client);
+  client.println('}');
+}
+
+void handleWebCommand(BufferedClient& client, const String& request) {
+  bool ok = false;
+  String text;
+  long n, v;
+  if ((n = urlNumber(request, F("led"), 1, numOfLEDControllers)) > 0) {
+    word* led = &Mb.MbData[rgbOutFirstByte + (n - 1) * 5];
+    if (urlParam(request, F("rgb"), text) && text.length() == 6) {
+      char* end;
+      unsigned long rgb = strtoul(text.c_str(), &end, 16);
+      if (*end == 0) {
+        led[0] = rgb >> 16;
+        led[1] = (rgb >> 8) & 0xFF;
+        led[2] = rgb & 0xFF;
+        ok = true;
+      }
+    }
+    if ((v = urlNumber(request, F("dim"), 0, 255)) >= 0) { led[3] = v; ok = true; }
+    if ((v = urlNumber(request, F("blk"), 0, 9999)) >= 0) { led[4] = v; ok = true; }
+  } else if ((n = urlNumber(request, F("ao"), 1, numOfAnaOuts)) > 0) {
+    if ((v = urlNumber(request, F("val"), 0, 255)) >= 0) { Mb.MbData[anaOutFirstByte + n - 1] = v; ok = true; }
+  } else if ((n = urlNumber(request, F("test"), 1, numOfLEDControllers)) > 0) {
+    testLed = n;
+    testLedStart = millis();
+    ok = true;
+  } else if ((n = urlNumber(request, F("ledName"), 1, numOfLEDControllers)) > 0) {
+    if ((ok = urlParam(request, F("name"), text))) saveText(EEPROM_LED_NAMES + (n - 1) * 41, text);
+  } else if ((n = urlNumber(request, F("aoName"), 1, numOfAnaOuts)) > 0) {
+    if ((ok = urlParam(request, F("name"), text))) saveText(EEPROM_AO_NAMES + (n - 1) * 41, text);
+  } else if ((v = urlNumber(request, F("modbus"), 0, 1)) >= 0) {
+    EEPROM.update(EEPROM_MODBUSON, v);
+    ok = true;
+  } else if (urlParam(request, F("desc"), text)) {
+    saveText(EEPROM_DESCRIPTION, text);
+    ok = true;
+  }
+  client.println(ok ? F("HTTP/1.1 200 OK") : F("HTTP/1.1 400 Bad Request"));
+  client.println(F("Content-Type: text/plain\r\nConnection: close\r\n"));
+  client.println(ok ? F("OK") : F("Wrong parameter or value."));
+}
+
+void handleWebServer() {
+  EthernetClient ethClient = server.available();
+  if (!ethClient) return;
+  BufferedClient client(ethClient);
+  String request;
+  if (security.readRequest(client, request) && security.authorize(client, request)) {
+    if (request.startsWith(F("GET /status "))) {
+      sendStatus(client);
+    } else if (request.startsWith(F("GET /command?"))) {
+      handleWebCommand(client, request);
+    } else if (request.startsWith(F("GET /reboot"))) {
+      client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nRebooting"));
+      client.stop();
+      delay(100);
+      resetFunc();
+    } else if (request.startsWith(F("GET / "))) {
+      client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nCache-Control: no-store\r\nConnection: close\r\n"));
+      client.print((const __FlashStringHelper*)pageHead);
+      security.printScript(client);
+      client.print((const __FlashStringHelper*)pageScript);
+      security.printSection(client);
+      client.print((const __FlashStringHelper*)pageBody);
+    } else {
+      client.println(F("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n404 Not Found"));
+    }
+  }
+  client.stop();
+}
+
 boolean receivePacket(String *cmd) {
 
     if (!rtuOn) {
@@ -832,7 +1148,8 @@ boolean receivePacket(String *cmd) {
       int packetSize = udpRecv.parsePacket();
       if (packetSize) {
         memset(inputPacketBuffer, 0, sizeof(inputPacketBuffer));
-        udpRecv.read(inputPacketBuffer, inputPacketBufferSize);
+        udpRecv.read(inputPacketBuffer, inputPacketBufferSize - 1);
+        if (!security.commandAllowed(udpRecv.remoteIP())) return false; // not from the master
         *cmd = String(inputPacketBuffer);
         if (cmd->startsWith(boardAddressRailStr)) {
             commandReceived = true;
