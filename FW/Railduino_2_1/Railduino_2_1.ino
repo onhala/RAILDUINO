@@ -1857,13 +1857,14 @@ void setup() {
     auto initEEPROMString = [](int addr, char* var) {
         char temp[41];
         EEPROM.get(addr, temp);
-        int len = strnlen(temp, 41);
+        temp[40] = 0; // erased EEPROM has no terminating zero
+        int len = strlen(temp);
         for (int j = len; j < 41; j++) temp[j] = 0; // Vynuluje garbage za řetězcem
         if (isValidAlias(temp)) {
             strcpy(var, temp);
         } else {
             var[0] = '\0';
-            EEPROM.put(addr, var);
+            EEPROM.update(addr, 0); // empty string (put() would save the pointer)
         }
     };
 
