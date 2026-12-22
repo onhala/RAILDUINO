@@ -40,7 +40,7 @@ static bool writePage(uint32_t addr) {
     memcpy(updFrameArea + UPD_ERASE_ADDR, &addr, 4);
     UPD_INTERRUPT_ON();
     callBoot();
-    wdt_enable(WDTO_8S);
+    wdt_enable(WDTO_8S); wdt_reset();
     TIMSK0 = t[0]; TIMSK1 = t[1]; TIMSK2 = t[2]; TIMSK3 = t[3]; TIMSK4 = t[4]; TIMSK5 = t[5]; EIMSK = ei; PCICR = pc;
     UCSR0B = u0; UCSR1B = u1; UCSR2B = u2; UCSR3B = u3; SPCR = sp; ADCSRA = ad; TWCR = tw; EECR = ee & ~_BV(EEPE); ACSR = ac;
     timer0_millis += 32;

@@ -55,7 +55,7 @@ static uint8_t writePage(uint32_t addr) {
     UPD_INTERRUPT_ON();
     callBoot();
     cli();
-    wdt_enable(WDTO_8S);
+    wdt_enable(WDTO_8S); wdt_reset();
   }
   return 0;
 }
@@ -79,7 +79,7 @@ static void jumps(void) {
 
 void copierMain(void) {
   UPD_MASK_INTERRUPTS();
-  wdt_enable(WDTO_8S);
+  wdt_enable(WDTO_8S); wdt_reset();
   for (uint8_t i = 0; i < sizeof(rec); i++) ((uint8_t*)&rec)[i] = pgm_read_byte_far(UPD_RECORD + i);
   memset(frame, 0, sizeof(frame));
   uint8_t ok = rec.magic == UPD_MAGIC;
@@ -96,6 +96,6 @@ void copierMain(void) {
   // Start of the new firmware, or another attempt if something has failed
   EIND = 0;
   RAMPZ = 0;
-  wdt_enable(WDTO_15MS);
+  wdt_enable(WDTO_15MS); wdt_reset();
   for (;;);
 }
