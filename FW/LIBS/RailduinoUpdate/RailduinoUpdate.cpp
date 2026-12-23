@@ -164,7 +164,7 @@ const __FlashStringHelper* FirmwareUpdate::check(uint32_t* id) {
   return NULL;
 }
 
-// Stores the copier and the record, then starts the copier. It does not return.
+// Stores the copier and the record, then starts the copier. It returns only if the write to flash has failed.
 void FirmwareUpdate::install(uint32_t id) {
   bool ok = true;
   for (uint16_t p = 0; ok && p < sizeof(copierCode); p += 256) {
@@ -178,8 +178,9 @@ void FirmwareUpdate::install(uint32_t id) {
   if (!ok || !writePage(UPD_RECORD)) {
     if (debug) debug->event(F("firmware update failed, the old one stays"));
     size = 0;
-    return;
+    return; // interrupts are still on, the module continues with the old firmware
   }
+  if (debug) debug->restart();
   cli();
   asm volatile("jmp 0x3bb00");
 }
@@ -204,7 +205,7 @@ progress{width:100%}#msg{font-weight:bold}.err{color:#b00}.ok{color:#080}</style
 <div class="box"><input type="file" id="file" accept=".hex,.bin" onchange="load()"><p>New: <span id="new">choose a .hex or .bin file</span></p>
 <input type="button" id="go" value="Update" disabled onclick="go()"></div>
 <div class="box"><progress id="bar" max="100" value="0"></progress><p id="msg"></p></div>
-<p>The module works normally while the file is being sent. Then it rewrites its firmware for about 20 seconds, does not react to commands and restarts with the outputs off. A power failure does not matter, it continues after start.</p>
+<p>The module works normally while the file is being sent. Then it rewrites its firmware for about 20 seconds, does not react to commands and restarts with the outputs off. After a power failure it continues after start, only a failure during the rewriting of the first page (about 18 ms) has to be repaired over USB.</p>
 <script>
 const $=i=>document.getElementById(i),H={'X-Railduino':'1'},CH=2048,wait=t=>new Promise(r=>setTimeout(r,t));let info,fw,busy=false;
 const show=(t,c)=>{$('msg').textContent=t;$('msg').className=c||'';},mark=s=>{let m=s.match(/^RAILDUINO-FW:1:(\w+):(.*)$/);return m?[m[1],m[2].replace(/;$/,'')]:null;};
@@ -277,7 +278,6 @@ bool FirmwareUpdate::handleRequest(BufferedClient& client, const String& request
   if (finish) {
     client.stop();
     delay(100);
-    if (debug) debug->restart();
     install(id);
   }
   return true;

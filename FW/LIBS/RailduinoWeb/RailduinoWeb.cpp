@@ -244,6 +244,7 @@ bool WebSecurity::locked() {
 
 // b64 = base64 of "admin:password"
 bool WebSecurity::verify(const char* b64) {
+  if (!b64[0]) return false; // no password was sent (first request of a browser, monitoring) - not an attempt to guess it
   if (acceptedAuth[0] && strcmp(b64, acceptedAuth) == 0) return true;
   if (locked()) return false;
   char plain[6 + WEB_PASS_MAX + 1];
