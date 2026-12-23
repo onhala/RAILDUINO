@@ -12,7 +12,7 @@ docker run --rm -v "$PWD":/repo railduino-sim build
 docker run --rm -v "$PWD":/repo railduino-sim scenarios
 ```
 
-Obraz je ověřený na Macu s Apple Silicon (aarch64), na x86_64 zatím jen scénář `sec` v emulaci. Knihovna simavr se připojuje staticky, se sdílenou verzí z Ubuntu by se nepoužil rychlý model SPI z `avr_spi_fast.c`: deska je pak pomalá a scénáře `sec` a `dbg` hlásí chyby. Jinou knihovnu nastavíš proměnnou `SIMAVR_LIBS`.
+Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actions. Knihovna simavr se připojuje staticky, se sdílenou verzí z Ubuntu by se nepoužil rychlý model SPI z `avr_spi_fast.c`: deska je pak pomalá a scénáře `sec` a `dbg` hlásí chyby. Jinou knihovnu nastavíš proměnnou `SIMAVR_LIBS`.
 
 | Příkaz | Co ověří | Trvá |
 |---|---|---|
