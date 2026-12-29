@@ -16,33 +16,83 @@ Klikací ukázka: [web-navrh.html](web-navrh.html). Stav: návrh ke schválení,
 
 ## Pravidla pro desku
 
-1. Kontrola routeru nečeká: ping se odešle a odpověď se vyzvedne v dalších průchodech.
+1. **Kontrola routeru nečeká:** ping se odešle a odpověď se vyzvedne v dalších průchodech. Socket si půjčí od odesílání UDP; odeslání zprávy ping ukončí. Příjem UDP se kvůli pingu nikdy nezavře (dnes ano, po pěti vynechaných kontrolách).
 2. Když s deskou někdo prokazatelně komunikuje, ping se přeskočí.
-3. Odpověď webu se posílá po kouscích, mezi nimi se vyřizují příkazy. Cíl: web nepřidá na jeden průchod víc než 5 ms (ověřit měřením).
-4. Při návalu příkazů deska odpoví jen krátké „mám napilno“ a prohlížeč to zkusí později.
-5. Žádné trvalé spojení (WebSocket, SSE): síťový čip má jen 4 spojení a jedno by bylo stále obsazené.
+3. **Celé webové spojení je stavový automat:** čtení požadavku, odeslání i zavření po krocích, mezi nimi příkazy. Cíl: web nepřidá na jeden průchod víc než 5 ms. Výjimky: zápis stránky paměti při aktualizaci (asi 32 ms) a uložení hesla.
+4. Proměnlivé odpovědi do 2 kB se připraví a pošlou najednou, aby se data mezi kousky nezměnila.
+5. Nečinné spojení se po 2–3 s zavře. Prohlížeče si je otevírají dopředu a dvě by dnes web zablokovala.
+6. Při návalu příkazů deska odpoví krátce HTTP 503 s důvodem.
+7. Žádné trvalé spojení (WebSocket, SSE): síťový čip má jen 4 spojení.
+8. **Paměť:** naměřené minimum volné RAM je 790 B. `.5` ji nesmí snížit pod 700 B.
 
 ## Pravidla pro prohlížeč
 
-1. Stránka se stáhne jednou a zůstane v mezipaměti podle verze firmwaru. Posílá se komprimovaná.
-2. Názvy a nastavení se načtou při otevření a po změně. Pravidelně jen krátký živý stav.
-3. Dotaz po 5 s, po 2 minutách bez dotyku po 15 s, ve skryté záložce vůbec. Další dotaz až po odpovědi na předchozí.
-4. Při neúspěchu pauzy 2, 4, 8, 16 a 30 s.
-5. Animace a vtipné texty běží jen v prohlížeči.
+1. Stránka zůstane v mezipaměti a prohlížeč se jen zeptá, zda platí (`no-cache` + ETag z typu desky, verze a sestavení). Po aktualizaci se sama načte nová. Posílá se komprimovaná s uvedenou délkou.
+2. Nastavení se načte při otevření a po změně, pravidelně jen krátký živý stav.
+3. Dotaz po 5 s, po 2 minutách bez dotyku po 15 s, ve skryté záložce vůbec. Další až po odpovědi na předchozí.
+4. **Výjimka Ladění:** záznam se čte po 1 s i ve skryté záložce, protože technik má přitom otevřený Loxone Config a deska si pamatuje jen 30–45 zpráv. Zmeškané se vypíšou.
+5. Při neúspěchu pauzy 2, 4, 8, 16 a 30 s. Animace a vtipy běží jen v prohlížeči.
 
-## Co uvidí člověk
+## Proč dnes selhává kontrola routeru
 
-- **Stáří dat:** deska nemá hodiny, pošle stáří měření v sekundách a čas dopočítá prohlížeč. Hodnota starší než 2,5 cyklu se označí jako neaktuální.
-- **Čekání:** do 1 s nic, od 1 s poznámka v hlavičce, od 3 s domeček s rozsvěcenými okny. Po delším výpadku klidná zpráva, co zkontrolovat. Poslední známé hodnoty zůstávají vidět.
-- **LED:** 16 výstupů najednou, úprava jen u vybraného. Dnes je na stránce 117 políček.
+Příčina není prokázaná. `.5` zapíše číslo spojení a stav čipu před pingem a po něm a rozliší tyto možnosti:
 
-## Aktualizace přes web na deskách s různým zavaděčem
+| Možnost | Jak se pozná |
+|---|---|
+| Po webovém spojení zůstanou v čipu rozešlé ukazatele a odejdou stará data (nejspíš) | po otevření se liší TX_RD a TX_WR nebo není volných 2 048 B |
+| Router neodpoví na ARP | příznak TIMEOUT po prodloužení čekání na 2 s |
+| Odpověď přijde, ale čte se ze špatného místa | přijatá data beze shody |
 
-Jeden firmware pozná zavaděč podle otisku a použije jeho adresu zápisu. Neznámý odmítne.
+Dřívější pokus s nečinným spojením nic nedokazuje: obsadil poslední volné spojení a deska kontrolu jen přeskakovala.
 
-- Dnes podporovaný: vstup `0x3F3E8`.
-- Starší zavaděč z roku 2013: zápis stránky je v něm také, podle rozboru kódu od `0x3F89E`, s jiným rozložením proměnných (adresa stránky `Y+0x120`, adresa mazání `Y+0x132`, data `Y+11`). **Zatím jen přečteno z kódu, nevyzkoušeno.** Ověřit v simulátoru, pak na stole.
+## Pro koho web je
+
+Nástroj pro toho, kdo desku zprovozňuje a pak s ní pracuje v Loxonu. Není to ovládání domácnosti: deska zná jen čísla výstupů a jejich význam určuje Loxone.
+
+- **Poznámka k výstupu** žije jen v otevřené záložce prohlížeče. Do desky se neukládá, aby se nerozešla s názvy v Loxonu. Dnešní ukládání názvů LED a AO do desky proto z webu záměrně zmizí.
+- **Srozumitelné pro oba:** nejdřív jednou větou co se děje a proč, pak co s tím, technické údaje v rozbalovacím řádku.
+- **Humor** jen při krátkém čekání, vždy až pod věcným vysvětlením. Nikdy v Ladění a Aktualizaci, při pauze, výpadku, chybě, restartu ani u varování.
+- **Která deska to je:** v domě jich bývá víc. Hlavička i název záložky začínají adresou a popisem (`rail15 · popis`), nebezpečné kroky se ptají s názvem desky. Bez popisu web nabídne ho doplnit.
+- **Najít desku:** obě kontrolky na desce (vývody 13 a 17) se 30 s rychle střídají, web odpočítává a umí to ukončit. Že je druhá kontrolka vidět, ověřit na desce.
+- **Staré názvy výstupů** uložené dřívějším webem nová verze ukáže k opsání a po potvrzení smaže.
+- **Pauza Miniserveru:** Modbus TCP zůstane čitelný, odmítne se jen zápis (dnes se odpojí celý).
+- **Důvod čekání se nesmí hádat:** že má deska napilno, web tvrdí jen tehdy, když to deska sama napsala (HTTP 503 s důvodem). Když nepřijde nic, řekne, že důvod nezná.
+- **Jazyk** se zvolí podle prohlížeče, volbu z hlavičky si prohlížeč pamatuje. Každý jazyk je jeden soubor textů (`FW/web/lang/cs.json`, `en.json`); nový vznikne překladem anglického a sestavení ho samo přidá do výběru. Chybějící text nahradí angličtina a sestavení na něj upozorní. Které jazyky se do desky nahrají, se volí při sestavení. Hlášky desky chodí jako kódy a překládá je prohlížeč.
+- **Vzhled** vlastní: klidné dlaždice, zelený akcent, světlý i tmavý režim. Bez loga, písma, ikon a rozvržení Loxone.
+
+## Co dnešní web umí a kde to bude
+
+| Dnes | Nově |
+|---|---|
+| Adresa, IP, brána, MAC, verze, doba běhu, popis | hlavička, Nastavení → Údaje o desce, Ladění → Zdraví |
+| LED 1–16: barva, jas, dýchání v ms, test, nápověda UDP | Přehled |
+| AO 1–12: hodnota 0–255 a volty | Přehled |
+| Názvy LED a AO v desce | záměrně nahrazeno dočasnou poznámkou |
+| Čidla: sběrnice, ID, teplota, vlhkost, světlo, napětí, chyby čtení, víc než 10 čidel | Přehled, navíc čas měření |
+| Cyklus 1-Wire, Modbus TCP, popis | Nastavení |
+| Heslo, režim jen pro čtení bez hesla | Nastavení, upozornění na každé stránce |
+| IP Miniserveru, použít poslední, poslední příkaz, odmítnuté, varování před neznámou adresou | Nastavení |
+| Restart s potvrzením | Nastavení |
+| Pauza Miniserveru 5/15/60 min, ukončení, upozornění | Ladění, upozornění na každé stránce |
+| Zkušební příkaz | Ladění |
+| Záznam: 7 sloupců, filtr druhu a textu, zastavit, vymazat, CSV, počet a zmeškané | Ladění |
+| Paměť, halda, průchody za s, nejdelší průchod a část, restarty a důvod | Ladění → Zdraví |
+| Aktualizace: soubor, kontrola typu a délky, průběh, výsledek | Aktualizace |
+
+## Aktualizace přes web: otevřený problém
+
+**Do vyřešení nespouštět `/update` na žádné desce, ani s `.3` a `.4`.** Dá se čekat, že se deska při prvním zkušebním zápisu zasekne a pomůže jen vypnutí napájení.
+
+- **Zamčený zavaděč.** Zámek `0xCF` (běžné tovární nastavení Arduina, přečteno na jedné desce) zakazuje aplikaci zavaděč číst a podle datasheetu vypíná přerušení, dokud zavaděč běží. Otisk ani dnešní návrat přes přerušení watchdogu proto nemohou fungovat. Na skutečné desce nevyzkoušeno, simulátor zámek nenapodobuje.
+- **Chyba v instalaci.** `copier.c` nastaví adresu mazání jen před prvním pokusem, zavaděč ji po zápisu zvýší. Opakovaný pokus by smazal sousední stránku. Opravit i v reléovém firmwaru.
+- **Možná cesta bez přerušení:** nechat zavaděč dokončit příkaz a odejít jeho vlastním skokem do aplikace, kde by řízení převzala stránka se skoky na `0x20000`. Je to jen nápad, nejdřív ověřit v rozboru, simulátoru se zámkem a pak na stole.
+- Starý zavaděč z roku 2013: zápis stránky od `0x3F89E`, data `Y+11`, adresa zápisu `Y+0x120`, mazání `Y+0x132`, rámec aspoň `0x13A` bajtů.
+- **Když to deska neumí,** web to řekne hned, bez zkušebního zápisu: „Tahle deska neumí aktualizaci přes web, použij USB.“
 
 ## Jak se pozná, že je hotovo
 
 Stejný test s otevřeným a zavřeným webem: žádné hlášení o routeru, žádný reset sítě, nejdelší průchod programem srovnatelný (dnes bez webu 0,17 s) a žádný ztracený příkaz.
+
+## Rozsah
+
+`.5` se týká LED desky. Reléová má ve flash volných jen asi 5 kB, stejný web dostane později po samostatném rozboru.
