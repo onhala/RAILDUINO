@@ -7,7 +7,7 @@
 
 New language: copy lang/en.json to lang/xx.json and translate the texts on the right. It appears in the page by itself.
 """
-import glob, gzip, hashlib, json, os, re, sys
+import glob, gzip, hashlib, json, os, re, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.join(HERE, '../LIBS/RailduinoPanel/panel_page.h')
 
 
@@ -29,20 +29,35 @@ def page(want):
     # No minifier, only comments and indentation are removed
     script = '\n'.join(l for l in (x.strip() for x in script.splitlines()) if l and not l.startswith('//'))
     # Keys are often put together from parts, so an unused text is only reported
-    data = json.dumps(langs, ensure_ascii=False, separators=(',', ':')).replace('</', '<\\/')
+    # The keys are stored only once, it saves about 700 bytes of flash. English events are shown as the module sends them
+    js = lambda x: json.dumps(x, ensure_ascii=False, separators=(',', ':')).replace('</', '<\\/')
+    keys = list(langs['en'])
+    data = js({n: [0 if n == 'en' and k == 'ev:' + d.get(k, '') else d.get(k, langs['en'][k]) for k in keys] for n, d in langs.items()})
+    data += ",KEYS='" + '|'.join(keys) + "'.split('|');\nfor(const l in LANGS)LANGS[l]=Object.fromEntries(KEYS.map((k,i)=>[k,LANGS[l][i]]).filter(x=>x[1]))"
     return html.replace('<script src="app.js"></script>', '<script>{const LANGS=' + data + ';\n' + script + '}</script>'), list(langs)
+
+
+def compress(raw):
+    """7-Zip makes the page about 1 kB smaller than zlib, it is used if it is installed"""
+    best = gzip.compress(raw, 9, mtime=0); tool = shutil.which('7z') or shutil.which('7zz')
+    if not tool: print('7z is not installed, the page will be about 1 kB bigger'); return best
+    z = subprocess.run([tool, 'a', '-tgzip', '-mx=9', '-mfb=258', '-mpass=15', '-si', '-so', 'x'], input=raw, capture_output=True, check=True).stdout
+    # Only the data is taken: header without name and time
+    d = z[10 + (z.index(0, 10) - 9 if z[3] & 8 else 0):]; z = best[:10] + d
+    assert gzip.decompress(z) == raw
+    return min(best, z, key=len)
 
 
 def main():
     args = [a for a in sys.argv[1:] if a != '--check']
     html, langs = page(args)
     raw = html.encode(); tag = hashlib.sha256(raw).hexdigest()[:12]
-    z = gzip.compress(raw, 9, mtime=0)
     old = open(OUT, encoding='utf-8').read() if os.path.exists(OUT) else ''
     if '--check' in sys.argv:
         # The compressed bytes depend on the version of zlib, so the content is compared by its tag
         if f'panelTag[] PROGMEM = "led-{tag}"' not in old: sys.exit('panel_page.h is old, run FW/web/build.py')
         print('panel_page.h is up to date'); return
+    z = compress(raw)
     with open(OUT, 'w', encoding='utf-8') as f:
         f.write(f'// Created by FW/web/build.py, do not edit. Languages: {", ".join(langs)}. {len(raw)} bytes before compression.\n')
         f.write(f'#ifndef RAILDUINO_PANEL_PAGE_H\n#define RAILDUINO_PANEL_PAGE_H\nconst char panelTag[] PROGMEM = "led-{tag}";\nconst uint8_t panelPage[] PROGMEM = {{\n')

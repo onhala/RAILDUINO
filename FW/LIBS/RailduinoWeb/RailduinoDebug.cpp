@@ -12,9 +12,22 @@ struct Trace {
   unsigned int restarts;
   byte stage;
   byte wanted;
+  byte presses;   // resets by the button in a row
+  unsigned long looped; // millis() of the last pass of loop(), 0 = still in setup(), the watchdog is off there
 };
 static Trace trace __attribute__((section(".noinit")));
-#define TRACE_MAGIC 0x52414C44UL
+#define TRACE_MAGIC 0x52414C45UL
+
+#define PRESS_WINDOW 10  // s, the next press of the button must come within this time after the start
+
+// The bootloader clears the reason of the reset, so it is found out from RAM before the variables are erased.
+// The watchdog comes 8 s after the last pass of loop(), the reset button (or DTR of USB) while the program is running.
+// A jump to address 0 leaves the timer of millis() on. After an uncertain reset the button is not reported.
+extern volatile unsigned long timer0_millis;
+void resetReason(void) __attribute__((naked, used, section(".init3")));
+void resetReason(void) {
+  GPIOR0 = !TIMSK0 && (!trace.looped || timer0_millis - trace.looped < 6000);
+}
 
 #define STACK_FILL 0xC5
 // Fills free RAM before setup(), overwritten bytes then show the highest memory use since start
@@ -66,17 +79,28 @@ void ModuleDebug::begin(word* r, word* s, byte count) {
     lastUptime = trace.uptime;
     lastWanted = trace.wanted;
     restarts = trace.restarts + 1;
+    lastButton = !lastWanted && GPIOR0;
   } else {
     restarts = 0;
+    lastButton = false;
   }
+  trace.presses = lastButton ? trace.presses + 1 : 0;
   trace.magic = TRACE_MAGIC;
   trace.uptime = 0;
   trace.restarts = restarts;
   trace.stage = ST_SETUP;
   trace.wanted = 0;
+  trace.looped = 0;
   if (!lastKnown) event(F("start after power on"));
   else if (lastWanted) event(F("start after requested restart"));
+  else if (lastButton) event(F("start after reset button"));
   else event(F("start after unexpected restart"));
+}
+
+bool ModuleDebug::pressed(byte count) {
+  if (trace.presses < count) return false;
+  trace.presses = 0;
+  return true;
 }
 
 void ModuleDebug::restart() {
@@ -104,13 +128,14 @@ void ModuleDebug::loop() {
     unsigned long took = now - loopStart;
     if (took > maxLoop) maxLoop = took > 65535 ? 65535 : took;
   }
-  loopStart = now ? now : 1;
+  trace.looped = loopStart = now ? now : 1;
   loops++;
   if (now - secondStart >= 1000) {
     loopsPerSecond = loops * 1000 / (now - secondStart);
     secondStart = now;
     loops = 0;
     trace.uptime = now / 1000;
+    if (trace.uptime >= PRESS_WINDOW) trace.presses = 0;
   }
   if (pauseMs && now - pauseStart >= pauseMs) endPause(F("pause is over, commands are executed again"));
 }
@@ -263,6 +288,7 @@ void ModuleDebug::healthHead(Print& client) {
   client.print(F(",\"last\":\""));
   if (!lastKnown) client.print(F("power on"));
   else if (lastWanted) client.print(F("requested restart"));
+  else if (lastButton) client.print(F("reset button"));
   else {
     client.print(F("unexpected restart after ")); client.print(lastUptime);
     client.print(F(" s in part ")); printStage(client, lastStage);

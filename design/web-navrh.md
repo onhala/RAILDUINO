@@ -57,6 +57,8 @@ Nástroj pro toho, kdo desku zprovozňuje a pak s ní pracuje v Loxonu. Není to
 - **Staré názvy výstupů** uložené dřívějším webem nová verze ukáže k opsání a po potvrzení smaže.
 - **Pauza Miniserveru:** Modbus TCP zůstane čitelný, odmítne se jen zápis (dnes se odpojí celý).
 - **Nákres desky** v Přehledu má svorky ve stejném pořadí jako skutečná krabička na DIN liště. Výstupy ukazují stav a jde na ně klepnout.
+- **Rozmítání napětí** se potvrzuje celým rozsahem najednou. Běžící test je vidět na každé stránce i se zbývajícím časem a jde odtud ukončit.
+- **Základní nastavení** vyžaduje současné heslo i potvrzení, protože po něm je deska v síti otevřená.
 - **Bez hesla** jsou všechny ovládací prvky zamčené a u každé části je tlačítko, které vede přímo na nastavení hesla. Psát jde jen heslo a poznámky v záložce.
 - **Dýchání LED** se volí jako vypnuto, pomalu, středně, rychle nebo vlastní čas v sekundách pro celý nádech a výdech. Příkaz `blk` se nemění, dál bere polovinu času v ms. LED se stejným časem dýchají na jedné desce spolu. Když se časy liší, web to napíše a nabídne je sjednotit. Dvě různé desky mají každá své hodiny a časem se rozejdou.
 - **Analogové výstupy se potvrzují:** posuvník napětí jen připraví, na desku se pošle až po potvrzení s číslem výstupu a hodnotou. Stejně se ptá i zkušební příkaz `ao`. Příkazy z Miniserveru se provádějí hned. Napětí jde nastavit šoupátkem nebo napsat ve voltech, hodnota mimo 0 až 10 V se neodešle.
@@ -118,3 +120,22 @@ Stejný test s otevřeným a zavřeným webem: žádné hlášení o routeru, ž
 ## Rozsah
 
 `.5` se týká LED desky. Reléová má ve flash volných jen asi 5 kB, stejný web dostane později po samostatném rozboru.
+
+## Další verze (22122026.7)
+
+Zatím jen záměr, nic z toho není naprogramované.
+
+- **Seznam desek v okolí.** Desky samy vysílají zprávy `railN …` na UDP 55555, web je může ukázat a zrychlit tak hledání chyb při oživování.
+  - Ze zprávy jde poznat číslo desky, IP adresa odesílatele a čas poslední zprávy. Popis, verze ani typ v ní nejsou.
+  - Hodně pomůže u dvou desek se stejným číslem a u desky, která mlčí.
+  - `hb` posílá LED deska jen se zapnutým Modbus RTU (DIP 6 ON). Jinak vysílá jen hodnoty čidel. Deska bez čidel tedy mlčí a pro seznam bude potřeba pravidelná zpráva vždy.
+  - Broadcast neprojde mezi VLAN, seznam tedy ukáže jen desky ve stejné síti. Web to musí říct.
+- **Co je potřeba vyřešit předem:**
+  - Místo ve flash: `.6` má do limitu pro aktualizaci přes web jen asi 380 B, takže se musí nejdřív něco zmenšit.
+  - Příjem: síťový čip má 4 spojení a všechna jsou rozdělená. Nabízí se přijímat stejným spojením, kterým deska vysílá. To si ale půjčuje i ping na router.
+  - Zprávy cizích desek nesmějí zdržet příkazy ani zabrat paměť. Počet řádků musí být pevně omezený.
+- **Posouzení UX celého webu** (odloženo 29. 12. 2026, začít jím `.7`). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
+  1. Co je v dnešním webu moc dlouhé, zdvojené nebo na špatném místě, i na mobilu u rozvaděče.
+  2. Nové rozdělení do záložek a pořadí částí. Žádná funkce nesmí zmizet.
+  3. Kam dát seznam okolních desek, co má být v řádku a jak ukázat stavy: nic neslyším, deska mlčí, stejné číslo, jiná VLAN.
+  4. U každé změny odhad, kolik místa přidá nebo ubere.

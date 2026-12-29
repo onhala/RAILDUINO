@@ -80,7 +80,7 @@ function lock(on){
   const no=built&&!old&&!D.passwordSet,pw=on;
   on=on||no;
   // Notes and the choice of an output work without the module as well
-  Q('#home input:not(.nt):not(#en),#ebs,#bsb,#pm,.cf .p,#et,#set input,#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
+  Q('#home input:not(.nt):not(#en),#ebs,#bsb,#swa,#swb,[data-a=swoff],#pm,.cf .p,#et,#set input,#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
   Q('.lk').forEach(e=>{e.hidden=!no});
   $('ug').disabled=on||!fw||!D.webUpdate||!D.passwordSet||updating;
 }
@@ -129,6 +129,10 @@ function view(){
   if(p>0)$('pt').textContent=t('pausedT',Math.floor(p/6e4),Math.floor(p%6e4/1e3));
   $('finding').hidden=!(f>0);
   if(f>0)$('fdt').textContent=t('findT',Math.ceil(f/1e3));
+  const w=D.sweep||[0],l=w[3]-(now-D.at)/1e3;
+  $('swn').hidden=!(w[0]&&l>0);
+  if(w[0])$('swx').textContent=t('swX',w[0],num(w[1]/25.5,1),num(w[2]/25.5,1),Math.floor(l/60),String(Math.floor(l%60)).padStart(2,0));
+  $('fac').hidden=!D.passwordSet;
   $('oldp').hidden=!D.passwordSet;
   if(built&&!D.webUpdate&&!$('um').textContent)um(t('uNo'));
   if(built&&$('tested').hidden==(now<testTill))editor();

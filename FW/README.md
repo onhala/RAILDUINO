@@ -55,6 +55,19 @@ Od 22122026.6 LED deska hledá nová čidla i za běhu: poprvé po prvním měř
 - Čidlo, které vypadne, v seznamu zůstane, hlásí chybu a po návratu se čte dál.
 - Nové čidlo se zapíše do událostí na webu.
 
+## Rozmítání napětí a základní nastavení
+
+LED deska od 22122026.6.
+
+- **Rozmítání** (Přehled, Analogové výstupy) je test pro oživování. Jeden výstup jede lineárně mezi dvěma napětími tam a zpátky, nejdéle 10 minut. Počítá to deska, takže běží i po zavření stránky. Požadovaná hodnota se nemění a výstup se k ní vrátí. Každý příkaz z Miniserveru pro ten výstup test hned ukončí.
+- **Základní nastavení** (Nastavení, dole) chce současné heslo. Smaže heslo, popis, IP adresu Miniserveru a staré názvy, vypne Modbus TCP, vrátí měření čidel na 60 s a desku restartuje. Adresa z DIP a firmware zůstanou. Jen heslo smaže `password reset` přes USB.
+- **Základní nastavení tlačítkem** nepotřebuje heslo. Stiskni reset pětkrát, vždy až se kontrolka znovu rozsvítí (dřívější stisk se nemusí započítat, další musí přijít do 10 s po startu). Kontrolky pak 3 s rychle střídavě blikají a nastavení se smaže. Další stisk během blikání to zruší.
+  - Dlouhé podržení použít nejde, procesor při stisknutém resetu stojí.
+  - Vypnutí napájení a restart hlídačem (watchdog) se nepočítají. Hlídač se pozná podle toho, že před ním program nejméně 8 s neprošel hlavní smyčkou.
+  - Každé otevření sériové linky přes USB desku také resetuje a počítá se jako stisk. Neotvírej ji pětkrát rychle za sebou.
+
+Stránku komprimuje `build.py` programem 7-Zip, když je nainstalovaný. Bez něj je asi o 1 kB větší a firmware se nemusí vejít do limitu pro aktualizaci přes web.
+
 ## Než změníš firmware
 
 - **Zvedni verzi** (`FW_VERSION`, u LED `fwVer`). Podle ní stránka `/update` pozná, že nový firmware běží. Verze nesmí obsahovat středník.

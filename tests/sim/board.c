@@ -111,7 +111,7 @@ static int wire[24][3],ext24[24],loop_=0;static double inV[2]={0,0};
 static double anaV[16];static u8 adH;static uint8_t adch(struct avr_t*a,avr_io_addr_t ad,void*p){return a->data[0x79]=adH;}
 static uint8_t adcl(struct avr_t*a,avr_io_addr_t ad,void*p){int ch=(a->data[0x7c]&7)|(a->data[0x7b]&8);int v=(int)(anaV[ch]/5.0*1023+.5);if(v>1023)v=1023;adH=v>>8;a->data[0x78]=v;a->data[0x79]=v>>8;return v;}
 #define EXT(p,val) avr_raise_irq(pinirq(p),val)
-static int refresh_=0;
+static int refresh_=0,rstby=0; // rstby = reason of the next reset: 0 power, 2 button, 8 watchdog
 // Levels from outside, needed after every reset: simavr forgets them and ignores an unchanged level
 static void lvl(const char*p,int v){EXT(p,!v);EXT(p,v);}
 static void pins(int addr){for(int i=0;i<24;i++)lvl(inm[i],1);lvl("F3",!(addr&1));lvl("F2",!(addr>>1&1));lvl("F1",!(addr>>2&1));lvl("F0",!(addr>>3&1));lvl("F4",0);lvl("F5",1);lvl("K0",1);refresh_=1;}
@@ -167,6 +167,8 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
    else if(!strcmp(k,"vanish")){for(int q=0;q<8;q++)if(q==httpsock)vanish=q;printf("%9.1f  client vanished (sock %d)\n",ms(),vanish);}
    else if(!strcmp(k,"rs")){rsp=0;strcpy(rss,a);int l=strlen(rss);if(l&&rss[l-1]=='~')rss[l-1]=0;else strcat(rss,"\n");printf("%9.1f  RS485 IN '%s'\n",ms(),a);} // ~ at the end = no line ending
+   else if(!strcmp(k,"hang")){u8*f=A->flash;for(x=0x200;f[x]!=0xff||f[x+1]!=0xcf;x+=2);A->pc=x;printf("%9.1f  HANG at %x\n",ms(),x);} // endless loop, the watchdog has to help
+   else if(!strcmp(k,"reset")){rstby=atoi(a);ie++;printf("%9.1f  RESET BY %d\n",ms(),rstby);goto powercut;} // keeps RAM
    else if(!strcmp(k,"idle")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);printf("%9.1f  idle connection, sock %d\n",ms(),q);break;}if(q==8)printf("%9.1f  idle: no LISTEN 80 socket\n",ms());}
    else if(!strcmp(k,"usb")){usbp=0;strcpy(usbs,a);strcat(usbs,"\n");}
    else if(!strcmp(k,"req")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);char rq[900]="GET ",*w=rq+4,*z=a;int first=1;for(;*z;z++){if(*z=='|'){w+=sprintf(w,first?" HTTP/1.1\r\nHost: x\r\n":"\r\n");first=0;}else *w++=*z;}w+=sprintf(w,first?" HTTP/1.1\r\n\r\n":"\r\n\r\n");push(q,(u8*)rq,w-rq);httpsock=q;capn=0;sends=0;hstart=ms();printf("%9.1f  REQ %s\n",ms(),a);break;}if(q==8)printf("%9.1f  no LISTEN 80 socket\n",ms());}
@@ -206,8 +208,8 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
        printf("%9.1f  POWER CUT at %s of page %d (part %d)\n",ms(),m==3?"erase":"write",z>>8,part);goto powercut;}
      continue;}
    if(cutms&&ms()>cutms){cutms=0;printf("%9.1f  POWER CUT in time\n",ms());
-     powercut:for(int i=0x200;i<0x2200;i++)A->data[i]=rand();memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;for(int q=0;q<8;q++)if(bfd[q]>=0){close(bfd[q]);bfd[q]=-1;}
-     if(E_UDPIN)usleep(300000);avr_reset(A);A->data[0x5b]=A->data[0x5c]=0;A->pc=0x3e000;A->reset_pc=0x3e000;busy=rww=0;inCopy=0;pp=0;pins(addr);continue;}
+     powercut:if(!rstby)for(int i=0x200;i<0x2200;i++)A->data[i]=rand();memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;for(int q=0;q<8;q++)if(bfd[q]>=0){close(bfd[q]);bfd[q]=-1;}
+     if(E_UDPIN)usleep(300000);avr_reset(A);A->data[0x54]=rstby;rstby=0;A->data[0x5b]=A->data[0x5c]=0;A->pc=0x3e000;A->reset_pc=0x3e000;busy=rww=0;inCopy=0;pp=0;pins(addr);continue;}
    if(fast&&!busy&&pc>=0x3e000&&A->sreg[7]&&(A->data[0x60]&0x40)&&!rww){A->cycle+=16000;}
    if(pc==0&&inCopy)inCopy=0;
    if(pc==0x3e000&&pp<0x3e000&&pp)printf("%9.1f  CHIP RESET (from %x)\n",ms(),pp);

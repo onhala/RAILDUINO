@@ -77,6 +77,7 @@ The webserver is **read only until a password is set**. The user name is always 
 - after 5 wrong passwords the login is locked for 30 seconds, requests without a password are not counted
 - **Miniserver IP** - when it is set, UDP and Modbus TCP commands from other addresses are ignored. Let the Miniserver send a command first, then press **Use last** and **Save**. Empty = any address
 - forgotten password or wrong IP: connect USB (115200 Bd) and send `password reset` or `filter off`
+- LED module since 22122026.6: 5 presses of the reset button, each after the light comes on again, delete the password and all other settings, both lights blink fast for 3 s first (another press cancels it)
 
 !!! warning "HTTP is not encrypted"
 	The password protects against accidental access and foreign web pages, not against somebody who can listen to the network. Do not open the webserver to the internet.

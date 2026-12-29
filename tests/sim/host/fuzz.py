@@ -16,6 +16,7 @@ def lib(n):
         s = avr_types(open(os.path.join(LIB, n + '.' + e), newline='').read())
         if n.endswith('RailduinoDebug') and e == 'cpp':
             s = re.sub(r'#define STACK_FILL.*?static char\* heapEnd', '#define STACK_FILL 0xC5\nstatic char* heapEnd', s, flags=re.S)
+            s = re.sub(r'void resetReason\(void\) __attribute__.*?\n}\n', 'static uint8_t GPIOR0;\n', s, flags=re.S)
             s = s.replace('extern char* __brkval;', '').replace('extern char __heap_start;', '').replace('extern struct FreeBlock* __flp;', 'static struct FreeBlock* __flp=0;')
         if n.endswith('RailduinoUpdate') and e == 'cpp':  # flash je pole, zápis hlídá povolenou oblast
             i, j = s.index('extern const char __data_load_end'), s.index('// ---------------------------------------------------------------- flash')

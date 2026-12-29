@@ -35,6 +35,7 @@ class ModuleDebug {
   public:
     // regs = output registers saved during the pause, shadow = buffer of the same size
     void begin(word* regs, word* shadow, byte count);
+    bool pressed(byte count);     // the reset button was pressed this many times in a row, then counts from 0
     void loop();                  // once per loop()
     void stage(byte s);           // marks the running part of the program
     void restart();               // call before an intentional restart
@@ -79,7 +80,7 @@ class ModuleDebug {
     unsigned int longStageMs;
     unsigned long loops, loopsPerSecond, secondStart;
     byte lastStage;               // from the previous run
-    bool lastKnown, lastWanted;
+    bool lastKnown, lastWanted, lastButton;
     unsigned long lastUptime;
     unsigned int restarts;
 

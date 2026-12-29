@@ -271,11 +271,17 @@ void WebSecurity::reply(Print& client, const __FlashStringHelper* status, const 
   client.println(text);
 }
 
+// Replies and returns true if the current password in X-Old is wrong
+bool WebSecurity::wrongOld(Print& client) {
+  if (!passSet || verify(oldHeader)) return false;
+  reply(client, F("403 Forbidden"), locked() ? F("pwLocked") : F("pwWrong"), locked() ? F("Too many wrong passwords, wait 30 seconds.") : F("The current password is wrong."));
+  return true;
+}
+
 void WebSecurity::changePassword(Print& client) {
   char pass[WEB_PASS_MAX + 1];
-  if (passSet && !verify(oldHeader)) {
-    reply(client, F("403 Forbidden"), locked() ? F("pwLocked") : F("pwWrong"), locked() ? F("Too many wrong passwords, wait 30 seconds.") : F("The current password is wrong."));
-  } else if (!b64Decode(newHeader, pass, sizeof(pass)) || strlen(pass) < WEB_PASS_MIN) {
+  if (wrongOld(client)) return;
+  if (!b64Decode(newHeader, pass, sizeof(pass)) || strlen(pass) < WEB_PASS_MIN) {
     reply(client, F("400 Bad Request"), F("pwRule"), F("The new password must have 8-30 characters, letters without diacritics."));
   } else {
     savePassword(pass);
@@ -363,8 +369,8 @@ bool WebSecurity::authorize(Print& client, const String& request) {
     return false;
   }
   if (password) {
-    changePassword(client);
-    return false;
+    if (request.indexOf(F("?reset=1")) == -1) { changePassword(client); return false; }
+    if (wrongOld(client)) return false;
   }
   if (!passSet) {
     reply(client, F("403 Forbidden"), F("readOnly"), F("Read only - set the password first."));

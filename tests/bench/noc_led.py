@@ -4,7 +4,7 @@
   python3 noc_led.py --ip ADRESA_DESKY --hodiny 8 --slozka vysledky
   python3 noc_led.py --ip ADRESA_DESKY --zkouska          zkrácený průchod všech částí, asi 6 minut
 
-Pouští se jen na desku na stole: adresa 14 nebo 15 a LED firmware od 22122026.5. Před každou částí se to znovu ověří.
+Pouští se jen na desku na stole: adresa 14 nebo 15 a LED firmware od 22122026.6. Před každou částí se to znovu ověří.
 Konec předem: Ctrl+C, SIGTERM nebo soubor STOP ve složce s výsledky. Na konci vždy vypne výstupy.
 Výsledky ve složce: souhrn.md (průběžně) a prubeh.log pro čtení, surová data pro další vývoj:
   zaznam.jsonl   měření částí, stav desky /status před každou částí a diagnostika /health po 15 s
@@ -15,7 +15,7 @@ Při částech „Web zavřený“ a „Klid“ se deska schválně nečte, jina
 import argparse, base64, http.client, json, os, random, re, secrets, signal, socket, sys, threading, time
 
 ALLOWED = {14, 15}
-MIN_VER = 22122026.5
+MIN_VER = 22122026.6
 LOOP_MAX, WEB_MAX, RAM_MIN = 250, 12, 200      # ms, ms, B
 
 
@@ -313,6 +313,17 @@ class Night:
         s.change('/command?find=1'); a = s.js('/live')['find']; r = s.measured(lambda: s.pump(10, s.sec(20)) and None); s.change('/command?find=0'); b = s.js('/live')['find']
         if not a or b: raise Problem(f'Najít desku: {a} → {b}')
         return r
+    def p_sweep(s):
+        s.cmd('ao4 9'); time.sleep(.5 * s.k); s.change('/command?sweep=4&from=0&to=255&time=5&min=1')
+        try:
+            v = []; t = time.time()
+            while time.time() - t < 12 * s.k: d = s.js('/live'); v.append(d['ao'][3]); time.sleep(.3)
+            if d['sweep'][0] != 4 or max(v) < 150 or min(v) > 100: raise Problem(f'napětí nejezdí: {v}')
+            r = s.measured(lambda: s.pump(10, s.sec(20)) and None)
+            s.change('/command?sweep=4&from=0&to=255&time=5&min=1'); s.cmd('ao4 33'); time.sleep(1.5 * s.k); d = s.js('/live')
+            if d['sweep'] != [0] or d['ao'][3] != 33: raise Problem(f'příkaz rozmítání neukončil: {d["sweep"]}, {d["ao"][3]}')
+        finally: s.change('/command?sweep=0')
+        return f'od {min(v)} do {max(v)}, příkaz ho ukončil; ' + r
     def p_garbage(s):
         a = s.js('/live')
         for c in ('ao99 1', 'ao0 1', 'ao1', 'led17 dim 5', 'led0 rgb 1', 'led1 xyz 1', '', 'x' * 900, '\0\1\2', 'ao1 -5', 'ao1 99999'): s.cmd(c); time.sleep(.05)
@@ -351,7 +362,7 @@ class Night:
     def sec(s, n): return min(n, 12) if s.a.zkouska else n
 
     PARTS = [('Web zavřený, 10 příkazů/s', 'p_closed'), ('Web otevřený, 10 příkazů/s', 'p_open'), ('Tři otevřené stránky', 'p_two'), ('Prázdná a rozbitá spojení', 'p_rude'), ('Rychlost provedení', 'p_lag'),
-             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Různý interval čidel', 'p_cycle'), ('Maximum desky', 'p_max'), ('Všechno naráz', 'p_storm'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Nesmyslné příkazy', 'p_garbage'), ('Klid', 'p_quiet'), ('Restart po síti', 'p_restart'), ('Modbus TCP', 'p_modbus')]
+             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Různý interval čidel', 'p_cycle'), ('Maximum desky', 'p_max'), ('Všechno naráz', 'p_storm'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Rozmítání napětí', 'p_sweep'), ('Nesmyslné příkazy', 'p_garbage'), ('Klid', 'p_quiet'), ('Restart po síti', 'p_restart'), ('Modbus TCP', 'p_modbus')]
 
     def part(s, name, f):
         s.check_stop(); s.say(f'── {name}'); t = time.time(); ev = len(s.events)

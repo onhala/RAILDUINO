@@ -141,6 +141,7 @@ def led_web(only=()):
         h, b = open(out('run', name, f'http{i:02d}.out'), 'rb').read().split(b'\r\n\r\n', 1); return h.decode(), b
     def js(name, i): return json.loads(body(name, i)[1])
     mb = lambda f, r, v: f'mb 00 01 00 00 00 06 03 {f:02x} {r >> 8:02x} {r & 255:02x} {v >> 8:02x} {v & 255:02x}'
+    B = [f'2500 {PW}', f'3000 req /command?desc=Test{W}']
     T = {
         'web_basic': (9500, [f'2500 {PW}', f'2850 req /{A}', f'3900 req /{A}|If-None-Match: "{tag}"', f'4100 req /status{A}', f'4400 req /names{A}', f'4600 req /command?find=1{W}', f'4800 req /command?desc=Kumb%C3%A1l%20%22A%22{W}',
                              f'5000 req /command?deleteNames=1{W}', f'5400 req /live{A}', f'6500 req /status{A}', f'6800 req /names{A}', f'7000 req /command?led=2&rgb=0a141e{W}', f'7200 req /command?led=99&dim=1{W}', f'7400 req /command?ao=3&val=300{W}',
@@ -150,6 +151,13 @@ def led_web(only=()):
         'web_ping': (36000, [f'{3000 + i * 700} req /{"" if i % 6 == 0 else "live"}' for i in range(44)] + [f'{3100 + i * 230} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(135)] + ['35000 req /health'], None),
         'web_memory': (7500, [f'2500 {PW}', f'3000 req /{"x" * 270}{A}', f'3300 req /{"x" * 270}{A}', '3800 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'4600 req /{"x" * 270}|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5400 req /password{"x" * 270}{W}|X-Old: VGFqbmUtSGVzbG8gMQ==|X-New: VGFqbmUtSGVzbG8gMQ==', f'6500 req /health{A}'], None),
         'web_supply': (13000, ['2000 req /status', '6000 req /status', '6100 adc 3 500', '10500 req /status', '10700 req /log?since=0', '10900 udp rail3 ao1 9', '11200 req /status'], None),
+        'web_sweep': (9000, [f'2500 {PW}', f'3000 req /live{A}', f'3400 req /command?sweep=4&from=0&to=200&time=2&min=1{W}', f'4400 req /live{A}', f'5400 req /live{A}', f'6400 req /live{A}', '6600 udp rail3 ao4 7', f'6900 req /live{A}', f'7100 req /command?sweep=4&from=0{W}', f'7300 req /command?sweep=5&from=50&to=90&time=9&min=1{W}', f'7600 req /live{A}', f'7900 req /command?sweep=0{W}', f'8200 req /live{A}'], None),
+        'web_factory': (19000, ['2200 req /password?reset=1|X-Railduino: 1', f'2500 {PW}', f'3000 req /command?modbus=1{W}', f'3400 req /command?oneWireCycle=30000{W}', f'3600 req /command?desc=Test{W}', f'3900 req /security?masterIP=192.168.50.10{W}', f'4200 req /status{A}', f'4500 req /password?reset=1{W}|X-Old: YWRtaW46c3BhdG5l', f'5000 req /password?reset=1{W}|X-Old: YWRtaW46VGFqbmUtSGVzbG8gMQ==', '18000 req /status'], out('tmp/names.eep')),
+        # Obnova tlačítkem reset: 4 stisky, 5 zaseknutí programu ani stisk během blikání nesmějí nic smazat, 5 stisků ano
+        'web_button4': (24500, B + [f'{t} reset 2' for t in (4000, 7000, 10000, 13000)] + [f'23500 req /status{A}', f'24000 req /health{A}'], None),
+        'web_button5': (25000, B + [f'{t} reset 2' for t in (4000, 7000, 10000, 13000, 16000)] + ['24000 req /status', '24500 req /log?since=0'], None),
+        'web_button6': (25000, B + [f'{t} reset 2' for t in (4000, 7000, 10000, 13000, 16000, 19000)] + [f'24000 req /status{A}'], None),
+        'web_hang': (64000, B + [f'{t} hang x' for t in (4000, 16000, 28000, 40000, 52000)] + [f'63000 req /status{A}', f'63500 req /health{A}'], None),
         'web_modbus': (7000, [f'2500 {PW}', '3000 ' + mb(6, 90, 120), '3200 ' + mb(3, 90, 1), f'3500 req /pause?min=5{W}', '3800 ' + mb(6, 90, 7), '4000 ' + mb(3, 90, 1), f'4300 req /status{A}', f'4600 req /pause?min=0{W}', f'5000 req /status{A}', '5200 ' + mb(6, 90, 9), f'5500 req /status{A}', f'6000 req /live{A}'], out('tmp/names.eep')),
         'web_router_down': (75000, ['0 noping 1', '3000 req /live', '30000 udp rail3 ao1 5', '50000 req /live', '70000 req /health', '72000 udp rail3 ao2 6', '73000 req /live'], None)}
     bad = 0; L = {}
@@ -175,11 +183,21 @@ def led_web(only=()):
         print('       ', dict(maxLoop=h['maxLoop'], longStage=h['longStage'], minFree=h['minFree'], stages=h['stages']))
         n = 'web_memory'; h = js(n, 6); check('dlouhé požadavky a hesla nevyčerpají paměť', codes(n) == ['200', '400', '400', '401', '400', '400', '200'] and h['minFree'] >= 250 and h['heap'] < 400, (codes(n), h['minFree'], h['heap'], h['free']))
         n = 'web_modbus'; tx = re.findall(r'TCP TX (.*)', L[n]); check('Modbus: zápis v pauze se odmítne, čtení funguje', len(tx) == 5 and tx[2].split()[7:9] == ['86', '06'] and tx[1].split()[-1] == '78' and tx[3].split()[-1] == '78' and js(n, 5)['ao'][0] == 9, (tx, js(n, 5)['ao'][:2]))
+        n = 'web_sweep'; v = [js(n, i) for i in (3, 4, 5, 6)]
+        check('rozmítání jede plynule tam a zpátky', abs(v[0]['ao'][3] - 100) < 12 and v[1]['ao'][3] > 185 and abs(v[2]['ao'][3] - 100) < 12 and v[0]['sweep'][:3] == [4, 0, 200] and 55 < v[0]['sweep'][3] < 60, [(x['ao'][3], x['sweep']) for x in v])
+        check('příkaz rozmítání ukončí, chybné se odmítne, zastavení vrátí hodnotu', v[3]['ao'][3] == 7 and v[3]['sweep'] == [0] and codes(n)[7] == '400' and 50 <= js(n, 9)['ao'][4] < 60 and js(n, 11)['ao'][4] == 0 and js(n, 11)['sweep'] == [0], (v[3]['ao'], codes(n), js(n, 9)['ao'], js(n, 11)['ao']))
+        n = 'web_factory'; a, b = js(n, 6), js(n, 9); k = ('passwordSet', 'modbus', 'cycle', 'desc', 'masterIP', 'oldNames')
+        check('základní nastavení chce současné heslo', codes(n)[0] == '403' and codes(n)[7:9] == ['403', '200'], codes(n))
+        check('základní nastavení smaže všechno a adresa zůstane', [a[x] for x in k[:5]] == [1, 1, 30000, 'Test', '192.168.50.10'] and [b[x] for x in k] == [0, 0, 60000, '', '0.0.0.0', 0] and b['addr'] == 3 and b['up'] < 14, [[x[y] for y in k] for x in (a, b)])
+        kept = lambda n, i: (js(n, i)['passwordSet'], js(n, i)['desc'])
+        check('4 stisky resetu ani stisk během blikání nic nesmažou', kept('web_button4', 2) == (1, 'Test') and kept('web_button6', 2) == (1, 'Test') and js('web_button4', 3)['last'] == 'reset button', (kept('web_button4', 2), kept('web_button6', 2), js('web_button4', 3)['last']))
+        check('5 stisků resetu obnoví základní nastavení', kept('web_button5', 2) == (0, '') and 'default settings by the button' in body('web_button5', 3)[1].decode(), kept('web_button5', 2))
+        check('5 zaseknutí programu za sebou není stisk tlačítka', kept('web_hang', 2) == (1, 'Test') and js('web_hang', 3)['last'].startswith('unexpected restart') and js('web_hang', 3)['restarts'] == 5, (kept('web_hang', 2), js('web_hang', 3)['last'], js('web_hang', 3)['restarts']))
         n = 'web_supply'; check('chybějící 24 V se pozná a příkazy fungují dál', [js(n, i)['supply'] for i in (1, 2, 4)] == [1, 0, 0] and js(n, 1)['light'] == 1 and '24 V supply' in body(n, 3)[1].decode() and js(n, 4)['ao'][0] == 9 and js(n, 4)['dipNow'] == 19, [(js(n, i)['supply'], js(n, i)['light'], js(n, i)['dipNow']) for i in (0, 1, 2, 4)])
         check('kontrolka hlásí mlčící router', js('web_router_down', 3)['light'] == 3, js('web_router_down', 3)['light'])
         n = 'web_router_down'; h = js(n, 2); check('výpadek routeru: příkazy i web fungují dál', codes(n) == ['200'] * 4 and js(n, 3)['ao'][:2] == [5, 6], codes(n)); print('       ', h['ping'], dict(maxLoop=h['maxLoop'], longStage=h['longStage']))
     except (OSError, KeyError, ValueError, IndexError) as e: check(f'{n}: {type(e).__name__} {e}', False, codes(n))
-    check('bez chyb paměti, pádů a vadných pingů', all('!!!' not in o and 'CRASH' not in o and 'END' in o and ' RESET ' not in o for o in L.values()), [k for k, o in L.items() if '!!!' in o or ' RESET ' in o or 'END' not in o])
+    check('bez chyb paměti, pádů a vadných pingů', all('!!!' not in o and 'CRASH' not in o and 'END' in o and (' RESET ' not in o or k in ('web_factory', 'web_hang') or 'web_button' in k) for k, o in L.items()), [k for k, o in L.items() if '!!!' in o or ' RESET ' in o or 'END' not in o])
     return bad
 
 

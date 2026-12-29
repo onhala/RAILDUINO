@@ -87,6 +87,10 @@ class WebSecurity {
     // Commands from USB - call from loop()
     void handleUsb();
 
+    // Default settings: no password, commands from any address. For the request /password?reset=1, authorize() has checked
+    // the current password in X-Old and returns true, the sketch deletes its own settings as well.
+    void factoryReset() { clearPassword(); saveMaster(IPAddress(0, 0, 0, 0)); }
+
   private:
     int addr;
     bool passSet;
@@ -114,6 +118,7 @@ class WebSecurity {
     void clearPassword();
     void saveMaster(IPAddress ip);
     void changePassword(Print& client);
+    bool wrongOld(Print& client);
 };
 
 #endif

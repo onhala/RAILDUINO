@@ -281,6 +281,7 @@ void processCommands();
 bool isForThisModule(const char* msg);
 void dssetresolution(OneWire ow, byte addr[8], byte resolution);
 bool executeCommand(const String& cmd, bool* restart);
+void defaultSettings();
 
 void setup() {
     // Watchdog stays enabled after a watchdog reset - disable it until setup is done
@@ -356,6 +357,16 @@ void setup() {
     Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip); };
     Mb.MbsSingle = true;
     Mb.MbsWriteFilter = []() -> boolean { return !debug.paused(); }; // registers can be read during the pause
+    // 5 presses of the reset button in a row = default settings. Both lights blink fast for 3 s first, another reset cancels it
+    if (debug.pressed(5)) {
+      for (byte i = 0; i < 30; i++) {
+        digitalWrite(ledPins[0], i % 2);
+        digitalWrite(ledPins[1], i % 2 == 0);
+        delay(100);
+      }
+      defaultSettings();
+      debug.event(F("default settings by the button"));
+    }
     modbusTcpOn = EEPROM.read(EEPROM_MODBUSON) == 1;
     panel.single = modbusTcpOn; // W5100 has 4 sockets: 2 for commands and messages, 1 for Modbus, 1 for the web
     unsigned long savedCycle;
@@ -1150,9 +1161,27 @@ void setLedsShow() {
     }
 }
 
+// Test from the web page: one analog output goes smoothly from one value to the other and back for a limited time.
+// The required value in Mb.MbData does not change, the output returns to it. Any command for the output ends the test.
+byte sweepAo = 0;                // 1-12, 0 = off
+byte sweepFrom, sweepTo, sweepBase;
+word sweepTime;                  // s, one way
+unsigned long sweepStart, sweepLength;
+
+word anaOutValue(byte i) {
+  word value = Mb.MbData[anaOutFirstByte + i];
+  if (sweepAo != i + 1) return value;
+  unsigned long t = millis() - sweepStart;
+  if (t >= sweepLength || value != sweepBase) { sweepAo = 0; return value; }
+  long way = sweepTime * 1000L;
+  long pos = t % (2 * way);
+  if (pos > way) pos = 2 * way - pos;
+  return sweepFrom + ((int)sweepTo - sweepFrom) * pos / way;
+}
+
 void setAnaOut() {
     for (int i = 0; i < numOfAnaOuts; i++) {
-       analogWrite(anaOutPins[i], Mb.MbData[anaOutFirstByte + i]);
+       analogWrite(anaOutPins[i], anaOutValue(i));
     }
    
 }
@@ -1289,7 +1318,12 @@ bool liveSteps(Panel& out, unsigned int n) {
     out.print(F("],\"ao\":["));
     for (byte i = 0; i < numOfAnaOuts; i++) {
       if (i) out.print(',');
-      out.print(Mb.MbData[anaOutFirstByte + i]);
+      out.print(anaOutValue(i));
+    }
+    out.print(F("],\"sweep\":[")); out.print(sweepAo);
+    if (sweepAo) {
+      out.print(','); out.print(sweepFrom); out.print(','); out.print(sweepTo);
+      out.print(','); out.print((sweepLength - (millis() - sweepStart)) / 1000);
     }
     out.print(F("],\"sensors\":["));
     return true;
@@ -1415,7 +1449,17 @@ void handleWebCommand(Print& out, const String& request) {
     if ((v = urlNumber(request, F("dim"), 0, 255)) >= 0) { led[3] = v; ok = true; }
     if ((v = urlNumber(request, F("blk"), 0, 9999)) >= 0) { led[4] = v; ok = true; }
   } else if ((n = urlNumber(request, F("ao"), 1, numOfAnaOuts)) > 0) {
-    if ((v = urlNumber(request, F("val"), 0, 255)) >= 0) { Mb.MbData[anaOutFirstByte + n - 1] = v; ok = true; }
+    if ((v = urlNumber(request, F("val"), 0, 255)) >= 0) { Mb.MbData[anaOutFirstByte + n - 1] = v; if (sweepAo == n) sweepAo = 0; ok = true; }
+  } else if ((n = urlNumber(request, F("sweep"), 0, numOfAnaOuts)) >= 0) {
+    long from = urlNumber(request, F("from"), 0, 255), to = urlNumber(request, F("to"), 0, 255);
+    long time = urlNumber(request, F("time"), 1, 600), len = urlNumber(request, F("min"), 1, 10);
+    ok = n == 0 || (from >= 0 && to >= 0 && time > 0 && len > 0);
+    if (ok) {
+      sweepFrom = from; sweepTo = to; sweepTime = time; sweepLength = len * 60000UL;
+      if (n) sweepBase = Mb.MbData[anaOutFirstByte + n - 1];
+      sweepStart = millis();
+      sweepAo = n;
+    }
   } else if ((n = urlNumber(request, F("test"), 1, numOfLEDControllers)) > 0) {
     testLed = n;
     testLedStart = millis();
@@ -1452,6 +1496,18 @@ uint32_t updateId;
 void restartModule() {
   debug.restart();
   resetFunc();
+}
+// Everything stored by the user, the address is on the DIP switches and stays
+void defaultSettings() {
+  security.factoryReset();
+  EEPROM.update(EEPROM_MODBUSON, 0);
+  EEPROM.put(EEPROM_1WIRECYCLE, 60000UL);
+  EEPROM.update(EEPROM_DESCRIPTION, 0);
+  for (byte i = 0; i < numOfLEDControllers + numOfAnaOuts; i++) if (nameStored(i)) EEPROM.update(nameAddr(i), 0);
+}
+void factoryReset() {
+  defaultSettings();
+  restartModule();
 }
 void installUpdate() { update.install(updateId); }
 
@@ -1528,6 +1584,9 @@ void handleWebRequest(Panel& out, const String& request) {
     handleWebCommand(out, request);
   } else if (request.indexOf(F(" /update")) > 0 && !request.startsWith(F("GET /update "))) {
     handleUpdateRequest(out, request);
+  } else if (request.startsWith(F("GET /password?reset=1 "))) { // the password is checked in authorize()
+    textReply(out, F("200 OK"), F("ok"), F("Rebooting"));
+    out.after(factoryReset);
   } else if (request.startsWith(F("GET /reboot"))) {
     textReply(out, F("200 OK"), F("ok"), F("Rebooting"));
     out.after(restartModule);
@@ -1689,6 +1748,7 @@ bool executeCommand(const String& cmd, bool* restart) {
                 anaOutCmd.trim();
                 if (anaOutCmd == anaOutCommand[i]) {
                     Mb.MbData[anaOutFirstByte + i] = constrain(anaOutValue.toInt(), 0, 255);
+                    if (sweepAo == i + 1) sweepAo = 0;
                     known = true;
                     dbgln("Writing to analog output " + String(i+1) + " value " + String(anaOutValue.toInt()));
                 } 
