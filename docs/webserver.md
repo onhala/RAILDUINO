@@ -74,7 +74,7 @@ This tab displays detected **1-wire sensors** (DS2438 or DS18B20) with according
 The webserver is **read only until a password is set**. The user name is always **admin**, the password has 8-30 characters without diacritics.
 
 - without the password nothing can be read or changed
-- after 5 wrong passwords the login is locked for 30 seconds
+- after 5 wrong passwords the login is locked for 30 seconds, requests without a password are not counted
 - **Miniserver IP** - when it is set, UDP and Modbus TCP commands from other addresses are ignored. Let the Miniserver send a command first, then press **Use last** and **Save**. Empty = any address
 - forgotten password or wrong IP: connect USB (115200 Bd) and send `password reset` or `filter off`
 
@@ -102,7 +102,7 @@ The page **/update** (button Update) installs a new firmware over the network. N
 3. The module checks the whole file (checksum, type of the module), then rewrites its firmware for about 20 seconds. Outputs keep their state, commands are not executed.
 4. The module restarts with the outputs off and the page shows the new version.
 
-A power failure during the installation does not matter, it continues after start. A firmware which does not start has to be replaced over USB.
+After a power failure during the installation it continues after start. The only exception is a failure exactly while the first page of flash is being rewritten (about 18 ms of the whole installation), then the firmware has to be uploaded over USB. A firmware which does not start has to be replaced over USB.
 
 !!! info "LED module"
 	The LED module has the same pages for password, debugging and update. Its main page controls 16 LED outputs (color, dimming, breathing), 12 analog outputs and shows 1-wire sensors. Modbus TCP is off by default and can be enabled there.

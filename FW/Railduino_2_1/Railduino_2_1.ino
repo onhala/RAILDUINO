@@ -13,7 +13,7 @@
 */
 
 const char hwVer[] = "2.1"; // Statická hodnota pro hardware verzi
-#define FW_VERSION "22122026.2"
+#define FW_VERSION "22122026.3"
 const char fwVer[] = FW_VERSION; // Statická hodnota pro firmware verzi
 
 // Documentation content stored in PROGMEM, split into smaller chunks

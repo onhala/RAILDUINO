@@ -19,7 +19,7 @@ Do první instalace se firmware nahrává přes USB (`avrdude -c wiring -b 11520
 ## Než změníš firmware
 
 - **Zvedni verzi** (`FW_VERSION`, u LED `fwVer`). Podle ní stránka `/update` pozná, že nový firmware běží. Verze nesmí obsahovat středník.
-- **Velikost:** firmware smí mít nejvýš 122 112 B, jinak nepůjde nahrát přes web. Reléová verze má rezervu asi 5 kB.
+- **Velikost:** firmware smí mít nejvýš 121 856 B, jinak nepůjde nahrát přes web. Reléová verze má rezervu asi 5 kB.
 - **Texty stránek** (`PROGMEM`) musí ležet v prvních 64 kB flash.
 - **Obsluha `WDT_vect`** v `RailduinoUpdate.cpp` a soubor `layout.h` se nesmí změnit. Používá je i kopírka ze staršího firmwaru.
 - Příkaz se vykonává na jednom místě, ve funkci `executeCommand`. Mění jen registry `Mb.MbData`, výstupy se nastaví v dalším průchodu `loop()`.

@@ -4,7 +4,8 @@
   - page /update: a .hex or .bin file is sent to the unused half of flash while the module works normally
   - the whole firmware is checked (CRC, type of the module), then the copier rewrites the running firmware (about 15 s)
   - outputs keep their state during the copying and switch off with the following restart
-  - a power failure during the copying does not matter, it continues after start
+  - after a power failure during the copying it continues after start, except for about 18 ms when page 0 is being
+    rewritten: then the firmware has to be uploaded over USB
   - a firmware which does not start has to be repaired over USB, the bootloader is never changed
 
   Flash is written by the code of the stock bootloader of Arduino Mega 2560 (stk500boot_v2_mega2560.hex).
