@@ -87,7 +87,7 @@
  "measuredLong": "Measured a long time ago",
  "sensErr": "Last reads failed: {0}×. Check the sensor cable.",
  "sensCyc": "A new round of readings starts every {0} s, one sensor takes about 2 to 4 s.",
- "sensNo": "No sensors. They are searched for only at start: connect them and restart the module.",
+ "sensNo": "No sensor. Connect it, the module finds it within a few minutes. It needs 24 V.",
  "sensMore": "There are more than 10 sensors on 1-Wire bus {0}, the rest is ignored.",
  "agoS": "{0} s ago",
  "agoM": "{0} min ago",
@@ -283,5 +283,7 @@
  "aoV": "voltage in V, 0 to 10",
  "ev:24 V supply is probably missing": "24 V supply is probably missing",
  "bsT": "This LED breathes in {0} s, but {1}. With different times they drift apart.",
- "bsB": "Set {0} s to all"
+ "bsB": "Set {0} s to all",
+ "ev:new 1-Wire sensor on bus 1": "new sensor on 1-Wire 1",
+ "ev:new 1-Wire sensor on bus 2": "new sensor on 1-Wire 2"
 }

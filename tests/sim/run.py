@@ -107,6 +107,13 @@ def led_extra():
         bad += not ok; print('OK   ' if ok else 'CHYBA', 'led:', text, flush=True)
     with ThreadPoolExecutor(2) as ex:
         a = ex.submit(run, 'rs485_led', 71000, OWD='led'); b = ex.submit(run, 'many_sensors_led', 6000, OWMANY='1'); a, b = a.result(), b.result()
+    # Čidlo 1 při startu chybí a připojí se později, čidlo 0 vypadne a vrátí se. Pořadí (registry Modbus) se nesmí změnit
+    os.makedirs(out('tmp'), exist_ok=True); ee = bytearray(b'\xff' * 4096); ee[10:14] = (5000).to_bytes(4, 'little'); open(out('tmp/cycle5.eep'), 'wb').write(ee)
+    f = out('tmp', 'new_sensor_led.txt'); open(f, 'w').write('\n'.join(['0 ow 1 0', '6000 req /status', '8000 ow 1 1', '34000 req /status', '34500 ow 0 0', '52000 req /status', '52500 ow 0 1', '69000 req /status', '69400 req /log?since=0']) + '\n')
+    o = simulate('led', 'new_sensor_led', f, 70000, out('tmp/cycle5.eep'), env=dict(OWD='led')); q = [status('new_sensor_led', i)['sensors'] for i in range(4)]; ad = [[(x['bus'], x['sn']) for x in y] for y in q]
+    check(f'čidlo připojené za provozu se najde bez restartu {[len(x) for x in q]}', len(q[0]) == 2 and len(q[1]) == 3 and 'new 1-Wire sensor' in open(out('run', 'new_sensor_led', 'http04.out'), 'rb').read().decode())
+    check('pořadí čidel se nezmění a vypadlé se vrátí samo', ad[1] == ad[2] == ad[3] and [x for x in ad[1] if x in ad[0]] == ad[0] and any(x['err'] > 0 for x in q[2]) and all(x['ok'] and x['err'] == 0 for x in q[3]))
+    check('hledání čidel bez pádů', '!!!' not in o and 'CRASH' not in o and 'RESET' not in o and 'END' in o)
     s = status('rs485_led', 1)
     check('příkazy po RS485', s['ao'][:7] == [11, 22, 0, 0, 55, 0, 77] and s['led'][11] == [3, 2, 1, 40, 1234])
     check('dlouhé a cizí zprávy se zahodí', s['ao'][2:4] == [0, 0] and s['ao'][5] == 0)

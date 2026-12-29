@@ -44,6 +44,17 @@ Zelená krátce blikne při každém příkazu a odeslané zprávě.
 
 **Jen z USB, bez 24 V, se DIP přepínače čtou jako ON**, i když jsou OFF. Deska se pak může hlásit na adrese 15 se zapnutým Modbus RTU. Napětí 24 V deska neměří, pozná ho nepřímo: na chvíli připojí vnitřní odpor procesoru. Vstup, který drží přepínač v ON, zůstane na nule, vstup bez napájení se trochu zvedne (`dipLevel` v `/health`, mez `dipDeadLevel`). Když je opravdu všech sedm přepínačů ON, rozdíl poznat nejde a web to napíše.
 
+## Čidla 1-Wire za provozu
+
+Od 22122026.6 LED deska hledá nová čidla i za běhu: poprvé po prvním měření, potom nejvýš jednou za minutu, vždy po dokončeném kole. Starší verze hledají čidla jen při startu.
+
+**Proč:** po výpadku napájení může čidlo naběhnout později než deska. Při startu chybí a starší firmware o něm neví až do dalšího restartu, i když už je dávno v pořádku.
+
+- Jedno volání najde jedno čidlo a trvá asi 15 ms, příkazy tedy nečekají na celou sběrnici.
+- Nové čidlo jde vždy na konec seznamu. Pořadí určuje registry Modbus a nesmí se změnit. Po restartu se pořadí určí znovu podle adres.
+- Čidlo, které vypadne, v seznamu zůstane, hlásí chybu a po návratu se čte dál.
+- Nové čidlo se zapíše do událostí na webu.
+
 ## Než změníš firmware
 
 - **Zvedni verzi** (`FW_VERSION`, u LED `fwVer`). Podle ní stránka `/update` pozná, že nový firmware běží. Verze nesmí obsahovat středník.

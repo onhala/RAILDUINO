@@ -156,6 +156,8 @@ unsigned long findStart = 0;
 #define oneWireCycleMin 5000
 #define oneWireCycleMax 60000
 unsigned long oneWireCycle = 60000; // cycle of 1-Wire sensors (ms)
+#define oneWireSearchCycle 60000 // looking for new sensors (ms)
+#define oneWireSearchStep 100    // pause between two found sensors (ms)
 #define oneWireSubCycle 2000     // one step of the measurement (ms), same as in FW 2.1
 #define heartBeatCycle 60000
 #define lightCycle 1500          // ms, one group of flashes of the status light
@@ -277,6 +279,7 @@ void handleWebRequest(Panel& out, const String& request);
 void pingEnd(bool answered);
 void processCommands();
 bool isForThisModule(const char* msg);
+void dssetresolution(OneWire ow, byte addr[8], byte resolution);
 bool executeCommand(const String& cmd, bool* restart);
 
 void setup() {
@@ -866,6 +869,39 @@ void lookUpSensors(){
   }
 }
 
+// Search for new sensors while running. Before, a sensor missing at the start (for example after a power failure)
+// stayed unknown until the next restart, even though it was working again.
+// One call finds one sensor (about 15 ms), so commands do not wait. New sensors go only to the end of the list: the order
+// decides about Modbus registers and must not change. Lost sensors stay in the list, they are asked in every cycle.
+// Returns true when both buses are done.
+bool searchNewSensors() {
+  static byte bus = 0;
+  static bool first = true;
+  static bool more = false;
+  static unsigned long last = 0;
+  if (millis() - last < oneWireSearchStep) return false;
+  last = millis();
+  if (first) { ds[bus].reset_search(); first = false; more = false; }
+  if (ds[bus].search(oneWireAddr)) {
+    if (OneWire::crc8(oneWireAddr, 7) != oneWireAddr[7]) return false;
+    bool isDS2438 = oneWireAddr[0] == 38;
+    byte (*list)[8] = isDS2438 ? sensors2438[bus] : sensors18B20[bus];
+    byte& count = isDS2438 ? DS2438count[bus] : DS18B20count[bus];
+    for (byte n = 0; n < count; n++) if (memcmp(list[n], oneWireAddr, 8) == 0) return false;
+    if (DS2438count[bus] + DS18B20count[bus] >= maxSensors) { more = true; return false; }
+    memcpy(list[count], oneWireAddr, 8);
+    if (!isDS2438) dssetresolution(ds[bus], list[count], resolution);
+    count++;
+    debug.event(bus ? F("new 1-Wire sensor on bus 2") : F("new 1-Wire sensor on bus 1"));
+    return false;
+  }
+  if (more && !moreSensors[bus]) debug.event(F("more than 10 1-Wire sensors, the rest is ignored"));
+  moreSensors[bus] = more;
+  first = true;
+  bus = !bus;
+  return bus == 0;
+}
+
 void dssetresolution(OneWire ow, byte addr[8], byte resolution) {
   byte resbyte = 0x1F;
   if (resolution == 12){ resbyte = 0x7F; }
@@ -1039,9 +1075,20 @@ void processOnewire() {
            }
          oneWireCnt++;
       } else {
-        oneWireState = 0;
+        oneWireState++;
       }
     break;
+   case 7: {
+     static unsigned long lastSearch = 0;
+     static bool searched = false; // the first search follows the first measurement, the supply may come up later than the module
+     if (!searched || millis() - lastSearch >= oneWireSearchCycle) {
+       if (!searchNewSensors()) return;
+       searched = true;
+       lastSearch = millis();
+     }
+     oneWireState = 0;
+     break;
+   }
   }
 }
 

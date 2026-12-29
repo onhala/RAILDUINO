@@ -161,6 +161,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   while(ie<ne&&ev[ie].t<=ms()){char*a=ev[ie].a,*k=ev[ie].k;int n,x;
    if(!strcmp(k,"di")){sscanf(a,"%d %d",&n,&x);EXT(inm[n-1],!x);}
    else if(!strcmp(k,"udp")){for(int q=0;q<8;q++)if(sr[q][3]==0x22&&g16(sr[q]+4)==44444){u8 mi[4]={192,168,50,10};memcpy(mi,CIP,4);udpin(q,mi,5000,(u8*)a,strlen(a));printf("%9.1f  RX '%s'\n",ms(),a);break;}else if(q==7)printf("%9.1f  RX LOST (no socket) '%s'\n",ms(),a);}
+   else if(!strcmp(k,"ow")){sscanf(a,"%d %d",&n,&x);ow[n].on=x;}
    else if(!strcmp(k,"adc")){sscanf(a,"%d %d",&n,&x);avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_ADC_GETIRQ,ADC_IRQ_ADC0+n),x);}
    else if(!strcmp(k,"mb")){for(int q=0;q<8;q++)if((sr[q][3]==0x14||sr[q][3]==0x17)&&g16(sr[q]+4)==502){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);u8 d[300];int n=0,o,x;while(sscanf(a,"%x%n",&x,&o)==1){d[n++]=x;a+=o;}push(q,d,n);printf("%9.1f  MB RX %d bytes sock %d\n",ms(),n,q);break;}}
    else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
