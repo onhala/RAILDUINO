@@ -141,6 +141,8 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  while(s&&fgets(ln,500,s)){ln[strcspn(ln,"\n")]=0;if(sscanf(ln,"%lf %7s %419[^\n]",&ev[ne].t,ev[ne].k,ev[ne].a)>=2)ne++;}
  for(int i=0;i<ne;i++){if(!strcmp(ev[i].k,"dhcp"))dhcpfrom=atof(ev[i].a);if(!strcmp(ev[i].k,"noping"))ping=0;}
  for(int i=0;i<24;i++)EXT(inm[i],1);EXT("F3",!(addr&1));EXT("F2",!(addr>>1&1));EXT("F1",!(addr>>2&1));EXT("F0",!(addr>>3&1));EXT("F4",0);EXT("F5",1);EXT("K0",1);
+ /* DIP přepínače drží svou úroveň i proti vnitřnímu odporu procesoru */
+ {avr_ioport_external_t xf={.name='F',.mask=0x3f,.value=(!(addr&1))<<3|(!(addr>>1&1))<<2|(!(addr>>2&1))<<1|!(addr>>3&1)|0x20},xk={.name='K',.mask=1,.value=1};avr_ioctl(A,AVR_IOCTL_IOPORT_SET_EXTERNAL('F'),&xf);avr_ioctl(A,AVR_IOCTL_IOPORT_SET_EXTERNAL('K'),&xk);}
  double last=0,mx=0;long loops=0;unsigned sp=0x21ff,hp=0;double wd=ms();
  unsigned hb=0;avr_flashaddr_t pp=0;
  if(c>8){bridge=atoi(v[8]);lfd=socket(AF_INET,SOCK_STREAM,0);int one=1;setsockopt(lfd,SOL_SOCKET,SO_REUSEADDR,&one,4);struct sockaddr_in sa={0};sa.sin_family=AF_INET;sa.sin_port=htons(bridge);sa.sin_addr.s_addr=htonl(0x7f000001);bind(lfd,(void*)&sa,sizeof sa);listen(lfd,20);fcntl(lfd,F_SETFL,O_NONBLOCK);}

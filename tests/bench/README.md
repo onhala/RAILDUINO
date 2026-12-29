@@ -70,7 +70,15 @@ Navíc proti rychlému testu:
 
 `python3 noc_led.py --ip ADRESA_DESKY --zkouska` projde všechno za pár minut, bez `--zkouska` běží 8 hodin (`--hodiny`). Je to jediný soubor, dá se zkopírovat na server ve stejné síti a počítač vypnout. Desku pozná podle adresy na DIP (14 nebo 15) a firmwaru, jinou odmítne.
 
-Střídá zavřený a otevřený web, rozbitá spojení, nárazy příkazů, pauzu, restart, Modbus TCP a klid. U každé části spočítá odeslané a provedené příkazy a nejdelší zdržení programu. Vedle `souhrn.md` ukládá i surovou diagnostiku desky (`zaznam.jsonl`, `vypis.tsv`, `zpravy.tsv`). Konec předem: soubor `STOP` ve složce s výsledky.
+Střídá zavřený a otevřený web, rozbitá spojení, nárazy příkazů, pauzu, restart, Modbus TCP a klid. Zátěž má tři části:
+
+- **Různý interval čidel:** 5, 10 a 60 s. Kontroluje, že z každého čidla přišlo tolik zpráv, kolik má.
+- **Maximum desky:** zrychluje od 100 do 3200 příkazů/s. Ztráta tu není chyba, zapíše se jako mez. Chyba je restart, zaseknutí nebo když deska po zátěži neběží zase normálně.
+- **Všechno naráz:** 10 minut 50 příkazů/s, každé 2 s scéna na všechny výstupy, čidla po 5 s, tři otevřené stránky a dva nezdvořilí klienti. Povolená ztráta je 1 %.
+
+Původní interval čidel se na konci vrátí.
+
+ U každé části spočítá odeslané a provedené příkazy a nejdelší zdržení programu. Vedle `souhrn.md` ukládá i surovou diagnostiku desky (`zaznam.jsonl`, `vypis.tsv`, `zpravy.tsv`). Konec předem: soubor `STOP` ve složce s výsledky.
 
 Desce bez hesla nastaví zkušební a uloží ho do souboru `heslo`. Zruší se jen přes USB příkazem `password reset`.
 

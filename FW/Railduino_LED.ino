@@ -89,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.5"
+#define fwVer "LED 1.1 22122026.6"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -158,8 +158,10 @@ unsigned long findStart = 0;
 unsigned long oneWireCycle = 60000; // cycle of 1-Wire sensors (ms)
 #define oneWireSubCycle 2000     // one step of the measurement (ms), same as in FW 2.1
 #define heartBeatCycle 60000
-#define statusLedTimeOn 50
-#define statusLedTimeOff 990
+#define lightCycle 1500          // ms, one group of flashes of the status light
+#define lightFlash 60            // ms, length of a flash
+#define lightStep 260            // ms, from a flash to the next one in the group
+#define trafficFlash 40          // ms, the second light after every message
 #define blinkTimePer 500
 #define commLedTimeOn 50
 #define commLedTimeOff 50
@@ -222,8 +224,6 @@ void Timer::sleep(unsigned long sleepTimeMs) {
     timestampLastHitMs = millis();
 }
 
-Timer statusLedTimerOn;
-Timer statusLedTimerOff;
 Timer oneWireTimer;
 Timer oneWireSubTimer;
 Timer analogTimer;
@@ -328,8 +328,7 @@ void setup() {
         pinMode(ledPins[i], OUTPUT);
     }
 
-    statusLedTimerOn.sleep(statusLedTimeOn);
-    statusLedTimerOff.sleep(statusLedTimeOff);
+    digitalWrite(ledPins[0], HIGH); // starting and waiting for the IP address, see statusLed()
     heartBeatTimer.sleep(heartBeatCycle);
  
     for (int i = 0; i < 4; i++) {
@@ -449,6 +448,27 @@ void loop() {
 
 }
 
+// Without 24 V (USB only) the inputs of the switches have no supply and all of them look like ON, also those of the address.
+// A switch which is really ON holds its input at zero even against the pull-up of the processor, a dead input rises a little.
+#define dipDeadLevel 40          // 0-1023, higher = the input is not held by a switch
+word dipLevel[numOfDipSwitchPins];
+byte supply = 3;                 // 1 = 24 V is on, 0 = it is missing, 2 = unknown (all switches are ON), 3 = not measured yet
+void measureDip() {
+  byte state = 2;
+  for (byte i = 0; i < numOfDipSwitchPins; i++) {
+    byte pin = dipSwitchPins[i];
+    dipLevel[i] = 1023;
+    if (digitalRead(pin)) { if (state == 2) state = 1; continue; }
+    pinMode(pin, INPUT_PULLUP);
+    delayMicroseconds(100);
+    dipLevel[i] = analogRead(pin);
+    pinMode(pin, INPUT);
+    if (dipLevel[i] > dipDeadLevel) state = 0;
+  }
+  if (state == 0 && supply != 0) debug.event(F("24 V supply is probably missing"));
+  supply = state;
+}
+
 // 5 V of the processor in mV, measured against its internal 1.1 V reference (accuracy about 10 %, a drop is seen better).
 // One conversion takes 0.1 ms and nothing waits for it. The input 24 V and the current cannot be measured on this board.
 unsigned int vcc = 0;
@@ -456,6 +476,7 @@ unsigned int vccMin = 0;
 void measureVcc() {
   static unsigned long next = 0;
   static byte skip = 10; // the reference needs time to settle
+  static byte rounds = 55;
   if ((long)(millis() - next) < 0 || bit_is_set(ADCSRA, ADSC)) return;
   next = millis() + 50;
   if (skip == 10) {
@@ -466,6 +487,12 @@ void measureVcc() {
     if (skip == 0 && value > 0) {
       vcc = 1126400UL / value;
       if (vccMin == 0 || vcc < vccMin) vccMin = vcc;
+      if (++rounds >= 60) { // every 3 s
+        rounds = 0;
+        measureDip();
+        skip = 10;
+        return;
+      }
     }
   }
   if (skip) skip--;
@@ -764,6 +791,25 @@ void heartBeat() {
     }   
 }
 
+// Flashes of the first light, also shown on the web page:
+// 1 = all right, 2 = no address from the router, 3 = the router does not answer, 0 = commands paused (slow blinking).
+// It is lit while the module starts, see setup(). Similar to the relay module and to the Loxone Miniserver.
+byte lightState() {
+  if (debug.paused()) return 0;
+  if (!ethOn) return 1;
+  if (!dhcpSuccess) return 2;
+  return pingFailCount > 0 ? 3 : 1;
+}
+
+unsigned long trafficStart = 0;
+bool trafficOn = false;
+void trafficLight() {
+  if (finding) return;
+  digitalWrite(ledPins[1], HIGH);
+  trafficStart = millis();
+  trafficOn = true;
+}
+
 void statusLed() {
     if (finding) { // both lights alternate, so the module can be found in the cabinet
       unsigned long t = millis() - findStart;
@@ -773,12 +819,17 @@ void statusLed() {
       digitalWrite(ledPins[1], finding && !first);
       return;
     }
-    if (statusLedTimerOff.isOver()) { 
-       statusLedTimerOn.sleep(statusLedTimeOn);
-       statusLedTimerOff.sleep(statusLedTimeOff);
-       digitalWrite(ledPins[0],HIGH);  
-    }  
-    if (statusLedTimerOn.isOver()) { digitalWrite(ledPins[0],LOW);} 
+    if (trafficOn && millis() - trafficStart >= trafficFlash) {
+      trafficOn = false;
+      digitalWrite(ledPins[1], LOW);
+    }
+    byte flashes = lightState();
+    unsigned long t = millis();
+    if (flashes == 0) digitalWrite(ledPins[0], t % 2000 < 1000);
+    else {
+      if (flashes == 1) t %= 1000; else t %= lightCycle;
+      digitalWrite(ledPins[0], t / lightStep < flashes && t % lightStep < lightFlash);
+    }
 }
 
 String oneWireAddressToString(byte addr[]) {
@@ -999,7 +1050,7 @@ void sendMsg(String message) {
     message.toCharArray(outputPacketBuffer, outputPacketBufferSize);
     debug.log(LOG_SENT, sendIpAddress, outputPacketBuffer, strlen(outputPacketBuffer));
    
-    digitalWrite(ledPins[1],HIGH);
+    trafficLight();
     
     if (ethOn) {
       pingCancel(); // it uses the socket
@@ -1015,7 +1066,6 @@ void sendMsg(String message) {
     digitalWrite(serial3TxControl, LOW);
     }
      
-    digitalWrite(ledPins[1],LOW);
     
     dbg("Sending packet: ");
     dbgln(message);
@@ -1028,6 +1078,7 @@ void setLedsShow() {
     static unsigned long lastFrame = 0;
     if (millis() - lastFrame < ledFrameTime) return;
     lastFrame = millis();
+    const uint32_t now = lastFrame; // one time for all LEDs, so those with the same blk breathe together
     for (int i = 0; i < numOfLEDControllers; i++) {
        fill_solid(leds, 1,  CRGB( Mb.MbData[rgbOutFirstByte + i*5], Mb.MbData[rgbOutFirstByte + i*5 + 1], Mb.MbData[rgbOutFirstByte + i*5 + 2]));
        uint16_t blk = Mb.MbData[rgbOutFirstByte + i * 5 + 4];
@@ -1044,7 +1095,7 @@ void setLedsShow() {
           // Phase within one cycle only: millis() itself must not be converted to float,
           // on AVR float has a 24-bit mantissa and the breathing gets choppy after days of uptime.
           uint32_t period = 2UL * blk;
-          uint8_t phase = (millis() % period) * 256UL / period;
+          uint8_t phase = (now % period) * 256UL / period;
           FastLED[i].showLeds(scale8(dim8_video(cubicwave8(phase)), dim));
        } else {
           FastLED[i].showLeds(dim);
@@ -1198,6 +1249,8 @@ bool liveSteps(Panel& out, unsigned int n) {
   }
   if (printSensorNo(out, n - 5)) return true;
   out.print(F("],\"up\":")); out.print(millis() / 1000);
+  out.print(F(",\"supply\":")); out.print(supply);
+  out.print(F(",\"light\":")); out.print(lightState());
   out.print(F(",\"find\":")); out.print(finding ? (findTime - (millis() - findStart)) / 1000 + 1 : 0);
   out.print(F(",\"testLed\":")); out.print(testLed);
   out.print(',');
@@ -1271,6 +1324,9 @@ bool sendHealth(Panel& out, unsigned int n) {
   out.print(F(",\"commandsPerSecond\":")); out.print(commandsPerSecond);
   out.print(F(",\"vcc\":")); out.print(vcc);
   out.print(F(",\"vccMin\":")); out.print(vccMin);
+  out.print(F(",\"dipLevel\":["));
+  for (byte i = 0; i < numOfDipSwitchPins; i++) { if (i) out.print(','); out.print(dipLevel[i]); }
+  out.print(']');
   out.print(F(",\"web\":{\"ok\":")); out.print(panel.served);
   out.print(F(",\"broken\":")); out.print(panel.dropped);
   out.print(F("},\"ping\":{\"ok\":")); out.print(pingOk);
@@ -1526,14 +1582,13 @@ void processCommands() {
     }
     String cmd;
     if (!receivePacket(&cmd)) return;
-    digitalWrite(ledPins[1],HIGH);
+    trafficLight();
     bool paused = debug.paused() && !commandFromWeb;
     bool restart = false;
     if (paused) debug.commandBegin();
     bool known = executeCommand(cmd, &restart);
     if (paused) debug.commandEnd();
     debug.log(commandFromWeb && known ? LOG_TEST : !known ? LOG_UNKNOWN : paused ? LOG_PAUSED : LOG_DONE, commandIP, cmd.c_str(), cmd.length());
-    digitalWrite(ledPins[1],LOW);
     if (restart && !paused) {
         dbgln("Reset command received");
         debug.restart();

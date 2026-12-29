@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Page of the LED module without a module: python3 preview.py [port], then http://127.0.0.1:8099
-State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors)"""
+State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors) | usb (without 24 V) | nopw (no password)"""
 import http.server, json, os, runpy, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 mode, start, find, pause = 'ok', time.time() - 4000, 0, 0
@@ -13,7 +13,7 @@ def live():
     n = time.time(); a = int(n % 60)
     many = [dict(bus=1 + i // 15, sn=('26' if i % 3 else '28') + f'{i * 7919 + 4096:010x}', ok=int(i != 9), err=2 if i == 4 else 0, age=(a + i * 3) % 60, temp=round(19 + i * .73 % 7, 2), **(dict(vad=2.0 + i * .05, vsens=i * .004) if i % 3 else {})) for i in range(20)] if mode == 'many' else None
     return dict(led=LED, ao=AO, sensors=many or [dict(bus=1, sn='26aaaa000001', ok=1, err=0, age=a, temp=23.44, vad=2.31, vsens=0.021), dict(bus=2, sn='28bbbb000002', ok=1, err=3, age=400, temp=21.5)],
-                up=int(n - start), find=max(0, int(find - n)), testLed=0, passwordSet=1, masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
+                up=int(n - start), supply=0 if mode == 'usb' else 1, light=0 if pause > n else 1, find=max(0, int(find - n)), testLed=0, passwordSet=int(mode != 'nopw'), masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
 
 
 class H(http.server.BaseHTTPRequestHandler):

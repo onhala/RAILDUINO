@@ -27,6 +27,23 @@ Do první instalace se firmware nahrává přes USB (`avrdude -c wiring -b 11520
 - Síťový čip W5100 má 4 spojení: 2 pro příkazy a zprávy, 2 pro web. Se zapnutým Modbus TCP má web i Modbus po jednom.
 - Jeden krok webu trvá na desce nejvýš asi 9 ms, výjimkou je ověření hesla (asi 50 ms při prvním přihlášení po startu).
 
+## Kontrolky a napájení LED desky
+
+Od 22122026.6. Stejný přehled je na webu v Nastavení, zvýrazněný je řádek, který právě platí.
+
+| Modrá kontrolka | Význam |
+|---|---|
+| svítí | deska startuje a čeká na IP adresu, nejdéle asi 15 s |
+| 1 bliknutí za sekundu | deska běží a síť funguje |
+| 2 bliknutí | router nepřidělil adresu, deska to zkouší dál |
+| 3 bliknutí | router neodpovídá |
+| pomalu svítí a zhasíná | Miniserver je pozastavený |
+| střídá se se zelenou | Najít desku |
+
+Zelená krátce blikne při každém příkazu a odeslané zprávě.
+
+**Jen z USB, bez 24 V, se DIP přepínače čtou jako ON**, i když jsou OFF. Deska se pak může hlásit na adrese 15 se zapnutým Modbus RTU. Napětí 24 V deska neměří, pozná ho nepřímo: na chvíli připojí vnitřní odpor procesoru. Vstup, který drží přepínač v ON, zůstane na nule, vstup bez napájení se trochu zvedne (`dipLevel` v `/health`, mez `dipDeadLevel`). Když je opravdu všech sedm přepínačů ON, rozdíl poznat nejde a web to napíše.
+
 ## Než změníš firmware
 
 - **Zvedni verzi** (`FW_VERSION`, u LED `fwVer`). Podle ní stránka `/update` pozná, že nový firmware běží. Verze nesmí obsahovat středník.

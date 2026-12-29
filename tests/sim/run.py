@@ -135,13 +135,14 @@ def led_web(only=()):
     def js(name, i): return json.loads(body(name, i)[1])
     mb = lambda f, r, v: f'mb 00 01 00 00 00 06 03 {f:02x} {r >> 8:02x} {r & 255:02x} {v >> 8:02x} {v & 255:02x}'
     T = {
-        'web_basic': (9500, [f'2500 {PW}', f'3100 req /{A}', f'3900 req /{A}|If-None-Match: "{tag}"', f'4100 req /status{A}', f'4400 req /names{A}', f'4600 req /command?find=1{W}', f'4800 req /command?desc=Kumb%C3%A1l%20%22A%22{W}',
+        'web_basic': (9500, [f'2500 {PW}', f'2850 req /{A}', f'3900 req /{A}|If-None-Match: "{tag}"', f'4100 req /status{A}', f'4400 req /names{A}', f'4600 req /command?find=1{W}', f'4800 req /command?desc=Kumb%C3%A1l%20%22A%22{W}',
                              f'5000 req /command?deleteNames=1{W}', f'5400 req /live{A}', f'6500 req /status{A}', f'6800 req /names{A}', f'7000 req /command?led=2&rgb=0a141e{W}', f'7200 req /command?led=99&dim=1{W}', f'7400 req /command?ao=3&val=300{W}',
                              f'7600 req /command?find=0{W}', f'7900 req /status{A}', f'8200 req /nic{A}', f'8400 req /command?led=2&dim=9{A}', f'8700 req /health{A}'], out('tmp/names.eep')),
         'web_crowd': (13500, ['2500 idle x', '2550 idle x', '2600 idle x', '2700 udp rail3 ao1 11', '3000 req /live', '3300 udp rail3 ao2 22', '6500 req /live', '6600 idle x', '9800 req /status', '10500 req /', '10520 vanish x', '10800 udp rail3 ao3 33', '11000 stat x'], None),
         'web_busy': (10000, [f'{3000 + i * 12} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(300)] + ['4500 req /live', '9000 req /live', '9400 req /health'], None),
         'web_ping': (36000, [f'{3000 + i * 700} req /{"" if i % 6 == 0 else "live"}' for i in range(44)] + [f'{3100 + i * 230} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(135)] + ['35000 req /health'], None),
         'web_memory': (7500, [f'2500 {PW}', f'3000 req /{"x" * 270}{A}', f'3300 req /{"x" * 270}{A}', '3800 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'4600 req /{"x" * 270}|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5400 req /password{"x" * 270}{W}|X-Old: VGFqbmUtSGVzbG8gMQ==|X-New: VGFqbmUtSGVzbG8gMQ==', f'6500 req /health{A}'], None),
+        'web_supply': (13000, ['2000 req /status', '6000 req /status', '6100 adc 3 500', '10500 req /status', '10700 req /log?since=0', '10900 udp rail3 ao1 9', '11200 req /status'], None),
         'web_modbus': (7000, [f'2500 {PW}', '3000 ' + mb(6, 90, 120), '3200 ' + mb(3, 90, 1), f'3500 req /pause?min=5{W}', '3800 ' + mb(6, 90, 7), '4000 ' + mb(3, 90, 1), f'4300 req /status{A}', f'4600 req /pause?min=0{W}', f'5000 req /status{A}', '5200 ' + mb(6, 90, 9), f'5500 req /status{A}', f'6000 req /live{A}'], out('tmp/names.eep')),
         'web_router_down': (75000, ['0 noping 1', '3000 req /live', '30000 udp rail3 ao1 5', '50000 req /live', '70000 req /health', '72000 udp rail3 ao2 6', '73000 req /live'], None)}
     bad = 0; L = {}
@@ -167,6 +168,8 @@ def led_web(only=()):
         print('       ', dict(maxLoop=h['maxLoop'], longStage=h['longStage'], minFree=h['minFree'], stages=h['stages']))
         n = 'web_memory'; h = js(n, 6); check('dlouhé požadavky a hesla nevyčerpají paměť', codes(n) == ['200', '400', '400', '401', '400', '400', '200'] and h['minFree'] >= 250 and h['heap'] < 400, (codes(n), h['minFree'], h['heap'], h['free']))
         n = 'web_modbus'; tx = re.findall(r'TCP TX (.*)', L[n]); check('Modbus: zápis v pauze se odmítne, čtení funguje', len(tx) == 5 and tx[2].split()[7:9] == ['86', '06'] and tx[1].split()[-1] == '78' and tx[3].split()[-1] == '78' and js(n, 5)['ao'][0] == 9, (tx, js(n, 5)['ao'][:2]))
+        n = 'web_supply'; check('chybějící 24 V se pozná a příkazy fungují dál', [js(n, i)['supply'] for i in (1, 2, 4)] == [1, 0, 0] and js(n, 1)['light'] == 1 and '24 V supply' in body(n, 3)[1].decode() and js(n, 4)['ao'][0] == 9 and js(n, 4)['dipNow'] == 19, [(js(n, i)['supply'], js(n, i)['light'], js(n, i)['dipNow']) for i in (0, 1, 2, 4)])
+        check('kontrolka hlásí mlčící router', js('web_router_down', 3)['light'] == 3, js('web_router_down', 3)['light'])
         n = 'web_router_down'; h = js(n, 2); check('výpadek routeru: příkazy i web fungují dál', codes(n) == ['200'] * 4 and js(n, 3)['ao'][:2] == [5, 6], codes(n)); print('       ', h['ping'], dict(maxLoop=h['maxLoop'], longStage=h['longStage']))
     except (OSError, KeyError, ValueError, IndexError) as e: check(f'{n}: {type(e).__name__} {e}', False, codes(n))
     check('bez chyb paměti, pádů a vadných pingů', all('!!!' not in o and 'CRASH' not in o and 'END' in o and ' RESET ' not in o for o in L.values()), [k for k, o in L.items() if '!!!' in o or ' RESET ' in o or 'END' not in o])

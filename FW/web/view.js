@@ -76,8 +76,12 @@ function connected(){ // called after every reply
 }
 let outage=0;
 function lock(on){
+  // Without a password the module only shows its state, so nothing but the password can be filled in
+  const no=built&&!old&&!D.passwordSet,pw=on;
+  on=on||no;
   // Notes and the choice of an output work without the module as well
-  Q('#home input:not(.nt):not(#en),.cf .p,#et,#set input,#set button,#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=on});
+  Q('#home input:not(.nt):not(#en),#ebs,#bsb,#pm,.cf .p,#et,#set input,#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
+  Q('.lk').forEach(e=>{e.hidden=!no});
   $('ug').disabled=on||!fw||!D.webUpdate||!D.passwordSet||updating;
 }
 function view(){
@@ -119,7 +123,7 @@ function view(){
   $('play').hidden=!canPlay||!!stopGame;
   const h1=W.offsetHeight,dh=h1-h0+(h1?h0?0:14:h0?-14:0);
   if(dh&&scrollY>40)scrollBy(0,dh); // the content does not jump under the finger
-  $('noPass').hidden=!built||!!D.passwordSet||page=='set';
+  $('noPass').hidden=!built||kind=='auth'||!!D.passwordSet;
   const p=D.pause*1e3-(now-D.at),f=D.find*1e3-(now-D.at);
   $('paused').hidden=!(p>0);
   if(p>0)$('pt').textContent=t('pausedT',Math.floor(p/6e4),Math.floor(p%6e4/1e3));

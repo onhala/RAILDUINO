@@ -17,6 +17,7 @@ typedef uint8_t byte; typedef uint16_t word; typedef bool boolean;
 #define HIGH 1
 #define LOW 0
 #define INPUT 0
+#define INPUT_PULLUP 2
 #define OUTPUT 1
 #define DEC 10
 #define HEX 16

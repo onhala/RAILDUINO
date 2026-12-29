@@ -57,8 +57,11 @@ Nástroj pro toho, kdo desku zprovozňuje a pak s ní pracuje v Loxonu. Není to
 - **Staré názvy výstupů** uložené dřívějším webem nová verze ukáže k opsání a po potvrzení smaže.
 - **Pauza Miniserveru:** Modbus TCP zůstane čitelný, odmítne se jen zápis (dnes se odpojí celý).
 - **Nákres desky** v Přehledu má svorky ve stejném pořadí jako skutečná krabička na DIN liště. Výstupy ukazují stav a jde na ně klepnout.
-- **Analogové výstupy se potvrzují:** posuvník napětí jen připraví, na desku se pošle až po potvrzení s číslem výstupu a hodnotou. Stejně se ptá i zkušební příkaz `ao`. Příkazy z Miniserveru se provádějí hned.
-- **DIP přepínače** v Nastavení: poloha, význam a odkaz na dokumentaci výrobce. Osmý přepínač procesor nevidí.
+- **Bez hesla** jsou všechny ovládací prvky zamčené a u každé části je tlačítko, které vede přímo na nastavení hesla. Psát jde jen heslo a poznámky v záložce.
+- **Dýchání LED** se volí jako vypnuto, pomalu, středně, rychle nebo vlastní čas v sekundách pro celý nádech a výdech. Příkaz `blk` se nemění, dál bere polovinu času v ms. LED se stejným časem dýchají na jedné desce spolu. Když se časy liší, web to napíše a nabídne je sjednotit. Dvě různé desky mají každá své hodiny a časem se rozejdou.
+- **Analogové výstupy se potvrzují:** posuvník napětí jen připraví, na desku se pošle až po potvrzení s číslem výstupu a hodnotou. Stejně se ptá i zkušební příkaz `ao`. Příkazy z Miniserveru se provádějí hned. Napětí jde nastavit šoupátkem nebo napsat ve voltech, hodnota mimo 0 až 10 V se neodešle.
+- **DIP přepínače** v Nastavení: poloha, význam a odkaz na dokumentaci výrobce. Osmý přepínač procesor nevidí. Bez 24 V se přepínače čtou špatně: web to napíše nahoře na každé stránce a polohy neukazuje.
+- **Kontrolky na desce** mají v Nastavení vysvětlivku, zvýrazněný je současný stav. LED výstupy se k signalizaci nepoužívají, jsou to světla v domě.
 - **Čidla** po sběrnicích, od pěti čidel v úsporném výpisu. V nákresu je jejich počet a rozsah teplot.
 - **Důvod čekání se nesmí hádat:** že má deska napilno, web tvrdí jen tehdy, když to deska sama napsala (HTTP 503 s důvodem). Když nepřijde nic, řekne, že důvod nezná.
 - **Jazyk** se zvolí podle prohlížeče, volbu z hlavičky si prohlížeč pamatuje. Každý jazyk je jeden soubor textů (`FW/web/lang/cs.json`, `en.json`); nový vznikne překladem anglického a sestavení ho samo přidá do výběru. Chybějící text nahradí angličtina a sestavení na něj upozorní. Které jazyky se do desky nahrají, se volí při sestavení. Hlášky desky chodí jako kódy a překládá je prohlížeč.

@@ -106,14 +106,30 @@ function leds(){
     nt.textContent=nt.title=N['l'+i]||'';
   });
   board();
+  // The module computes all LEDs from one clock, so the picture has to start them together as well
+  document.getAnimations().forEach(a=>{if(a.effect.target.style.getPropertyValue('--t'))a.startTime=0});
 }
+// The module takes a half of the breath in ms (command blk), a person chooses the whole breath in seconds
+const BR=[0,3000,1500,500];let own=-1;
+function breath(v){
+  const s=$('ebs'),k=own!=sel&&BR.indexOf(v)>=0?v:'x';
+  if(!s.options.length)[...BR,'x'].forEach((b,i)=>E(s,'option').value=b);
+  [...s.options].forEach((o,i)=>{o.textContent=i==4?t('brX'):t('br'+i,num(BR[i]/500,0))});
+  set('ebs',k);$('ebl').hidden=k!='x';
+  set('eb',Math.round(v/50)/10);
+}
+// LEDs which breathe with a different time than the chosen one, so they drift apart
+const others=()=>{const v=(D.led[sel]||[])[4];return v?D.led.map((x,i)=>i).filter(i=>D.led[i][4]&&D.led[i][4]!=v&&D.led[i][3]):[]};
 function editor(){
   const x=D.led[sel],p='rail'+D.addr+' led'+(sel+1);
   if(!x)return;
   $('ledh').textContent='LED '+(sel+1);
-  set('en',N['l'+sel]||'');set('ec',hex(x));set('ej',x[3]);set('ejn',x[3]);set('eb',x[4]);
+  set('en',N['l'+sel]||'');set('ec',hex(x));set('ej',x[3]);set('ejn',x[3]);breath(x[4]);
   $('ejv').textContent=Math.round(x[3]/2.55)+' % ('+x[3]+')';
   $('dark').hidden=x[3]>0;
+  const o=others(),d=o.map(i=>'LED '+(i+1)+': '+num(D.led[i][4]/500,1)+' s').join(', ');
+  $('bs').hidden=!o.length;
+  $('bst').textContent=t('bsT',num(x[4]/500,1),d);$('bsb').textContent=t('bsB',num(x[4]/500,1));
   $('tested').hidden=Date.now()>testTill;
   $('eu').textContent=[p+' rgb '+udp(x),p+' dim '+x[3],p+' blk '+x[4]].join('  |  ');
 }
@@ -122,26 +138,31 @@ const want={};
 function aos(){
   const g=$('aos');
   if(!g.children.length)D.ao.forEach((v,i)=>{
-    const d=E(g,'div',null,'ao'),a=E(d,'input',null,'nt'),r=E(d,'input');E(d,'b');
+    const d=E(g,'div',null,'ao'),a=E(d,'input',null,'nt'),r=E(d,'input'),x=E(d,'input');E(d,'b');
     const c=E(d,'div',null,'cf');E(c,'span');const y=E(c,'button',null,'p'),n=E(c,'button');
-    y.onclick=()=>{const v=want[i];delete want[i];D.ao[i]=v;aos();r.focus();cmd('ao='+(i+1)+'&val='+v)};
-    n.onclick=()=>{delete want[i];aos();r.focus()};
+    y.onclick=()=>{const v=want[i];delete want[i];D.ao[i]=v;r.focus();aos();cmd('ao='+(i+1)+'&val='+v)};
+    n.onclick=()=>{delete want[i];r.focus();aos()};
     a.maxLength=30;a.value=N['a'+i]||'';a.onchange=()=>note('a'+i,a.value);
     r.type='range';r.max=255;r.id='a'+i;
+    x.type='number';x.min=0;x.max=10;x.step='any';x.inputMode='decimal';
+    x.oninput=()=>{const v=Math.round(+x.value*25.5);if(!x.value||!x.checkValidity()||v==D.ao[i])delete want[i];else want[i]=v;aos()};
+    x.onblur=aos;
     r.oninput=()=>{if(+r.value==D.ao[i])delete want[i];else want[i]=+r.value;aos()};
   });
   D.ao.forEach((v,i)=>{
-    const [a,r,,c]=g.children[i].children,w=want[i],[s,y,n]=c.children;
+    const [a,r,x,,c]=g.children[i].children,w=want[i],[s,y,n]=c.children;
     a.placeholder='AO '+(i+1)+', '+t('note');
     a.setAttribute('aria-label','AO '+(i+1)+', '+t('note'));
     r.setAttribute('aria-label','AO '+(i+1));
-    if(w==null)r.value=v;
+    x.setAttribute('aria-label','AO '+(i+1)+', '+t('aoV'));x.title=t('aoV');
+    r.value=w??v;
+    if(document.activeElement!=x)x.value=Math.round((w??v)/2.55)/10;
     volts(i,v);
     c.hidden=w==null;
     if(w!=null){s.textContent=t('aoAsk',i+1,num(w/25.5,1),w);y.textContent=t('aoYes');n.textContent=t('cancel')}
   });
 }
-function volts(i,v){const b=$('aos').children[i].children[2];b.textContent=(old?t('aoWas')+' ':'')+num(v/25.5,1)+' V ';E(b,'small','('+v+')')}
+function volts(i,v){const b=$('aos').children[i].children[3];b.textContent=(old?t('aoWas')+' ':'')+num(v/25.5,1)+' V ';E(b,'small','('+v+')')}
 function sensors(){
   const g=$('sens');
   g.textContent='';
@@ -170,7 +191,7 @@ function values(full){
   leds();editor();aos();sensors();
   if(full){
     set('de',D.desc);set('cy',D.cycle/1000);$('mb').checked=D.modbus==1;set('mi',D.masterIP=='0.0.0.0'?'':D.masterIP);
-    title();about();dips();oldNames();
+    title();about();dips();lights();oldNames();
   }
   const m=D.modbus!=D.modbusOn;
   if(m&&!$('dm').textContent){$('dm').textContent=t('mbWait');$('dm').className=''}
@@ -182,7 +203,8 @@ function title(){
   $('dsc').textContent=me();
   $('top2').textContent='Railduino LED'+(D.ip?' · '+D.ip:'');
   $('uv').textContent=D.ver||'';
-  $('noDesc').hidden=!built||!!D.desc||page=='set';
+  $('noPwr').hidden=!built||D.supply!==0;
+  $('noDesc').hidden=!built||!D.passwordSet||!!D.desc||page=='set';
 }
 function dl(e,a){e.textContent='';a.forEach(([k,v,warn])=>{const d=E(e,'div');E(d,'dt',k);E(d,'dd',v,warn?'er':'')})}
 const dur=s=>t('upTime',Math.floor(s/86400),Math.floor(s%86400/3600),Math.floor(s%3600/60));
@@ -195,12 +217,22 @@ function dips(){
   g.textContent='';
   if(D.dip==null)return;
   for(let i=0;i<8;i++){
-    const on=D.dip>>i&1,d=E(g,'div',null,'dip'+(i<7&&on?' on':''));
-    E(d,'b',i+1);E(d,'i');E(d,'span',i>6?'?':on?'ON':'OFF');
+    const un=i>6||D.supply===0,on=!un&&D.dip>>i&1,d=E(g,'div',null,'dip'+(on?' on':''));
+    E(d,'b',i+1);E(d,'i');E(d,'span',un?'?':on?'ON':'OFF');
     E(d,'small',t(i<4?'dipA':i==4?'dipE':i==5?'dipR':i==6?'dipT':'dipX',1<<i));
   }
-  $('dips').textContent=t('dipSum',D.addr,t(D.dip&16?'dipE1':'dipE0'),t(D.dip&32?'dipR1':'dipR0'));
-  $('dipn').hidden=D.dip==D.dipNow;$('dipn').textContent=t('dipDiff');
+  $('dips').textContent=D.supply===0?t('dipDead'):t('dipSum',D.addr,t(D.dip&16?'dipE1':'dipE0'),t(D.dip&32?'dipR1':'dipR0'));
+  $('dipu').hidden=D.supply!==2;
+  $('dipn').hidden=D.dip==D.dipNow||D.supply===0;$('dipn').textContent=t('dipDiff');
+}
+// The first light of the module, the same signals as in the firmware (lightState)
+function lights(){
+  const g=$('lights');
+  g.textContent='';
+  [['','lt9'],['f1','lt1'],['f2','lt2'],['f3','lt3'],['f0','lt0'],['fx','ltx'],['g f1','ltg']].forEach(([c,k])=>{
+    const d=E(g,'div',null,'lt');E(d,'i',null,c);E(d,'span',t(k));
+    if(k=='lt'+D.light)d.setAttribute('aria-current','true');
+  });
 }
 async function oldNames(){
   $('olds').hidden=!D.oldNames;
@@ -347,6 +379,7 @@ function ask(h,p,yes,f){
 const tell=s=>ask('',s);
 $('dn').onclick=()=>$('dlg').close();
 const A={
+  setPw:()=>{show('set');$('pws').scrollIntoView();scrollBy(0,-150);$('p1').focus({preventScroll:true})},
   pause:()=>ask(t('pz'),t('askPause',$('pm').value),t('pzB'),()=>act('/pause?min='+$('pm').value)),
   resume:()=>act('/pause?min=0'),
   tc:()=>{const v=$('tcv').value.trim();if(v=='rst')A.reboot();else if(v){
@@ -397,7 +430,7 @@ function lang(){
   $('stop').textContent=t(run?'stop':'start');
   $('lh').textContent='';t('cols').split('|').forEach(x=>E($('lh'),'th',x));
   title();
-  if(built){values(false);about();dips();log();health()}
+  if(built){values(false);about();dips();lights();log();health()}
   view();
 }
 document.addEventListener('click',e=>{
@@ -416,7 +449,9 @@ $('ec').onchange=e=>{led('rgb='+e.target.value.slice(1));e.target.blur()};
 $('ej').oninput=e=>{$('ejn').value=e.target.value;$('ejv').textContent=Math.round(e.target.value/2.55)+' % ('+e.target.value+')'};
 $('ej').onchange=e=>{led('dim='+e.target.value);e.target.blur()};
 $('ejn').onchange=e=>{const v=e.target.value=lim(e.target,255);led('dim='+v)};
-$('eb').onchange=e=>{const v=e.target.value=lim(e.target,9999);led('blk='+v)};
+$('bsb').onclick=async()=>{const v=D.led[sel][4];for(const i of others())await cmd('led='+(i+1)+'&blk='+v)};
+$('ebs').onchange=e=>{const v=e.target.value;e.target.blur();if(v=='x'){own=sel;editor();$('eb').focus()}else{own=-1;led('blk='+v)}};
+$('eb').onchange=e=>{const v=Math.min(19.9,Math.max(.2,+e.target.value||0));e.target.value=v;led('blk='+Math.round(v*500))};
 $('et').onclick=()=>{testTill=Date.now()+3e4;cmd('test='+(sel+1));setTimeout(()=>{next=0},5200)};
 $('de').onchange=e=>cmd('desc='+encodeURIComponent(e.target.value.trim()),'dm').then(()=>{D.stale=true});
 $('cy').onchange=e=>{const v=e.target.value=Math.min(60,Math.max(5,Math.round(+e.target.value)||60));cmd('oneWireCycle='+v*1000,'dm').then(()=>{D.stale=true})};

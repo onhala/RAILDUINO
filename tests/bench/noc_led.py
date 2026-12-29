@@ -2,7 +2,7 @@
 """Noční zkouška LED desky bez obsluhy. Stačí Python 3.8+, nic se neinstaluje.
 
   python3 noc_led.py --ip ADRESA_DESKY --hodiny 8 --slozka vysledky
-  python3 noc_led.py --ip ADRESA_DESKY --zkouska          zkrácený průchod všech částí, asi 4 minuty
+  python3 noc_led.py --ip ADRESA_DESKY --zkouska          zkrácený průchod všech částí, asi 6 minut
 
 Pouští se jen na desku na stole: adresa 14 nebo 15 a LED firmware od 22122026.5. Před každou částí se to znovu ověří.
 Konec předem: Ctrl+C, SIGTERM nebo soubor STOP ve složce s výsledky. Na konci vždy vypne výstupy.
@@ -124,13 +124,18 @@ class Night:
         return t
 
     # ------------------------------------------------------------ měření jedné části
-    def pump(s, rate, sec, until=None):
+    def pump(s, rate, sec, scene=0):
         """Příkazy pravidelně jako z Miniserveru, vrací počet"""
-        n, t = 0, time.time(); rnd = random.Random(int(t))
+        n, t = 0, time.time(); nxt = t; rnd = random.Random(int(t))
         while time.time() - t < sec:
             if n % 20 == 0: s.check_stop()
             i = rnd.randrange(3); s.cmd(f'led{rnd.randint(1, 16)} rgb {rnd.randint(0, 20):03d}{rnd.randint(0, 20):03d}{rnd.randint(0, 20):03d}' if i == 0 else f'led{rnd.randint(1, 16)} dim {rnd.randint(0, 40)}' if i == 1 else f'ao{rnd.randint(2, 12)} {rnd.randint(0, 255)}')
             n += 1; d = t + n / rate - time.time()
+            if scene and time.time() >= nxt:   # scéna: všechny výstupy naráz, k tomu příkaz pro cizí desku a nesmysl
+                nxt = time.time() + scene; v = rnd.randint(0, 40)
+                for i in range(1, 17): s.cmd(f'led{i} dim {v}')
+                for i in range(2, 13): s.cmd(f'ao{i} {v}')
+                for x in (b'rail%d ao2 200' % (29 - s.a.adresa), bytes(range(200))): s.udp.sendto(x, (s.a.ip, s.a.port_prikazu))
             if d > 0: time.sleep(d)
         return n
     def lag(s, n=10):
@@ -148,7 +153,7 @@ class Night:
         extra = work() or {}; time.sleep(1.5 * s.k)
         h = s.js('/health'); got, sent = (h['commands'] - a['commands']) % 2**32, s.sent - sent0
         r = dict(odeslano=sent, provedeno=got, nejdelsi_pruchod=h['maxLoop'], cast=h['longStage'], web_krok=h['stages']['web'], min_ram=h['minFree'], smycek=h['loops'], ping={k: h['ping'][k] - a['ping'][k] for k in ('ok', 'noArp', 'noReply', 'wrong', 'pointers', 'noSocket', 'cancelled')}, web={k: h['web'][k] - a['web'][k] for k in h['web']}, **extra)
-        s.rec('mereni', **r); bad = []
+        s.rec('mereni', **r); s.last = r; bad = []
         if h['up'] < a['up'] or h['restarts'] != a['restarts']: bad.append(f'deska se restartovala ({h["last"]})')
         elif sent - got > sent * loss: bad.append(f'ztraceno {sent - got} z {sent} příkazů')
         elif got > sent: bad.append(f'provedeno o {got - sent} víc, než se poslalo (posílá příkazy ještě někdo jiný?)')
@@ -242,6 +247,52 @@ class Night:
         for rate in (50, 100, 200, 400):
             t = s.measured(lambda: s.pump(rate / s.k, s.sec(20)) and None, loss=0 if rate <= 100 else 1); out.append(f'{rate}/s: ' + t.split(',')[0]); s.back(20)
         return '; '.join(out)
+    def p_cycle(s):
+        """Různý interval čidel: přijde z každého čidla tolik zpráv, kolik má?"""
+        out, was = [], s.js('/status')['cycle']; s.cycle = was
+        try:
+            for c, sec in ((5000, 120), (10000, 120), (60000, 200)):
+                s.change(f'/command?oneWireCycle={c}'); s.nap(s.sec(10))
+                with s.lock: a = {k: v[1] for k, v in s.msgs.items()}
+                t0 = time.time(); t = s.measured(s.with_web(1, 0, 20, s.sec(sec))); took = time.time() - t0
+                with s.lock: b = {k: v[1] - a.get(k, 0) for k, v in s.msgs.items()}
+                # Jeden krok měření trvá 2 s, s víc čidly je skutečné kolo delší než nastavené
+                want = int(took / s.k / max(c / 1000, 4 * len(b) + 2)) - 1
+                bad = [f'{k}: {n} zpráv, čekal jsem aspoň {want}' for k, n in b.items() if n < want]
+                if bad: raise Problem(f'interval {c // 1000} s: ' + '; '.join(bad))
+                out.append(f'{c // 1000} s: zpráv {", ".join(map(str, b.values())) or "žádné, bez čidel"}, průchod {s.last["nejdelsi_pruchod"]} ms')
+        finally: s.restore()
+        return '; '.join(out)
+    def restore(s):
+        if getattr(s, 'cycle', None): s.change(f'/command?oneWireCycle={s.cycle}'); s.cycle = None
+    def p_max(s):
+        """Hledá maximum desky. Ztráta tu není chyba, chyba je restart, zaseknutí nebo když se deska nevrátí do normálu"""
+        safe, top, out, clean = 0, 0, [], True
+        for rate in (100, 200, 400, 800, 1600, 3200):
+            t0 = time.time(); s.measured(lambda: s.pump(rate / s.k, s.sec(15)) and None, loss=1, loop=2000); r = s.last; done = r['provedeno'] / max(.1, time.time() - t0 - 1.5 * s.k) * s.k
+            top = max(top, done); out.append(f'{rate}/s ztráta {100 * (r["odeslano"] - r["provedeno"]) / r["odeslano"]:.1f} % ({r["nejdelsi_pruchod"]} ms)')
+            clean = clean and r['provedeno'] == r['odeslano']; safe = rate if clean else safe
+            if s.back(30) is None: raise Problem(f'po {rate}/s se deska do 30 s neozvala')
+        s.measured(lambda: s.pump(10 / s.k, s.sec(20)) and None); r = s.lag(10)
+        return f'beze ztráty do {safe}/s, nejvíc provedeno asi {top:.0f}/s; {"; ".join(out)}; po zátěži zase v pořádku, příkaz a dotaz {r[len(r) // 2]:.0f} ms'
+    def p_storm(s):
+        """Všechno naráz: 50 příkazů/s, scéna každé 2 s, čidla po 5 s, tři stránky a dva nezdvořilí klienti"""
+        s.cycle = s.js('/status')['cycle']
+        try:
+            s.change('/command?oneWireCycle=5000')
+            def work():
+                stop, stat = threading.Event(), {}
+                th = [threading.Thread(target=f, args=(stop, stat), daemon=True) for f in (s.browser, s.browser, s.browser, s.rude, s.rude)]
+                for t in th: t.start()
+                try: s.pump(50 / s.k, s.sec(600), scene=2 * s.k)
+                finally:
+                    stop.set()
+                    for t in th: t.join(15 * s.k)
+                stat.pop('_ms', None); return {'web_' + k: v for k, v in stat.items()}
+            t = s.measured(work, loss=.01)
+        finally: s.restore()
+        s.measured(lambda: s.pump(10 / s.k, s.sec(20)) and None); r = s.lag(10)
+        return t + f'; potom zase v pořádku, příkaz a dotaz {r[len(r) // 2]:.0f} ms'
     def p_pause(s):
         s.cmd('ao2 10'); time.sleep(.7 * s.k); s.change('/pause?min=5')
         try:
@@ -300,7 +351,7 @@ class Night:
     def sec(s, n): return min(n, 12) if s.a.zkouska else n
 
     PARTS = [('Web zavřený, 10 příkazů/s', 'p_closed'), ('Web otevřený, 10 příkazů/s', 'p_open'), ('Tři otevřené stránky', 'p_two'), ('Prázdná a rozbitá spojení', 'p_rude'), ('Rychlost provedení', 'p_lag'),
-             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Nesmyslné příkazy', 'p_garbage'), ('Klid', 'p_quiet'), ('Restart po síti', 'p_restart'), ('Modbus TCP', 'p_modbus')]
+             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Různý interval čidel', 'p_cycle'), ('Maximum desky', 'p_max'), ('Všechno naráz', 'p_storm'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Nesmyslné příkazy', 'p_garbage'), ('Klid', 'p_quiet'), ('Restart po síti', 'p_restart'), ('Modbus TCP', 'p_modbus')]
 
     def part(s, name, f):
         s.check_stop(); s.say(f'── {name}'); t = time.time(); ev = len(s.events)
@@ -345,6 +396,8 @@ class Night:
         finally:
             if s.mac:
                 for _ in range(2): s.off()
+                try: s.restore()
+                except (Problem, OSError, http.client.HTTPException): s.say('⚠️ Nepodařilo se vrátit původní interval čidel, zkontroluj ho na webu v Nastavení.')
                 s.say('Výstupy vypnuté.')
             s.summary(why); s.say(f'Hotovo: {sum(x[1] for x in s.results)}/{len(s.results)} částí v pořádku.')
         return 0 if s.results and all(x[1] for x in s.results) else 1
