@@ -33,6 +33,21 @@ class FirmwareUpdate {
     bool running() { return size != 0; }
     void setDebug(ModuleDebug* d) { debug = d; }
 
+    // Parts for a webserver which must not wait. Functions with a text return NULL or the reason of the failure.
+    static byte lockBits();
+    static bool possible();     // false = locked bootloader, use USB
+    void printInfo(Print& client);
+    const __FlashStringHelper* begin(uint32_t newSize, uint32_t newCrc, bool force);
+    void cancel() { size = 0; }
+    const __FlashStringHelper* partBegin(uint32_t offset);
+    const __FlashStringHelper* partByte(byte b);
+    bool partDone() { return received >= partEnd; }
+    const __FlashStringHelper* checkBegin();
+    void checkPage();
+    bool checkDone() { return checked >= size; }
+    const __FlashStringHelper* checkEnd(uint32_t* id);
+    void install(uint32_t id);
+
   private:
     ModuleDebug* debug;
     uint32_t size;       // of the received firmware, 0 = no update
@@ -41,11 +56,16 @@ class FirmwareUpdate {
     uint16_t stage;      // first page
     byte loader;         // 0 = not tested, 1 = OK, 2 = unknown bootloader
 
-    const __FlashStringHelper* begin(uint32_t newSize, uint32_t newCrc, bool force);
+    uint32_t partEnd;
+    uint16_t pageFill;
+    uint32_t checked, checkCrc, markerAt;
+    byte same;
+
     const __FlashStringHelper* receive(BufferedClient& client, uint32_t offset);
     const __FlashStringHelper* check(uint32_t* id);
-    void install(uint32_t id);
-    void printInfo(BufferedClient& client);
 };
+
+// Number behind a name in the request, 0 = missing
+uint32_t updateNumber(const String& request, const __FlashStringHelper* name, byte base);
 
 #endif

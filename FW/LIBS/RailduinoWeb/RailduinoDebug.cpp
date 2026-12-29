@@ -57,6 +57,7 @@ void ModuleDebug::begin(word* r, word* s, byte count) {
   head = used = 0;
   firstSeq = nextSeq = 1;
   maxLoop = longStageMs = 0;
+  memset(stageMax, 0, sizeof(stageMax));
   loops = loopsPerSecond = 0;
   loopStart = 0;
   lastKnown = trace.magic == TRACE_MAGIC;
@@ -87,6 +88,7 @@ void ModuleDebug::restart() {
 void ModuleDebug::stage(byte s) {
   unsigned long now = millis();
   unsigned long took = now - stageStart;
+  if (loopStart && trace.stage <= ST_IDLE && took > stageMax[trace.stage]) stageMax[trace.stage] = took > 65535 ? 65535 : took;
   if (loopStart && took > longStageMs) {
     longStageMs = took > 65535 ? 65535 : took;
     longStage = trace.stage;
@@ -183,44 +185,50 @@ void ModuleDebug::event(const __FlashStringHelper* text) {
   log(LOG_EVENT, IPAddress(0, 0, 0, 0), buf, strlen(buf));
 }
 
-static void jsonHead(BufferedClient& client) {
+static void jsonHead(Print& client) {
   client.println(F("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n"));
 }
 
-// {"now":ms,"first":N,"next":N,"rows":[[type,time,"ip",length,"text"],...]}
-void ModuleDebug::printLog(BufferedClient& client, unsigned long since) {
+// {"now":ms,"first":N,"next":N,"rows":[[type,time,"ip",length,"text",number],...]}
+unsigned long ModuleDebug::logHead(Print& client, unsigned long since) {
   jsonHead(client);
   client.print(F("{\"now\":")); client.print(millis());
   client.print(F(",\"first\":")); client.print(firstSeq);
   client.print(F(",\"next\":")); client.print(nextSeq);
   client.print(F(",\"rows\":["));
-  bool comma = false;
+  return since < firstSeq ? firstSeq : since;
+}
+
+// Row number seq, or the oldest one if it was thrown away meanwhile. Returns the number of the next row.
+unsigned long ModuleDebug::logRow(Print& client, unsigned long seq, bool comma) {
+  if (seq < firstSeq) seq = firstSeq;
   unsigned int pos = 0;
-  for (unsigned long seq = firstSeq; seq < nextSeq; seq++) {
-    byte size = peek(pos);
-    if (seq >= since) {
-      if (comma) client.print(',');
-      comma = true;
-      unsigned long t = 0;
-      for (byte i = 0; i < 4; i++) t |= (unsigned long)peek(pos + 2 + i) << (8 * i);
-      client.print('['); client.print(peek(pos + 1));
-      client.print(','); client.print(t);
-      client.print(F(",\""));
-      for (byte i = 0; i < 4; i++) { if (i) client.print('.'); client.print(peek(pos + 6 + i)); }
-      client.print(F("\",")); client.print(peek(pos + 10));
-      client.print(F(",\""));
-      for (byte i = REC_HEAD; i < size; i++) {
-        byte c = peek(pos + i);
-        if (c < 32 || c > 126 || c == '"' || c == '\\') {
-          client.print(F("\\u00"));
-          if (c < 16) client.print('0');
-          client.print(c, HEX);
-        } else client.write(c);
-      }
-      client.print(F("\"]"));
-    }
-    pos += size;
+  for (unsigned long n = firstSeq; n < seq; n++) pos += peek(pos);
+  byte size = peek(pos);
+  if (comma) client.print(',');
+  unsigned long t = 0;
+  for (byte i = 0; i < 4; i++) t |= (unsigned long)peek(pos + 2 + i) << (8 * i);
+  client.print('['); client.print(peek(pos + 1));
+  client.print(','); client.print(t);
+  client.print(F(",\""));
+  for (byte i = 0; i < 4; i++) { if (i) client.print('.'); client.print(peek(pos + 6 + i)); }
+  client.print(F("\",")); client.print(peek(pos + 10));
+  client.print(F(",\""));
+  for (byte i = REC_HEAD; i < size; i++) {
+    byte c = peek(pos + i);
+    if (c < 32 || c > 126 || c == '"' || c == '\\') {
+      client.print(F("\\u00"));
+      if (c < 16) client.print('0');
+      client.print(c, HEX);
+    } else client.write(c);
   }
+  client.print(F("\",")); client.print(seq); client.print(']');
+  return seq + 1;
+}
+
+void ModuleDebug::printLog(BufferedClient& client, unsigned long since) {
+  unsigned long seq = logHead(client, since);
+  for (bool comma = false; seq < nextSeq; comma = true) seq = logRow(client, seq, comma);
   client.println(F("]}"));
 }
 
@@ -230,7 +238,8 @@ void ModuleDebug::printStatus(Print& out) {
   out.print(pauseMs ? (pauseMs - (millis() - pauseStart)) / 1000 + 1 : 0);
 }
 
-void ModuleDebug::printHealth(BufferedClient& client) {
+// Without the final bracket, the sketch may add its own values
+void ModuleDebug::healthHead(Print& client) {
   size_t freeInHeap = 0, largest = 0;
   byte blocks = 0;
   for (struct FreeBlock* f = __flp; f; f = f->next) {
@@ -260,6 +269,26 @@ void ModuleDebug::printHealth(BufferedClient& client) {
   }
   client.print(F("\","));
   printStatus(client);
+}
+
+void ModuleDebug::healthStages(Print& client) {
+  client.print(F(",\"stages\":{"));
+  for (byte i = ST_WEB; i <= ST_IDLE; i++) {
+    client.print(i == ST_WEB ? F("\"") : F(",\"")); printStage(client, i);
+    client.print(F("\":")); client.print(stageMax[i]);
+  }
+  client.print('}');
+}
+
+void ModuleDebug::clearMax() {
+  maxLoop = longStageMs = 0;
+  memset(stageMax, 0, sizeof(stageMax));
+  loopStart = 0; // this pass does not count
+}
+
+void ModuleDebug::printHealth(BufferedClient& client) {
+  healthHead(client);
+  healthStages(client);
   client.println('}');
 }
 
@@ -310,21 +339,14 @@ poll();health();setInterval(poll,1000);setInterval(health,5000);
 )=====";
 
 // ---------------------------------------------------------------- HTTP
-static void textReply(BufferedClient& client, bool ok, const __FlashStringHelper* text) {
-  client.println(ok ? F("HTTP/1.1 200 OK") : F("HTTP/1.1 400 Bad Request"));
+static void textReply(Print& client, bool ok, const __FlashStringHelper* text) {
+  client.println(ok ? F("HTTP/1.1 200 OK\r\nX-Code: ok") : F("HTTP/1.1 400 Bad Request\r\nX-Code: badValue"));
   client.println(F("Content-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n"));
   client.println(text);
 }
 
-bool ModuleDebug::handleRequest(BufferedClient& client, const String& request) {
-  if (request.startsWith(F("GET /log?since="))) {
-    printLog(client, strtoul(request.c_str() + 15, NULL, 10));
-  } else if (request.startsWith(F("GET /health "))) {
-    printHealth(client);
-  } else if (request.startsWith(F("GET /debug "))) {
-    client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nCache-Control: no-store\r\nConnection: close\r\n"));
-    client.print((const __FlashStringHelper*)debugPage);
-  } else if (request.startsWith(F("GET /pause?min="))) {
+bool ModuleDebug::handleCommand(Print& client, const String& request) {
+  if (request.startsWith(F("GET /pause?min="))) {
     char* end;
     unsigned long minutes = strtoul(request.c_str() + 15, &end, 10);
     if (end == request.c_str() + 15 || *end != ' ' || minutes > DEBUG_PAUSE_MAX) {
@@ -357,6 +379,20 @@ bool ModuleDebug::handleRequest(BufferedClient& client, const String& request) {
     textReply(client, n > 0, n > 0 ? F("OK") : F("Empty command."));
   } else {
     return false;
+  }
+  return true;
+}
+
+bool ModuleDebug::handleRequest(BufferedClient& client, const String& request) {
+  if (request.startsWith(F("GET /log?since="))) {
+    printLog(client, strtoul(request.c_str() + 15, NULL, 10));
+  } else if (request.startsWith(F("GET /health "))) {
+    printHealth(client);
+  } else if (request.startsWith(F("GET /debug "))) {
+    client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nCache-Control: no-store\r\nConnection: close\r\n"));
+    client.print((const __FlashStringHelper*)debugPage);
+  } else {
+    return handleCommand(client, request);
   }
   return true;
 }

@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Page of the LED module without a module: python3 preview.py [port], then http://127.0.0.1:8099
+State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors)"""
+import http.server, json, os, runpy, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__)); port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
+mode, start, find, pause = 'ok', time.time() - 4000, 0, 0
+LED = [[0, 0, 0, 0, 0] for _ in range(16)]; LED[0] = [255, 0, 0, 200, 0]; LED[1] = [0, 80, 255, 255, 1000]; LED[4] = [255, 150, 40, 90, 0]; LED[9] = [0, 200, 60, 255, 0]
+AO = [20, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 240]
+S = dict(addr=15, ip='192.0.2.15', gw='192.0.2.1', mac='02:00:00:00:00:0F', ver='LED 1.1 preview', modbus=0, modbusOn=0, dip=31, dipNow=31, cycle=60000, more=[0, 0], webUpdate=0, lock=207, oldNames=0, desc='')
+
+
+def live():
+    n = time.time(); a = int(n % 60)
+    many = [dict(bus=1 + i // 15, sn=('26' if i % 3 else '28') + f'{i * 7919 + 4096:010x}', ok=int(i != 9), err=2 if i == 4 else 0, age=(a + i * 3) % 60, temp=round(19 + i * .73 % 7, 2), **(dict(vad=2.0 + i * .05, vsens=i * .004) if i % 3 else {})) for i in range(20)] if mode == 'many' else None
+    return dict(led=LED, ao=AO, sensors=many or [dict(bus=1, sn='26aaaa000001', ok=1, err=0, age=a, temp=23.44, vad=2.31, vsens=0.021), dict(bus=2, sn='28bbbb000002', ok=1, err=3, age=400, temp=21.5)],
+                up=int(n - start), find=max(0, int(find - n)), testLed=0, passwordSet=1, masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body='', kind='application/json', **h):
+        b = body.encode() if isinstance(body, str) else body
+        self.send_response(code); self.send_header('Content-Type', kind); self.send_header('Content-Length', str(len(b)))
+        for k, v in h.items(): self.send_header(k.replace('_', '-'), v)
+        self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        global mode, start, find, pause
+        p, _, q = self.path.partition('?')
+        if p == '/mode': mode = q; self.out(200, mode); return
+        if p in ('/', '/debug', '/update'):
+            g = runpy.run_path(os.path.join(HERE, 'build.py'), run_name='x'); self.out(200, g['page']([])[0].replace('<script>{', '<script>').replace('}</script>', '</script>'), 'text/html; charset=utf-8')  # variables are reachable from the console; return
+        if mode == 'off': time.sleep(8); self.close_connection = True; return
+        if mode == 'restart': mode = 'ok'; start = time.time()
+        if mode == 'busy' and p == '/live': self.out(503, '', X_Code='busy'); return
+        if mode == 'login': self.out(401); return
+        if p == '/live': self.out(200, json.dumps(live()))
+        elif p == '/status': self.out(200, json.dumps({**S, **live()}))
+        elif p == '/log': self.out(200, json.dumps(dict(now=9000, first=0, next=3, rows=[] if q != 'since=0' else [[0, 1000, '192.0.2.10', 24, 'rail15 led1 rgb 255', 0], [5, 2000, '', 40, 'rail15 1w1 26aaaa000001 23.44 2.31 0.021', 1], [6, 3000, '', 0, 'gateway does not answer ping', 2]])))
+        elif p == '/health': self.out(200, json.dumps(dict(up=4000, last='power on', restarts=0, loops=1992, maxLoop=93, longStage='onewire', longStageMs=90, free=1900, minFree=1500, heapFree=40, heapBlocks=2, stages=dict(web=4), commands=1200, commandsPerSecond=1, vcc=5020, vccMin=4950, ping=dict(ok=40, ms=1, noArp=0, noReply=1))))
+        elif p == '/command':
+            k = dict(x.split('=') for x in q.split('&'))
+            if 'ao' in k: AO[int(k['ao']) - 1] = int(k['val'])
+            if 'find' in k: find = time.time() + 30 * int(k['find'])
+            if 'led' in k:
+                x = LED[int(k['led']) - 1]
+                if 'rgb' in k: x[:3] = bytes.fromhex(k['rgb'])
+                if 'dim' in k: x[3] = int(k['dim'])
+                if 'blk' in k: x[4] = int(k['blk'])
+            self.out(200, 'OK', 'text/plain')
+        elif p == '/pause': pause = time.time() + 60 * int(q.split('=')[1]); self.out(200, 'OK')
+        else: self.out(200, 'OK', 'text/plain')
+
+
+if __name__ == '__main__': http.server.ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()

@@ -1,4 +1,7 @@
 #include "MgsModbus.h"
+#include <utility/w5100.h>
+
+#define MB_IDLE_MAX 300000UL // ms without a request, then the only connection is closed so that another client can connect
 
 // For Arduino 1.0
 EthernetServer MbServer(MB_PORT);
@@ -189,10 +192,32 @@ boolean MgsModbus::MbsRequestValid(int Length)
   return false;
 }
 
+// One socket only: it listens or serves one client. EthernetServer::available() would take one more for the next client,
+// and with a permanently connected client nothing would be left for the webserver on W5100.
+static EthernetClient singleClient() {
+  static unsigned long lastRequest = 0;
+  for (uint8_t i = 0; i < MAX_SOCK_NUM; i++) {
+    if (EthernetServer::server_port[i] != MB_PORT) continue;
+    EthernetClient c(i);
+    c.setConnectionTimeout(20); // the longest waiting in stop()
+    uint8_t s = c.status();
+    if (s == SnSR::CLOSED) { EthernetServer::server_port[i] = 0; continue; }
+    if (s == SnSR::LISTEN) { lastRequest = millis(); return EthernetClient(); }
+    if (s == SnSR::ESTABLISHED || s == SnSR::CLOSE_WAIT) {
+      if (c.available()) { lastRequest = millis(); return c; }
+      // A client which disappeared without closing the connection would block the others for ever
+      if (s == SnSR::CLOSE_WAIT || millis() - lastRequest > MB_IDLE_MAX) c.stop();
+    }
+    return EthernetClient(); // connecting or closing
+  }
+  MbServer.begin();
+  return EthernetClient();
+}
+
 void MgsModbus::MbsRun()
 {  
   //****************** Read from socket ****************
-  EthernetClient client = MbServer.available();
+  EthernetClient client = MbsSingle ? singleClient() : MbServer.available();
   if(client.available())
   {
     if (MbsFilter && !MbsFilter(client.remoteIP())) {client.stop(); return;}
@@ -206,7 +231,16 @@ void MgsModbus::MbsRun()
     // Incomplete request or registers outside of MbData - close the connection
     if (i < 12 || !MbsRequestValid(i)) {client.stop(); return;}
     MbsFC = SetFC(MbsByteArray[7]);  //Byte 7 of request is FC
-  } else {client.stop();}
+    if (MbsWriteFilter && !MbsWriteFilter() && (MbsFC == MB_FC_WRITE_COIL || MbsFC == MB_FC_WRITE_REGISTER
+        || MbsFC == MB_FC_WRITE_MULTIPLE_COILS || MbsFC == MB_FC_WRITE_MULTIPLE_REGISTERS)) {
+      MbsByteArray[4] = 0;
+      MbsByteArray[5] = 3;
+      MbsByteArray[7] |= 0x80;
+      MbsByteArray[8] = 6;
+      client.write(MbsByteArray, 9);
+      MbsFC = MB_FC_NONE;
+    }
+  } else if (!MbsSingle) client.stop();
   int Start, WordDataLength, ByteDataLength, CoilDataLength, MessageLength;
   //****************** Read Coils (1 & 2) **********************
   if(MbsFC == MB_FC_READ_COILS || MbsFC == MB_FC_READ_DISCRETE_INPUT) {

@@ -1,5 +1,6 @@
 #include "RailduinoUpdate.h"
 #include <EEPROM.h>
+#include <avr/boot.h>
 #include "copier.h"
 
 extern const char __data_load_end;           // end of the running firmware in flash
@@ -87,8 +88,21 @@ void __attribute__((naked, used, section(".init5"))) updStart() { asm volatile("
 
 static const uint8_t jumpToStart[] PROGMEM = {0x0C, 0x94, 0x00, 0x00}; // jmp 0
 
+byte FirmwareUpdate::lockBits() {
+  byte sreg = SREG;
+  cli();
+  byte b = boot_lock_fuse_bits_get(GET_LOCK_BITS);
+  SREG = sreg;
+  return b;
+}
+
+// With BLB12 programmed (usual setting of Arduino, lock bits 0xCF) the application cannot read the bootloader and interrupts
+// are disabled while the bootloader runs, so the control would never come back from it.
+bool FirmwareUpdate::possible() { return lockBits() & _BV(BLB12); }
+
 const __FlashStringHelper* FirmwareUpdate::begin(uint32_t newSize, uint32_t newCrc, bool force) {
   size = 0;
+  if (!possible()) return F("The bootloader of this module is locked. The update over the web is not possible, use USB.");
   if (newSize < 10000 || newSize > UPD_COPIER / 2) return F("The size of the firmware is wrong.");
   uint16_t pages = (newSize + 255) >> 8;
   stage = updStage(pages);
@@ -119,49 +133,79 @@ const __FlashStringHelper* FirmwareUpdate::begin(uint32_t newSize, uint32_t newC
   return NULL;
 }
 
-const __FlashStringHelper* FirmwareUpdate::receive(BufferedClient& client, uint32_t offset) {
+// One part of the firmware (UPD_CHUNK bytes) is stored page by page: partBegin(), then partByte() until partDone()
+const __FlashStringHelper* FirmwareUpdate::partBegin(uint32_t offset) {
   if (!size) return F("The update has not been started.");
   if (offset != received) return F("Unexpected part of the firmware.");
-  uint32_t end = min(offset + UPD_CHUNK, size);
-  while (received < end) {
-    memset(updFrameArea, 0, sizeof(updFrameArea));
-    uint16_t n = 0, want = min(end - received, 256UL);
-    unsigned long start = millis();
-    while (n < want) {
-      if (client.available()) updFrameArea[UPD_DATA + n++] = client.read();
-      else if (!client.connected() || millis() - start > 1500) return F("Data have not arrived.");
-    }
-    wdt_reset();
-    if (!writePage(updStageAddr(stage, received >> 8))) return F("Write to flash has failed.");
-    received += want;
-  }
+  partEnd = min(offset + UPD_CHUNK, size);
+  pageFill = 0;
+  memset(updFrameArea, 0, sizeof(updFrameArea));
   return NULL;
 }
 
-// Checks the whole received firmware
-const __FlashStringHelper* FirmwareUpdate::check(uint32_t* id) {
+const __FlashStringHelper* FirmwareUpdate::partByte(byte b) {
+  updFrameArea[UPD_DATA + pageFill++] = b;
+  if (pageFill < min(partEnd - received, 256UL)) return NULL;
+  wdt_reset();
+  if (!writePage(updStageAddr(stage, received >> 8))) return F("Write to flash has failed.");
+  received += pageFill;
+  pageFill = 0;
+  memset(updFrameArea, 0, sizeof(updFrameArea));
+  return NULL;
+}
+
+const __FlashStringHelper* FirmwareUpdate::receive(BufferedClient& client, uint32_t offset) {
+  const __FlashStringHelper* error = partBegin(offset);
+  unsigned long start = millis();
+  while (!error && !partDone()) {
+    if (client.available()) { error = partByte(client.read()); start = millis(); }
+    else if (!client.connected() || millis() - start > 1500) return F("Data have not arrived.");
+  }
+  return error;
+}
+
+// Checks the whole received firmware page by page: checkBegin(), then checkPage() until checkDone(), then checkEnd()
+const __FlashStringHelper* FirmwareUpdate::checkBegin() {
   if (!size || received != size) return F("The firmware is not complete.");
-  uint32_t from = 0, own = pgm_get_far_address(firmwareMarker), marker = 0, c = 0xFFFFFFFFUL;
-  byte same = 0, prefix = 0;
+  checked = 0;
+  checkCrc = 0xFFFFFFFFUL;
+  markerAt = 0;
+  same = 0;
+  return NULL;
+}
+
+void FirmwareUpdate::checkPage() {
+  wdt_reset();
+  uint32_t from = updStageAddr(stage, checked >> 8), own = pgm_get_far_address(firmwareMarker);
+  byte prefix = 0;
   for (byte colons = 0; colons < 3; prefix++) if (pgm_read_byte_far(own + prefix) == ':') colons++;
-  for (uint32_t i = 0; i < size; i++) {
-    if (!(byte)i) { wdt_reset(); from = updStageAddr(stage, i >> 8); }
-    byte b = pgm_read_byte_far(from + (byte)i);
-    c = crcByte(c, b);
-    if (marker) continue;
-    if (b == pgm_read_byte_far(own + same)) { if (++same == prefix) marker = i + 1 - prefix; }
+  for (uint16_t i = 0; i < 256 && checked < size; i++, checked++) {
+    byte b = pgm_read_byte_far(from + i);
+    checkCrc = crcByte(checkCrc, b);
+    if (markerAt) continue;
+    if (b == pgm_read_byte_far(own + same)) { if (++same == prefix) markerAt = checked + 1 - prefix; }
     else same = b == pgm_read_byte_far(own) ? 1 : 0;
   }
-  if (~c != crc) return F("Wrong checksum of the firmware.");
-  if (!marker) return F("This firmware is for another module or it does not support the update over the web.");
-  c = 0xFFFFFFFFUL;
-  for (byte i = 0; i < 80; i++, marker++) {
-    byte b = pgm_read_byte_far(updStageAddr(stage, marker >> 8) + (byte)marker);
+}
+
+const __FlashStringHelper* FirmwareUpdate::checkEnd(uint32_t* id) {
+  if (~checkCrc != crc) return F("Wrong checksum of the firmware.");
+  if (!markerAt) return F("This firmware is for another module or it does not support the update over the web.");
+  uint32_t c = 0xFFFFFFFFUL;
+  for (byte i = 0; i < 80; i++, markerAt++) {
+    byte b = pgm_read_byte_far(updStageAddr(stage, markerAt >> 8) + (byte)markerAt);
     if (b == ';') break;
     c = crcByte(c, b);
   }
   *id = c;
   return NULL;
+}
+
+const __FlashStringHelper* FirmwareUpdate::check(uint32_t* id) {
+  const __FlashStringHelper* error = checkBegin();
+  if (error) return error;
+  while (!checkDone()) checkPage();
+  return checkEnd(id);
 }
 
 // Stores the copier and the record, then starts the copier. It returns only if the write to flash has failed.
@@ -186,13 +230,13 @@ void FirmwareUpdate::install(uint32_t id) {
 }
 
 // ---------------------------------------------------------------- HTTP
-static void head(BufferedClient& client, const __FlashStringHelper* status, const __FlashStringHelper* type) {
+static void head(Print& client, const __FlashStringHelper* status, const __FlashStringHelper* type) {
   client.print(F("HTTP/1.1 ")); client.print(status);
   client.print(F("\r\nContent-Type: ")); client.print(type);
   client.println(F("\r\nCache-Control: no-store\r\nConnection: close\r\n"));
 }
 
-static uint32_t number(const String& request, const __FlashStringHelper* name, byte base) {
+uint32_t updateNumber(const String& request, const __FlashStringHelper* name, byte base) {
   int i = request.indexOf(name);
   return i == -1 ? 0 : strtoul(request.c_str() + i + strlen_P((PGM_P)name), NULL, base);
 }
@@ -233,7 +277,7 @@ getInfo().then(i=>{info=i;$('cur').textContent=mark(i.fw).join(' ')+', '+i.used+
 </script></body></html>
 )=====";
 
-void FirmwareUpdate::printInfo(BufferedClient& client) {
+void FirmwareUpdate::printInfo(Print& client) {
   head(client, F("200 OK"), F("application/json"));
   client.print(F("{\"fw\":\"")); client.print((const __FlashStringHelper*)firmwareMarker);
   client.print(F("\",\"used\":")); client.print(firmwareEnd());
@@ -241,6 +285,8 @@ void FirmwareUpdate::printInfo(BufferedClient& client) {
   client.print(F(",\"size\":")); client.print(size);
   client.print(F(",\"received\":")); client.print(received);
   client.print(F(",\"loader\":")); client.print(loader);
+  client.print(F(",\"lock\":")); client.print(lockBits());
+  client.print(F(",\"web\":")); client.print(possible() ? 1 : 0);
   client.println('}');
 }
 
@@ -257,9 +303,9 @@ bool FirmwareUpdate::handleRequest(BufferedClient& client, const String& request
   uint32_t id = 0;
   bool finish = false;
   if (request.startsWith(F("POST /update?begin="))) {
-    error = begin(number(request, F("begin="), 10), number(request, F("crc="), 16), request.indexOf(F("force=1")) != -1);
+    error = begin(updateNumber(request, F("begin="), 10), updateNumber(request, F("crc="), 16), request.indexOf(F("force=1")) != -1);
   } else if (request.startsWith(F("POST /update?part="))) {
-    error = receive(client, number(request, F("part="), 10));
+    error = receive(client, updateNumber(request, F("part="), 10));
   } else if (request.startsWith(F("POST /update?finish="))) {
     error = check(&id);
     finish = !error;

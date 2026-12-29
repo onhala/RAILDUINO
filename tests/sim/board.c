@@ -17,6 +17,8 @@
 #include "avr_uart.h"
 #include "avr_eeprom.h"
 #include "avr_adc.h"
+static int w51=0;
+#define getenv_nopin w51 // LED board drives the same pins as LED outputs all the time
 static avr_t*A; typedef unsigned char u8;
 static double ms(){return A->cycle/16000.0;}
 static const char inm[24][3]={"C3","C5","C7","A6","A4","A2","A0","A3","A1","D0","D1","D2","C1","D7","G1","L7","L5","L3","L1","K7","K6","K5","K4","K3"};
@@ -25,7 +27,7 @@ static const char lss[4][3]={"H6","B5","B6","D3"};
 static avr_irq_t*pinirq(const char*p){return avr_io_getirq(A,AVR_IOCTL_IOPORT_GETIRQ(p[0]),p[1]-'0');}
 static void out(avr_irq_t*i,uint32_t v,void*n){static int last[64];static int init;if(!init){memset(last,-1,sizeof last);init=1;}
   static char names[64][8];static int nn;int k;for(k=0;k<nn;k++)if(!strcmp(names[k],n))break;if(k==nn)strcpy(names[nn++],n);
-  if(last[k]!=(int)v){ if(!(last[k]==-1&&v==0))printf("%9.1f  PIN %s=%d\n",ms(),(char*)n,v);last[k]=v;}}
+  if(last[k]!=(int)v){ if(!(last[k]==-1&&v==0)&&!getenv_nopin)printf("%9.1f  PIN %s=%d\n",ms(),(char*)n,v);last[k]=v;}}
 /* W5500 */
 static u8 com[256],sr[8][256],tx[8][2048],rx[8][2048];static uint16_t rxw[8],rxc[8],txc[8];
 static int uout=-1,lan=1;static int cs=1,fp;static u8 h[3];static uint16_t ad;static double dhcpfrom=0;static int ping=1;
@@ -38,27 +40,33 @@ static void dhcp(int s,u8*d,int n){u8 r[300]={2,1,6,0};memcpy(r+4,d+4,4);memcpy(
  r[236]=0x63;r[237]=0x82;r[238]=0x53;r[239]=0x63;int t=0;for(int i=240;i<n&&d[i]!=255;){if(d[i]==0){i++;continue;}if(d[i]==53)t=d[i+2];i+=2+d[i+1];}
  u8 o[]={53,1,t==1?2:5,54,4,192,168,50,1,51,4,0,0,14,16,1,4,255,255,255,0,3,4,192,168,50,1,6,4,192,168,50,1,255};memcpy(r+240,o,sizeof o);
  printf("%9.1f  DHCP msg %d %s\n",ms(),t,ms()>=dhcpfrom?"answered":"ignored");if(ms()>=dhcpfrom)udpin(s,GW,67,r,240+sizeof o);}
-static u8 rt[2];static int vanish=-1;static double vanT[8];static int bridge=0,bfd[8]={-1,-1,-1,-1,-1,-1,-1,-1},lfd=-1;static int quiet=0;static long httpDone=0;static char httpLast[64];static u8 sh[8][2];static void cmd(int s,u8 c){u8*r=sr[s];
- if(c==1){r[3]=(r[0]&15)==1?0x13:(r[0]&15)==2?0x22:0x32;rxw[s]=rxc[s]=txc[s]=0;s16(sh[s],0);s16(r+0x24,0);s16(r+0x28,0);}
+static double txlag=0,pinglag=0,okT[8],pgT=0;static int pgS=-1,pgN,txn[8];static u8 pgB[64];static u8 rt[2];static int vanish=-1;static double vanT[8];static int bridge=0,bfd[8]={-1,-1,-1,-1,-1,-1,-1,-1},lfd=-1;static int quiet=0;static long httpDone=0;static char httpLast[64];static u8 sh[8][2];static void cmd(int s,u8 c){u8*r=sr[s];
+ if(c==1){okT[s]=0;txn[s]=0;r[3]=(r[0]&15)==1?0x13:(r[0]&15)==2?0x22:0x32;rxw[s]=rxc[s]=txc[s]=0;s16(sh[s],0);s16(r+0x24,0);s16(r+0x28,0);}
  else if(c==2)r[3]=0x14;else if(c==8){if(bfd[s]>=0){close(bfd[s]);bfd[s]=-1;}if(s==httpsock&&quiet){httpDone++;cap[capn]=0;strncpy(httpLast,(char*)cap,40);httpsock=-1;}if(s==httpsock){printf("%9.1f  HTTP done %d bytes, %ld sends, %.0f ms\n",ms(),capn,sends,ms()-hstart);static int hn;char fnm[40];sprintf(fnm,"http%02d.out",hn++);{cap[capn]=0;char*b=strstr((char*)cap,"\r\n\r\n");printf("            <- %.40s | %.150s\n",strtok(strdup((char*)cap),"\r\n"),b?b+4:"");}FILE*f=fopen(fnm,"w");fwrite(cap,1,capn,f);fclose(f);httpsock=-1;}r[3]=0;}
  else if(c==0x10){if(bfd[s]>=0){close(bfd[s]);bfd[s]=-1;}if(s==httpsock)httpsock=-1;r[3]=0;}else if(c==0x40)rxc[s]=g16(r+0x28);
- else if(c==0x20&&s==vanish&&(r[0]&15)==1){double t=0,rt0=g16(com+0x19)/10.0;for(int k=0;k<=com[0x1b];k++)t+=rt0*(1<<k)>6553.5?6553.5:rt0*(1<<k);vanT[s]=ms()+t;printf("%9.1f  lost data, RTR=%d RCR=%d, close in %.0f ms\n",ms(),g16(com+0x19),com[0x1b],t);}
- else if(c==0x20){uint16_t w=g16(sh[s]);int n=(uint16_t)(w-txc[s]);u8 b[2048];for(int i=0;i<n;i++)b[i]=tx[s][(txc[s]+i)&2047];txc[s]=w;r[2]|=0x10;
+ else if(c==0x20&&s==vanish&&(r[0]&15)==1){int R_=w51?0x17:0x19,C_=w51?0x19:0x1b;double t=0,rt0=g16(com+R_)/10.0;for(int k=0;k<=com[C_];k++)t+=rt0*(1<<k)>6553.5?6553.5:rt0*(1<<k);vanT[s]=ms()+t;printf("%9.1f  lost data, RTR=%d RCR=%d, close in %.0f ms\n",ms(),g16(com+R_),com[C_],t);}
+ else if(c==0x20){uint16_t w=g16(sh[s]);int n=(uint16_t)(w-txc[s]);u8 b[2048];for(int i=0;i<n;i++)b[i]=tx[s][(txc[s]+i)&2047];txc[s]=w;if(txlag){okT[s]=ms()+txlag;txn[s]=n;}else r[2]|=0x10;
   if((r[0]&15)==1&&bfd[s]>=0){fcntl(bfd[s],F_SETFL,0);write(bfd[s],b,n);fcntl(bfd[s],F_SETFL,O_NONBLOCK);}
   else if((r[0]&15)==1){if(n<60&&(httpsock<0||s!=httpsock)&&capn<2000){printf("%9.1f  TCP TX ",ms());for(int i=0;i<n;i++)printf("%02x ",b[i]);puts("");}memcpy(cap+capn,b,n);if(capn<190000)capn+=n;sends++;}
-  else if((r[0]&15)==3){if(ping){b[0]=0;u8 H[6]={192,168,50,1,0,n};push(s,H,6);push(s,b,n);}else r[2]|=0;}
+  else if((r[0]&15)==3){if(b[0]!=8||n!=12)printf("%9.1f  !!! wrong ping, %d bytes, type %d\n",ms(),n,b[0]);if(ping){b[0]=0;pgS=s;pgN=n;memcpy(pgB,b,n);pgT=ms()+pinglag;}else r[2]|=0;}
   else if(g16(r+0x10)==67)dhcp(s,b,n);
   else{if(uout>=0&&lan&&getenv("UDPOUT")){struct sockaddr_in q={0};q.sin_family=AF_INET;q.sin_addr.s_addr=htonl(0x7f000001);q.sin_port=htons(atoi(getenv("UDPOUT")));sendto(uout,b,n,0,(void*)&q,sizeof q);}printf("%9.1f  TX src=%d.%d.%d.%d dst=%d.%d.%d.%d:%d len=%d '",ms(),com[15],com[16],com[17],com[18],r[12],r[13],r[14],r[15],g16(r+0x10),n);for(int i=0;i<n;i++)b[i]>=32&&b[i]<127?putchar(b[i]):printf("\\x%02x",b[i]);puts("'");}}
 }
 static char usbs[100];static int usbp=-1;static double usbt;
 static char rss[450];static int rsp=-1;static double rst_;
 static u8 *mem(int wr){int b=h[2]>>3;if(b==0)return com+(ad&255);int s=b>>2,k=b&3;
- if(k==1){u8*r=sr[s];int a_=ad&255;if(a_==0x24||a_==0x25){if(wr)return sh[s]+(a_&1);s16(rt,txc[s]);return rt+(a_&1);}if(!wr){if(vanish==s&&vanT[s]&&ms()>vanT[s]){r[3]=0;r[2]|=8;vanT[s]=0;vanish=-1;if(!quiet)printf("%9.1f  socket %d closed by timeout\n",ms(),s);if(s==httpsock)httpsock=-1;}s16(r+0x20,2048);s16(r+0x26,rxw[s]-rxc[s]);r[1]=0;}return r+(ad&255);}
+ if(k==1){u8*r=sr[s];int a_=ad&255;if(a_==0x24||a_==0x25){if(wr)return sh[s]+(a_&1);s16(rt,txc[s]);return rt+(a_&1);}if(!wr&&(a_==0x22||a_==0x23)){s16(rt,txc[s]);return rt+(a_&1);}if(!wr){if(okT[s]&&ms()>=okT[s]){okT[s]=0;txn[s]=0;r[2]|=0x10;}if(pgS==s&&ms()>=pgT){pgS=-1;if((r[0]&15)==3&&r[3]==0x32){u8 H[6]={192,168,50,1,0,pgN};push(s,H,6);push(s,pgB,pgN);}}if(vanish==s&&vanT[s]&&ms()>vanT[s]){r[3]=0;r[2]|=8;vanT[s]=0;vanish=-1;if(!quiet)printf("%9.1f  socket %d closed by timeout\n",ms(),s);if(s==httpsock)httpsock=-1;}s16(r+0x20,2048-txn[s]);s16(r+0x26,rxw[s]-rxc[s]);r[1]=0;}return r+(ad&255);}
  return k==2?tx[s]+(ad&2047):rx[s]+(ad&2047);}
-static void spi(avr_irq_t*i,uint32_t v,void*p){u8 o=0;if(!cs){if(fp<3){h[fp]=v;o=fp+1;if(fp==2)ad=h[0]<<8|h[1];}
-  else{int wr=h[2]>>2&1;u8*m=mem(wr);if(wr){int b=h[2]>>3;if(b==0&&ad==0&&(v&0x80)){memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;}
-     else if(b==0&&ad==0x39);else if((b&3)==1&&(ad&255)==1)cmd(b>>2,v);else if((b&3)==1&&(ad&255)==2)*m&=~v;else *m=v;}else o=*m;ad++;}fp++;}
+static u8 op51;static void access_(int wr,u8 v,u8*o);
+// W5100: 4 bytes for every byte of data, 4 sockets, other addresses than W5500
+static void spi51(u8 v,u8*o){if(fp==0)op51=v;else if(fp==1)ad=v<<8;else if(fp==2)ad|=v;else if(fp==3&&(op51==0xf0||op51==0x0f)){unsigned a=ad;
+  if(a<0x400)h[2]=0;else if(a<0x800){h[2]=((a-0x400)>>8<<2|1)<<3;ad=a&255;}else if(a>=0x4000&&a<0x6000){h[2]=((a-0x4000)>>11<<2|2)<<3;ad=a&2047;}else if(a>=0x6000&&a<0x8000){h[2]=((a-0x6000)>>11<<2|3)<<3;ad=a&2047;}else return;
+  if((h[2]>>3)==0&&ad==0x39){*o=0;return;}access_(op51==0xf0,v,o);}fp++;}
+static void spi(avr_irq_t*i,uint32_t v,void*p){u8 o=0;if(!cs&&w51){spi51(v,&o);avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_SPI_GETIRQ(0),SPI_IRQ_INPUT),o);return;}if(!cs){if(fp<3){h[fp]=v;o=fp+1;if(fp==2)ad=h[0]<<8|h[1];}
+  else access_(h[2]>>2&1,v,&o);fp++;}
   avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_SPI_GETIRQ(0),SPI_IRQ_INPUT),o);}
+static void access_(int wr,u8 v,u8*o){u8*m=mem(wr);if(wr){int b=h[2]>>3;if(b==0&&ad==0&&(v&0x80)){memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;if(w51){com[0x1a]=0x55;com[0x1b]=0x55;com[0x17]=7;com[0x18]=0xd0;com[0x19]=8;}}
+     else if(b==0&&ad==0x39);else if((b&3)==1&&(ad&255)==1)cmd(b>>2,v);else if((b&3)==1&&(ad&255)==2)*m&=~v;else *m=v;}else *o=*m;ad++;}
 static void csn(avr_irq_t*i,uint32_t v,void*p){cs=v;if(!v)fp=0;}
 static char ub[256];static int un;static void ser(avr_irq_t*i,uint32_t v,void*p){if(v=='\n'){ub[un]=0;printf("%9.1f  RS485 '%s'\n",ms(),ub);un=0;}else if(v!='\r'&&un<250)ub[un++]=v;}
 static void ser0(avr_irq_t*i,uint32_t v,void*p){static char b[256];static int n;if(v=='\n'){b[n]=0;printf("%9.1f  USB '%s'\n",ms(),b);n=0;}else if(v!='\r'&&n<250)b[n++]=v;}
@@ -109,7 +117,7 @@ static void lvl(const char*p,int v){EXT(p,!v);EXT(p,v);}
 static void pins(int addr){for(int i=0;i<24;i++)lvl(inm[i],1);lvl("F3",!(addr&1));lvl("F2",!(addr>>1&1));lvl("F1",!(addr>>2&1));lvl("F0",!(addr>>3&1));lvl("F4",0);lvl("F5",1);lvl("K0",1);refresh_=1;}
 #include <signal.h>
 int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] */
- signal(SIGPIPE,SIG_IGN);setvbuf(stdout,0,_IOLBF,0);int addr=atoi(v[2]);double end=atof(v[3]);unsigned la=strtoul(v[5],0,16);
+ signal(SIGPIPE,SIG_IGN);w51=getenv("W5100")!=0;if(getenv("TXLAG"))txlag=atof(getenv("TXLAG"));if(getenv("PINGLAG"))pinglag=atof(getenv("PINGLAG"));setvbuf(stdout,0,_IOLBF,0);int addr=atoi(v[2]);double end=atof(v[3]);unsigned la=strtoul(v[5],0,16);
  A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
  elf_firmware_t f={0};if(strstr(v[1],".bin")){FILE*q=fopen(v[1],"r");fread(A->flash,1,262144,q);A->codeend=A->flashend;A->pc=A->reset_pc=0x3e000;}else if(strstr(v[1],".hex")){uint32_t dz,st;u8*d=read_ihex_file(v[1],&dz,&st);memcpy(A->flash+st,d,dz);A->codeend=A->flashend;A->pc=0;}else{elf_read_firmware(v[1],&f);avr_load_firmware(A,&f);A->frequency=16000000;}
  A->avcc=A->aref=A->vcc=5000;
@@ -156,6 +164,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
    else if(!strcmp(k,"vanish")){for(int q=0;q<8;q++)if(q==httpsock)vanish=q;printf("%9.1f  client vanished (sock %d)\n",ms(),vanish);}
    else if(!strcmp(k,"rs")){rsp=0;strcpy(rss,a);int l=strlen(rss);if(l&&rss[l-1]=='~')rss[l-1]=0;else strcat(rss,"\n");printf("%9.1f  RS485 IN '%s'\n",ms(),a);} // ~ at the end = no line ending
+   else if(!strcmp(k,"idle")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);printf("%9.1f  idle connection, sock %d\n",ms(),q);break;}if(q==8)printf("%9.1f  idle: no LISTEN 80 socket\n",ms());}
    else if(!strcmp(k,"usb")){usbp=0;strcpy(usbs,a);strcat(usbs,"\n");}
    else if(!strcmp(k,"req")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);char rq[900]="GET ",*w=rq+4,*z=a;int first=1;for(;*z;z++){if(*z=='|'){w+=sprintf(w,first?" HTTP/1.1\r\nHost: x\r\n":"\r\n");first=0;}else *w++=*z;}w+=sprintf(w,first?" HTTP/1.1\r\n\r\n":"\r\n\r\n");push(q,(u8*)rq,w-rq);httpsock=q;capn=0;sends=0;hstart=ms();printf("%9.1f  REQ %s\n",ms(),a);break;}if(q==8)printf("%9.1f  no LISTEN 80 socket\n",ms());}
    else if(!strcmp(k,"http")){for(int q=0;q<8;q++)if(sr[q][3]==0x14){sr[q][3]=0x17;char rq[300];sprintf(rq,"GET %s HTTP/1.1\r\nHost: 192.168.50.21\r\n\r\n",a);push(q,(u8*)rq,strlen(rq));httpsock=q;capn=0;sends=0;hstart=ms();break;}else if(q==7)printf("%9.1f  no LISTEN socket\n",ms());}

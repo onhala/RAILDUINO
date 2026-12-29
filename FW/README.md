@@ -5,6 +5,8 @@
 | `Railduino_2_1/Railduino_2_1.ino` | reléová deska, FW 2.1 |
 | `Railduino_LED.ino` | LED deska (16× WS2811, 12× analogový výstup) |
 | `LIBS/RailduinoWeb` | společný web: heslo, filtr IP Miniserveru, ladicí stránka |
+| `LIBS/RailduinoPanel` | webserver LED desky po krocích, který nikdy nečeká na síť |
+| `web` | stránka LED desky: `index.html`, `app.js`, `view.js` a texty v `lang` |
 | `LIBS/RailduinoUpdate` | aktualizace firmwaru přes web |
 | `LIBS/ethernet`, `LIBS/MgsModbus`, `LIBS/DS2438` | převzaté knihovny s opravami, nepoužívej místo nich verze ze správce knihoven |
 
@@ -15,6 +17,15 @@ Testy a simulátor jsou ve složce `tests` (samostatný pull request).
 V Arduino IDE nastav složku se skicami tak, aby obsahovala `libraries` s obsahem `FW/LIBS`, desku **Arduino Mega 2560** a jádro **Arduino AVR 1.8.6**. S jiným jádrem firmware testovaný nebyl.
 
 Do první instalace se firmware nahrává přes USB (`avrdude -c wiring -b 115200 -D`), další už přes stránku `/update`.
+
+## Stránka LED desky
+
+- Po změně čehokoli ve složce `web` spusť `python3 FW/web/build.py`. Vytvoří `LIBS/RailduinoPanel/panel_page.h` (komprimovaná stránka a její ETag). Zastaralý soubor odhalí `tests/sim/run.py build`.
+- **Bez desky:** `python3 FW/web/preview.py` a otevři `http://127.0.0.1:8099`. Adresa `/mode?off` (nebo `busy`, `login`, `restart`, `many`, `ok`) přepne, jak se náhradní deska chová.
+- **Nový jazyk:** zkopíruj `lang/en.json` a přelož texty vpravo. Sám přibude do výběru, chybějící text nahradí angličtina. Jen některé jazyky: `build.py cs en`.
+- Odpovědi desky mají v hlavičce `X-Code` kód, větu k němu má stránka v textech `c_…`.
+- Síťový čip W5100 má 4 spojení: 2 pro příkazy a zprávy, 2 pro web. Se zapnutým Modbus TCP má web i Modbus po jednom.
+- Jeden krok webu trvá na desce nejvýš asi 9 ms, výjimkou je ověření hesla (asi 50 ms při prvním přihlášení po startu).
 
 ## Než změníš firmware
 
@@ -55,6 +66,7 @@ Do flash ATmega2560 smí zapisovat jen kód v zavaděči. Původní zavaděč Ar
 
 **Podmínky a omezení**
 
+- **Zamčený zavaděč** (zámek `0xCF`, běžný u továrních desek) aktualizaci přes web znemožňuje. LED firmware od 22122026.5 a reléový se stejnou knihovnou to poznají ze zámku a řeknou předem, bez zkušebního zápisu. Se staršími `/update` na takové desce nespouštěj.
 - Zavaděč musí být `stk500boot_v2_mega2560.hex` z jádra Arduino AVR. Firmware to ověří, když ho může přečíst, a vždy zkusí zápis na volnou stránku.
 - Výpadek proudu přesně při mazání nebo zápisu nulté stránky (asi 18 ms z celé instalace) desku zastaví. Pomůže nahrání přes USB.
 - Firmware, který se nerozběhne, opraví jen USB. Návrat ke starému není.
@@ -64,6 +76,9 @@ Po změně `copier.c` nebo `layout.h` spusť `LIBS/RailduinoUpdate/copier/build.
 
 ## Známá omezení
 
+- RS485 je jedna linka pro oba směry. Příkaz, který přijde ve chvíli, kdy deska sama posílá hodnotu čidla, se ztratí.
 - Když neodpovídá DHCP, čeká deska při obnově adresy až 4 s, nejvýš jednou za minutu. Příkazy se opozdí.
+- LED deska čte nejvýš 10 čidel na každé ze dvou sběrnic 1-Wire.
+- Vstupní napětí ani odběr deska měřit neumí. Údaj o 5 V procesoru je s nepřesností asi 10 %, vypovídá hlavně o poklesu.
 - Čtení jednoho čidla DS2438 zdrží program asi o 150 ms.
 - Pravidelné obnovení stavu výstupů z Loxone nezahrnuje vypnutí. Příkaz, který se ztratí v síti, deska sama nepozná.

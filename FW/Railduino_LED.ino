@@ -28,10 +28,12 @@
      1wire cycle:                    60000 ms    // 5000-60000 ms, it is set in the webserver; one step of the measurement
                                                  // takes 2 s, so the real cycle is longer with more sensors
      heart beat cycle(only RS485):   60000 ms
-     LAN check (gateway ping):       10000 ms    // Ethernet module re-initialized after 3 failed pings in a row
+     LAN check (gateway ping):       10000 ms    // it never waits; Ethernet module re-initialized after 3 failed pings in a row,
+                                                 // but not when somebody communicates with the module
    watchdog: 8 s, the board restarts when the main loop gets stuck
 
-   webserver (port 80): status, manual control, names, settings
+   webserver (port 80): status, manual control, settings, page in FW/web, built by FW/web/build.py
+     - it has the lowest priority, every pass of the main loop does only a small step for it
      - read only until a password is set, user name is admin
      - with Miniserver IP set, UDP and Modbus TCP commands from other addresses are ignored
      - forgotten password: send "password reset" over USB (115200 Bd), "filter off" turns the IP filter off
@@ -87,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.4"
+#define fwVer "LED 1.1 22122026.5"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -101,6 +103,8 @@
 #include <RailduinoWeb.h>
 #include <RailduinoDebug.h>
 #include <RailduinoUpdate.h>
+#include <RailduinoPanel.h>
+#include <panel_page.h>
 #include <avr/wdt.h>
 
 byte mac[] = {0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0};
@@ -125,6 +129,7 @@ char outputPacketBuffer[outputPacketBufferSize];
 EthernetUDP udpRecv;
 EthernetUDP udpSend;
 EthernetServer server(80);
+Panel panel;                     // webserver working in small steps
 WebSecurity security;            // password of the webserver, master IP filter
 UPDATE_FIRMWARE_MARKER("led", fwVer)
 ModuleDebug debug;               // message log, pause of the master, health of the module
@@ -134,7 +139,7 @@ word pausedOutputs[anaOutFirstByte + 12]; // outputs requested by the master dur
 #define EEPROM_MODBUSON 1        // 1 = MODBUS TCP enabled
 #define EEPROM_1WIRECYCLE 10     // unsigned long, same as in FW 2.1
 #define EEPROM_DESCRIPTION 91
-#define EEPROM_LED_NAMES 200     // 16 x 41 bytes
+#define EEPROM_LED_NAMES 200     // 16 x 41 bytes, names stored by FW up to 22122026.4, they can be only shown and deleted
 #define EEPROM_AO_NAMES 856      // 12 x 41 bytes
 #define EEPROM_SECURITY 3000     // WEB_SEC_EEPROM_SIZE bytes, same as in FW 2.1
 bool modbusTcpOn = false;
@@ -143,6 +148,10 @@ bool modbusTcpOn = false;
 #define testLedTime 5000         // white light started from the webserver to find the channel (ms)
 byte testLed = 0;                // 1-16, 0 = off
 unsigned long testLedStart = 0;
+#define findTime 30000           // both lights of the module alternate to find it in the cabinet (ms)
+#define findBlink 125
+bool finding = false;
+unsigned long findStart = 0;
 
 #define oneWireCycleMin 5000
 #define oneWireCycleMax 60000
@@ -170,6 +179,7 @@ CRGB leds[NUM_LEDS];
 int anaOutPins[numOfAnaOuts] = {44, 45, 46, 2, 3, 5, 6, 7, 8, 9, 11, 12};
 #define numOfDipSwitchPins 7
 int dipSwitchPins[numOfDipSwitchPins] = {57, 58, 59, 62, 56, 55, 54};
+byte dipAtStart;                // bit 0 = switch 1, only 7 switches are connected to the processor
 #define numOfLedPins 2
 int ledPins[numOfLedPins] = {13, 17};
 int boardAddress = 0;
@@ -225,7 +235,8 @@ Timer checkEthernetTimer;
 #define dhcpResponseTimeout 1500 // DHCP response timeout (ms)
 #define dhcpRetryDelay 60000     // Delay between DHCP retries after failure (ms)
 #define checkEthernetCycle 10000 // LAN check (gateway ping) cycle (ms)
-#define pingTimeout 1000         // Gateway ping reply timeout (ms)
+#define pingTimeout 2000         // Gateway ping reply timeout (ms), nothing waits for it
+#define busyCommands 50          // more commands per second = the web answers 503, commands go first
 #define commandAliveTime 330000  // Command from the master received within this time (ms) = LAN works, do not reset the module
                                  // (Loxone repeats commands every 300 s; a reset throws away commands waiting in the module)
 #define pingRetryDelay 60000     // Gateway ping cycle while the gateway is down but commands are coming (ms)
@@ -234,7 +245,12 @@ bool dhcpSuccess = false;
 bool commandReceived = false;    // command for this board was received over LAN since start
 bool gatewayDown = false;        // gateway does not answer, but commands are coming
 unsigned long lastCommandTime = 0;
+unsigned long lastWebTime = 0;   // last request, 0 = none
+unsigned long commandCount = 0;  // commands for this module received over LAN since start
+word commandsNow = 0, commandsPerSecond = 0;
 IPAddress ethIP, ethSubnet, ethGateway, ethDns; // last known IP configuration (restored after re-init)
+
+bool pingRunning = false;        // the ping uses the socket of udpSend
 
 MgsModbus Mb;
 
@@ -253,11 +269,12 @@ float voltDS2438_1, voltDS2438_2;
 float currDS2438_1, currDS2438_2;
 
 // Last valid values for the webserver
-struct SensorValue { float temp, vad, vsens; byte errors; bool valid; };
+struct SensorValue { float temp, vad, vsens; byte errors; bool valid; word at; }; // at = time of the last valid reading in s, lower 16 bits
 SensorValue values2438[2][maxSensors], values18B20[2][maxSensors];
 
 // The Arduino IDE does not generate prototypes behind the long texts of the web page
-void handleWebServer();
+void handleWebRequest(Panel& out, const String& request);
+void pingEnd(bool answered);
 void processCommands();
 bool isForThisModule(const char* msg);
 bool executeCommand(const String& cmd, bool* restart);
@@ -326,6 +343,7 @@ void setup() {
     pinMode(dipSwitchPins[5], INPUT); 
     if (!digitalRead(dipSwitchPins[5]))  { rtuOn = 1; dbgln("485 RTU ON ");} else { rtuOn = 0; dbgln("485 RTU OFF");}
     
+    dipAtStart = readDip();
     dbg(baudRate);
     dbgln(" Bd");
             
@@ -333,8 +351,11 @@ void setup() {
     boardAddressRailStr = railStr + String(boardAddress);
 
     security.begin(EEPROM_SECURITY);
-    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip) && !debug.paused(); };
+    Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip); };
+    Mb.MbsSingle = true;
+    Mb.MbsWriteFilter = []() -> boolean { return !debug.paused(); }; // registers can be read during the pause
     modbusTcpOn = EEPROM.read(EEPROM_MODBUSON) == 1;
+    panel.single = modbusTcpOn; // W5100 has 4 sockets: 2 for commands and messages, 1 for Modbus, 1 for the web
     unsigned long savedCycle;
     EEPROM.get(EEPROM_1WIRECYCLE, savedCycle);
     if (savedCycle >= oneWireCycleMin && savedCycle <= oneWireCycleMax) oneWireCycle = savedCycle; // erased EEPROM = default
@@ -359,6 +380,8 @@ void setup() {
       udpRecv.begin(listenPort);
       udpSend.begin(sendPort);
       server.begin();
+      security.setPageTag(panelTag);
+      panel.begin(&server, 80, &security, handleWebRequest);
 
       dbg("IP: ");
       printIPAddress();
@@ -398,6 +421,7 @@ void loop() {
     processOnewire();
 
     statusLed();
+    measureVcc();
 
     debug.stage(ST_OUTPUTS);
     setLedsShow();
@@ -406,12 +430,14 @@ void loop() {
        
     if (ethOn) {
       debug.stage(ST_WEB);
-      handleWebServer();
+      panel.loop();
+      saveNextByte();
       debug.stage(ST_MODBUS);
       if (modbusTcpOn) Mb.MbsRun();
       debug.stage(ST_DHCP);
       IPrenew();
       debug.stage(ST_PING);
+      pingLoop();
       if (checkEthernetTimer.isOver()) {
         checkEthernet();
         checkEthernetTimer.sleep(gatewayDown ? pingRetryDelay : checkEthernetCycle);
@@ -423,6 +449,36 @@ void loop() {
 
 }
 
+// 5 V of the processor in mV, measured against its internal 1.1 V reference (accuracy about 10 %, a drop is seen better).
+// One conversion takes 0.1 ms and nothing waits for it. The input 24 V and the current cannot be measured on this board.
+unsigned int vcc = 0;
+unsigned int vccMin = 0;
+void measureVcc() {
+  static unsigned long next = 0;
+  static byte skip = 10; // the reference needs time to settle
+  if ((long)(millis() - next) < 0 || bit_is_set(ADCSRA, ADSC)) return;
+  next = millis() + 50;
+  if (skip == 10) {
+    ADCSRB &= ~_BV(MUX5);
+    ADMUX = _BV(REFS0) | 0x1E;
+  } else {
+    unsigned int value = ADC;
+    if (skip == 0 && value > 0) {
+      vcc = 1126400UL / value;
+      if (vccMin == 0 || vcc < vccMin) vccMin = vcc;
+    }
+  }
+  if (skip) skip--;
+  ADCSRA |= _BV(ADSC);
+}
+
+// All switches as they are now, 1 = ON
+byte readDip() {
+  byte dip = 0;
+  for (byte i = 0; i < numOfDipSwitchPins; i++) if (!digitalRead(dipSwitchPins[i])) dip |= 1 << i;
+  return dip;
+}
+
 void (* resetFunc) (void) = 0; 
 
 // Maintain Ethernet connection - DHCP lease renewal and retries (each attempt blocks up to dhcpTimeout).
@@ -431,13 +487,21 @@ void IPrenew()
 {
   static unsigned long nextMaintain = 0;
   if ((long)(millis() - nextMaintain) < 0) return;
+  // The renewal needs a socket. W5100 has only 4, so the web finishes its request first and the socket for sending is lent.
+  static byte postponed = 0;
+  if ((pingRunning || panel.busy()) && postponed < 20) {
+    postponed++;
+    nextMaintain = millis() + 200;
+    return;
+  }
+  postponed = 0;
   nextMaintain = millis() + 1000;
   wdt_reset();
-  // W5100 has only 4 sockets, with MODBUS TCP all are in use and DHCP needs one
-  bool freeSocket = modbusTcpOn && W5100.getChip() == 51;
-  if (freeSocket) udpSend.stop();
+  pingCancel();
+  bool lendSocket = W5100.getChip() == 51 && findFreeSocket() == MAX_SOCK_NUM;
+  if (lendSocket) udpSend.stop();
   byte rtnVal = Ethernet.maintain();
-  if (freeSocket) udpSend.begin(sendPort);
+  if (lendSocket) udpSend.begin(sendPort);
   switch(rtnVal) {
        case 1: dbgln(F("DHCP renew fail"));
                nextMaintain = millis() + dhcpRetryDelay;
@@ -472,6 +536,7 @@ void saveEthConfig()
 // so a software reset of the W5100 is used instead (MR register, socket buffers stay at the default 2 kB).
 void resetEthernetModule()
 {
+  pingRunning = false;
   udpRecv.stop();
   udpSend.stop();
   if (W5100.getChip() == 51) {
@@ -485,6 +550,7 @@ void resetEthernetModule()
   udpRecv.begin(listenPort);
   udpSend.begin(sendPort);
   server.begin();
+  panel.reset();
   debug.event(F("Ethernet module re-initialized"));
   dbgln(F("Ethernet module re-initialized"));
 }
@@ -514,32 +580,41 @@ uint8_t findFreeSocket()
   return s < maxSock ? s : MAX_SOCK_NUM;
 }
 
-// Send ICMP echo request (ping) to the gateway via raw socket, returns true if echo reply arrives in time
-// (same as FW 2.1)
-bool pingGateway()
-{
-  static uint16_t pingSeq = 0;
-  bool replied = false;
+// ---------------------------------------------------------------- ping of the gateway
+// The ping never waits: it is sent in one pass of the main loop and the answer is picked up in one of the next ones.
+// It borrows the socket used for sending of UDP. A message sent in the meantime cancels the ping.
+// UDP receiver is never closed, so no command is lost.
+byte pingSocket;
+uint16_t pingSeq = 0;
+unsigned long pingSent;
+word pingTook = 0;               // ms, the last answer
+// Counters for diagnostics (page Debug)
+word pingOk = 0, pingNoArp = 0, pingNoReply = 0, pingWrong = 0, pingPointers = 0, pingCancelled = 0, pingNoSocket = 0;
 
-  // W5100 has only 4 sockets - if all are in use, close UDP receiver for the time of the ping
-  bool udpRecvClosed = false;
-  uint8_t s = findFreeSocket();
-  static byte skipped = 0;
-  if (s == MAX_SOCK_NUM && skipped < 5) { // sockets are often busy only for a moment - do not risk lost commands
-    skipped++;
-    return true;
+// Socket used by udpSend, MAX_SOCK_NUM = it has none
+uint8_t findSendSocket()
+{
+  uint8_t maxSock = (W5100.getChip() == 51) ? 4 : MAX_SOCK_NUM;
+  uint8_t s;
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  for (s = 0; s < maxSock; s++) {
+    if (W5100.readSnSR(s) == SnSR::UDP && W5100.readSnPORT(s) == sendPort) break;
   }
-  skipped = 0;
-  if (s == MAX_SOCK_NUM) {
-    udpRecv.stop();
-    udpRecvClosed = true;
-    s = findFreeSocket();
+  SPI.endTransaction();
+  return s < maxSock ? s : MAX_SOCK_NUM;
+}
+
+void pingStart()
+{
+  if (pingRunning) return;
+  uint8_t s = findSendSocket();
+  if (s == MAX_SOCK_NUM) { // the sender has lost its socket, try to get it back
+    pingNoSocket++;
+    udpSend.stop();
+    udpSend.begin(sendPort);
+    return;
   }
-  if (s == MAX_SOCK_NUM) { // still no free socket - skip this check
-    dbgln(F("Gateway ping skipped - no free socket"));
-    if (udpRecvClosed) udpRecv.begin(listenPort);
-    return true;
-  }
+  udpSend.stop();
 
   SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
   W5100.writeSnMR(s, SnMR::IPRAW);
@@ -559,36 +634,78 @@ bool pingGateway()
 
   uint8_t gw[4] = {ethGateway[0], ethGateway[1], ethGateway[2], ethGateway[3]};
   W5100.writeSnDIPR(s, gw);
+  // Data of the previous connection may be left in the socket, they would be sent instead of the ping
   uint16_t txPtr = W5100.readSnTX_WR(s);
+  uint16_t txSent = W5100.readSnTX_RD(s);
+  if (txPtr != txSent || W5100.readSnTX_FSR(s) != W5100.SSIZE) {
+    pingPointers++;
+    txPtr = txSent;
+  }
   w5xBufferCopy(s, txPtr, packet, sizeof(packet), true);
   W5100.writeSnTX_WR(s, txPtr + sizeof(packet));
   W5100.execCmdSn(s, Sock_SEND);
-
-  unsigned long start = millis();
-  while (!replied && millis() - start < pingTimeout) {
-    if (W5100.readSnIR(s) & SnIR::TIMEOUT) break; // gateway did not answer ARP
-    if (W5100.readSnRX_RSR(s) < 6) continue;
-    // Received packet: 4 bytes source IP + 2 bytes length + ICMP message
-    uint16_t rxPtr = W5100.readSnRX_RD(s);
-    uint8_t reply[6 + sizeof(packet)];
-    w5xBufferCopy(s, rxPtr, reply, sizeof(reply), false);
-    uint16_t len = ((uint16_t)reply[4] << 8) | reply[5];
-    replied = len >= 8 && reply[6] == 0 && reply[10] == 'R' && reply[11] == 'D' && reply[12] == packet[6] && reply[13] == packet[7];
-    W5100.writeSnRX_RD(s, rxPtr + 6 + len);
-    W5100.execCmdSn(s, Sock_RECV);
-  }
-  W5100.execCmdSn(s, Sock_CLOSE);
-  W5100.writeSnIR(s, 0xFF);
   SPI.endTransaction();
-  if (udpRecvClosed) udpRecv.begin(listenPort);
-  return replied;
+  pingSocket = s;
+  pingSent = millis();
+  pingRunning = true;
 }
 
-// Check the Ethernet module - ping the gateway, re-initialize the module after repeated failures
+// Returns the socket to the sender
+void pingClose()
+{
+  pingRunning = false;
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  W5100.execCmdSn(pingSocket, Sock_CLOSE);
+  W5100.writeSnIR(pingSocket, 0xFF);
+  SPI.endTransaction();
+  udpSend.begin(sendPort);
+}
+
+void pingCancel()
+{
+  if (!pingRunning) return;
+  pingCancelled++;
+  pingClose();
+}
+
+void pingLoop()
+{
+  if (!pingRunning) return;
+  bool replied = false, arp = false;
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  if (W5100.readSnRX_RSR(pingSocket) >= 6) {
+    // Received packet: 4 bytes source IP + 2 bytes length + ICMP message
+    uint16_t rxPtr = W5100.readSnRX_RD(pingSocket);
+    uint8_t reply[14];
+    w5xBufferCopy(pingSocket, rxPtr, reply, sizeof(reply), false);
+    uint16_t len = ((uint16_t)reply[4] << 8) | reply[5];
+    replied = len >= 8 && reply[6] == 0 && reply[10] == 'R' && reply[11] == 'D' && reply[12] == (uint8_t)(pingSeq >> 8) && reply[13] == (uint8_t)pingSeq;
+    if (!replied) pingWrong++;
+    W5100.writeSnRX_RD(pingSocket, rxPtr + 6 + len);
+    W5100.execCmdSn(pingSocket, Sock_RECV);
+  } else {
+    arp = W5100.readSnIR(pingSocket) & SnIR::TIMEOUT; // the gateway did not answer ARP
+  }
+  SPI.endTransaction();
+  unsigned long took = millis() - pingSent;
+  if (replied) {
+    pingOk++;
+    pingTook = took;
+    pingClose();
+    pingEnd(true);
+  } else if (arp || took > pingTimeout) {
+    if (arp) pingNoArp++; else pingNoReply++;
+    pingClose();
+    pingEnd(false);
+  }
+}
+
+byte pingFailCount = 0;
+byte failLimit = pingFailLimit;  // it grows, so a long outage of the router does not mean a reset every 30 s
+
+// Check the Ethernet module, the result of the ping comes to pingEnd()
 void checkEthernet()
 {
-  static byte pingFailCount = 0;
-  static byte failLimit = pingFailLimit; // it grows, so a long outage of the router does not mean a reset every 30 s
   if (!dhcpSuccess) return; // no IP yet, DHCP retries are handled by IPrenew()
   if (Ethernet.localIP()[0] == 0) { // module lost its configuration (spontaneous reset)
     dbgln(F("Ethernet module lost configuration, re-initializing."));
@@ -597,7 +714,12 @@ void checkEthernet()
     return;
   }
   saveEthConfig();
-  if (pingGateway()) {
+  pingStart();
+}
+
+void pingEnd(bool answered)
+{
+  if (answered) {
     pingFailCount = 0;
     failLimit = pingFailLimit;
     gatewayDown = false;
@@ -605,18 +727,18 @@ void checkEthernet()
   }
   pingFailCount++;
   debug.event(F("gateway does not answer ping"));
-  dbgln("Gateway ping failed: " + String(pingFailCount));
-  if (pingFailCount >= failLimit) {
-    if ((commandReceived && millis() - lastCommandTime < commandAliveTime) || udpDataWaiting(listenPort)) { // only the router is down
-      pingFailCount = failLimit - 1;
-      gatewayDown = true;
-      return;
-    }
-    dbgln(F("Gateway unreachable, re-initializing Ethernet module."));
-    resetEthernetModule();
-    pingFailCount = 0;
-    if (failLimit < 30) failLimit *= 2;
+  if (pingFailCount < failLimit) return;
+  // Somebody communicates with the module = the module is all right, only the router is down
+  if ((commandReceived && millis() - lastCommandTime < commandAliveTime) || (lastWebTime && millis() - lastWebTime < 60000)
+      || udpDataWaiting(listenPort)) {
+    pingFailCount = failLimit - 1;
+    gatewayDown = true;
+    return;
   }
+  dbgln(F("Gateway unreachable, re-initializing Ethernet module."));
+  resetEthernetModule();
+  pingFailCount = 0;
+  if (failLimit < 30) failLimit *= 2;
 }
 
 void printIPAddress()
@@ -643,6 +765,14 @@ void heartBeat() {
 }
 
 void statusLed() {
+    if (finding) { // both lights alternate, so the module can be found in the cabinet
+      unsigned long t = millis() - findStart;
+      if (t >= findTime) finding = false;
+      bool first = finding && (t / findBlink) % 2 == 0;
+      digitalWrite(ledPins[0], first);
+      digitalWrite(ledPins[1], finding && !first);
+      return;
+    }
     if (statusLedTimerOff.isOver()) { 
        statusLedTimerOn.sleep(statusLedTimeOn);
        statusLedTimerOff.sleep(statusLedTimeOff);
@@ -732,6 +862,7 @@ void storeValue(SensorValue& s, bool ok, float temp, float vad, float vsens) {
   s.vsens = vsens;
   s.errors = 0;
   s.valid = true;
+  s.at = millis() / 1000;
 }
 
 void processOnewire() {
@@ -871,6 +1002,7 @@ void sendMsg(String message) {
     digitalWrite(ledPins[1],HIGH);
     
     if (ethOn) {
+      pingCancel(); // it uses the socket
       udpSend.beginPacket(sendIpAddress, remPort);
       udpSend.write(outputPacketBuffer, message.length());
       udpSend.endPacket();
@@ -928,65 +1060,6 @@ void setAnaOut() {
 }
 
 // ---------------------------------------------------------------- webserver
-// Page of the LED module, the rows are created in the browser from /status
-const char pageHead[] PROGMEM = R"=====(<!DOCTYPE HTML><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>Railduino LED</title><style>
-body{font-family:Arial,sans-serif;font-size:14px}.container{max-width:1000px;margin:0 auto;position:relative}h2,h3{color:#444}
-table.outer{border:1px solid #ccc;width:100%;border-radius:8px;background-color:#f8f9fa;padding:0 10px 10px 15px}
-td{vertical-align:top;padding:2px}table table td{vertical-align:middle;height:26px;white-space:nowrap}
-input{font-size:14px;color:#555;padding:3px;border:1px solid #ccc;border-radius:4px}input[type=color]{padding:0;width:40px;height:24px}
-input[type=number]{width:60px}.name{width:150px}.top{position:absolute;top:0;right:0}.err{color:red}.note{color:#777}
-.other-settings-table td:first-child{width:170px}
-</style><script>
-)=====";
-
-const char pageScript[] PROGMEM = R"=====(
-let built=false;const $=i=>document.getElementById(i);
-const cmd=q=>ask('/command?'+q).then(updateStatus);
-const enc=encodeURIComponent;
-function el(p,t,a){let e=document.createElement(t);Object.assign(e,a);p.appendChild(e);return e;}
-function cell(r,t,a){let c=el(r,'td',{});return el(c,t,a);}
-function set(i,v){let e=$(i);if(e&&document.activeElement!==e&&e.value!==String(v))e.value=v;}
-const hex=l=>'#'+l.slice(0,3).map(x=>(x&255).toString(16).padStart(2,'0')).join('');
-function build(d){
-d.led.forEach((l,i)=>{let n=i+1,r=el($('leds'),'tr',{});
-cell(r,'span',{textContent:'LED '+n,title:'UDP: rail'+d.addr+' led'+n+' rgb BBBGGGRRR | dim 0-255 | blk 0-9999'});
-cell(r,'input',{type:'color',id:'c'+n,onchange:e=>cmd('led='+n+'&rgb='+e.target.value.slice(1))});
-cell(r,'input',{type:'number',id:'d'+n,min:0,max:255,onchange:e=>cmd('led='+n+'&dim='+e.target.value)});
-cell(r,'input',{type:'number',id:'b'+n,min:0,max:9999,onchange:e=>cmd('led='+n+'&blk='+e.target.value)});
-cell(r,'input',{type:'button',value:'Test',onclick:()=>cmd('test='+n)});
-cell(r,'input',{className:'name',maxLength:30,value:d.ledNames[i],onchange:e=>cmd('ledName='+n+'&name='+enc(e.target.value))});});
-d.ao.forEach((v,i)=>{let n=i+1,r=el($('aos'),'tr',{});
-cell(r,'span',{textContent:'AO '+n,title:'UDP: rail'+d.addr+' ao'+n+' 0-255'});
-cell(r,'input',{type:'range',id:'a'+n,min:0,max:255,onchange:e=>cmd('ao='+n+'&val='+e.target.value)});
-cell(r,'span',{id:'v'+n});
-cell(r,'input',{className:'name',maxLength:30,value:d.aoNames[i],onchange:e=>cmd('aoName='+n+'&name='+enc(e.target.value))});});
-$('desc').value=d.desc;$('modbus').checked=d.modbus==1;built=true;}
-function updateStatus(){return fetch('/status').then(r=>r.json()).then(d=>{secUpdate(d);if(!built)build(d);
-$('paused').textContent=d.pause?'Miniserver is paused on the Debug page, '+Math.ceil(d.pause/60)+' min left':'';
-$('info').textContent='rail'+d.addr+' | IP '+d.ip+' | gateway '+d.gw+' | MAC '+d.mac+' | firmware '+d.ver+' | running '+Math.floor(d.up/86400)+' d '+Math.floor(d.up%86400/3600)+' h '+Math.floor(d.up%3600/60)+' min';
-$('more').textContent=d.more.map((m,i)=>m?'More than 10 sensors on 1-Wire bus '+(i+1)+', the rest is ignored. ':'').join('');set('cycle',d.cycle);
-d.led.forEach((l,i)=>{let n=i+1;set('c'+n,hex(l));set('d'+n,l[3]);set('b'+n,l[4]);});
-d.ao.forEach((v,i)=>{let n=i+1;set('a'+n,v);$('v'+n).textContent=v+' ('+(v/25.5).toFixed(1)+'\u00a0V)';});
-let s=$('sens');s.textContent='';d.sensors.forEach(x=>{let r=el(s,'tr',{className:x.err?'err':''});
-let u=x.vad!==undefined;let h=Math.min(100,Math.max(0,-12.5+25*x.vad));
-[x.bus,x.sn,x.ok?x.temp.toFixed(2)+' °C':'-',u&&x.ok?h.toFixed(0)+' % ('+x.vad.toFixed(2)+' V)':'',u&&x.ok?Math.max(0,x.vsens*4000).toFixed(0)+' lx ('+x.vsens.toFixed(3)+' V)':'',x.err?'read error '+x.err+'x':''].forEach(t=>el(r,'td',{textContent:t}));});
-});}
-document.addEventListener('DOMContentLoaded',()=>{updateStatus();setInterval(updateStatus,3000);});
-</script></head><body><div class="container"><div class="top"><input type="button" value="Debug" onclick="location.href='/debug'"> <input type="button" value="Update" onclick="location.href='/update'"> <input type="button" value="Reboot" onclick="reboot()"></div>
-<h2>Railduino LED</h2><p id="info"></p><p id="paused" class="err"></p><p id="more" class="err"></p>
-)=====";
-
-const char pageBody[] PROGMEM = R"=====(
-<table class="outer"><tr><td><h3>LED outputs</h3><table><tr><td></td><td>Color</td><td>Dim</td><td>Breathing (ms)</td><td></td><td>Name</td></tr><tbody id="leds"></tbody></table>
-<p class="note">Breathing = half of the cycle in ms, 0 = steady light. Values set here last until the next command from the Miniserver.</p></td>
-<td><h3>Analog outputs</h3><table id="aos"></table></td></tr></table><br>
-<table class="outer"><tr><td><h3>1-Wire sensors</h3><table cellspacing="6"><tr><td>Bus</td><td>ID</td><td>Temperature</td><td>Humidity</td><td>Light</td><td></td></tr><tbody id="sens"></tbody></table></td></tr></table><br>
-<table class="outer"><tr><td><h3>Settings</h3><table class="other-settings-table"><tr><td>Description</td><td><input class="name" id="desc" maxlength="30" onchange="cmd('desc='+enc(this.value))"></td></tr>
-<tr><td>1-Wire cycle</td><td><input type="number" id="cycle" min="5000" max="60000" step="1000" onchange="cmd('oneWireCycle='+this.value)"> ms (5000-60000)</td></tr>
-<tr><td>Modbus TCP (port 502)</td><td><input type="checkbox" id="modbus" onchange="cmd('modbus='+(this.checked?1:0))"> applied after reboot</td></tr></table></td></tr></table><br>
-</div></body></html>
-)=====";
-
 // Value of a URL parameter, returns false if it is not in the request
 bool urlParam(const String& request, const __FlashStringHelper* name, String& value) {
   String key = String(name) + "=";
@@ -1009,9 +1082,15 @@ long urlNumber(const String& request, const __FlashStringHelper* name, long minV
   return (n >= minVal && n <= maxVal) ? n : -1;
 }
 
-// Text of max. 40 bytes without characters with a meaning in HTML or JSON, a UTF-8 character is never cut in half
+// Text of max. 40 bytes without characters with a meaning in HTML or JSON, a UTF-8 character is never cut in half.
+// One byte takes 3.3 ms to write, so saveNextByte() stores one in every pass of the main loop.
+char savedText[41];
+byte savePos = 41;               // 41 = nothing to store
+int saveAddr;
+word eraseNames = 0;             // names left to delete + 1
+
 void saveText(int addr, const String& encoded) {
-  char text[41];
+  while (savePos < 41) saveNextByte(); // the previous one is still being stored, it happens only by a very quick typing
   byte len = 0;
   for (unsigned int i = 0; i < encoded.length() && len < 40; i++) {
     char c = encoded[i];
@@ -1023,37 +1102,53 @@ void saveText(int addr, const String& encoded) {
       i += 2;
     }
     if ((byte)c < 32 || c == 127 || strchr("<>&\"'\\", c)) continue;
-    text[len++] = c;
+    savedText[len++] = c;
   }
   if (len == 40) { // the last character may not be complete
     byte start = len;
-    while (start > 0 && ((byte)text[start - 1] & 0xC0) == 0x80) start--;
-    if (start > 0 && (byte)text[start - 1] >= 0xC0) {
-      byte lead = text[start - 1];
+    while (start > 0 && ((byte)savedText[start - 1] & 0xC0) == 0x80) start--;
+    if (start > 0 && (byte)savedText[start - 1] >= 0xC0) {
+      byte lead = savedText[start - 1];
       byte need = lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : 2);
       if (len - (start - 1) < need) len = start - 1;
     }
   }
-  for (byte i = 0; i < 41; i++) EEPROM.update(addr + i, i < len ? text[i] : 0);
+  memset(savedText + len, 0, sizeof(savedText) - len);
+  saveAddr = addr;
+  savePos = 0;
+}
+
+int nameAddr(byte n) { return n < numOfLEDControllers ? EEPROM_LED_NAMES + n * 41 : EEPROM_AO_NAMES + (n - numOfLEDControllers) * 41; }
+bool nameStored(byte n) { byte c = EEPROM.read(nameAddr(n)); return c != 0 && c != 0xFF; }
+
+void saveNextByte() {
+  if (!eeprom_is_ready()) return;
+  if (savePos < 41) {
+    EEPROM.update(saveAddr + savePos, savedText[savePos]);
+    savePos++;
+  } else if (eraseNames) {
+    eraseNames--;
+    if (nameStored(eraseNames)) EEPROM.update(nameAddr(eraseNames), 0);
+  }
 }
 
 void printText(Print& out, int addr) {
+  bool waiting = savePos < 41 && addr == saveAddr; // not completely stored yet
   out.print('"');
   for (byte i = 0; i < 40; i++) {
-    byte c = EEPROM.read(addr + i);
+    byte c = waiting ? savedText[i] : EEPROM.read(addr + i);
     if (c == 0 || c == 0xFF) break;
-    out.write(c);
+    if (c >= 32 && c != '"' && c != '\\') out.write(c);
   }
   out.print('"');
 }
 
-void printSensor(Print& out, bool& first, byte bus, byte* address, const SensorValue& v, bool isDS2438) {
-  if (!first) out.print(',');
-  first = false;
+void printSensor(Print& out, byte bus, byte* address, const SensorValue& v, bool isDS2438) {
   out.print(F("{\"bus\":")); out.print(bus + 1);
   out.print(F(",\"sn\":\"")); out.print(oneWireAddressToString(address));
   out.print(F("\",\"ok\":")); out.print(v.valid ? 1 : 0);
   out.print(F(",\"err\":")); out.print(v.errors);
+  if (v.valid && v.errors < 255) { out.print(F(",\"age\":")); out.print((word)((word)(millis() / 1000) - v.at)); }
   out.print(F(",\"temp\":")); out.print(v.temp, 2);
   if (isDS2438) {
     out.print(F(",\"vad\":")); out.print(v.vad, 2);
@@ -1062,61 +1157,143 @@ void printSensor(Print& out, bool& first, byte bus, byte* address, const SensorV
   out.print('}');
 }
 
-void sendStatus(BufferedClient& client) {
-  client.println(F("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n"));
-  client.print(F("{\"addr\":")); client.print(boardAddress);
-  client.print(F(",\"ip\":\"")); client.print(Ethernet.localIP());
-  client.print(F("\",\"gw\":\"")); client.print(Ethernet.gatewayIP());
-  client.print(F("\",\"mac\":\""));
-  for (byte i = 0; i < 6; i++) {
-    if (mac[i] < 16) client.print('0');
-    client.print(mac[i], HEX);
-    if (i < 5) client.print(':');
-  }
-  client.print(F("\",\"ver\":\"")); client.print(F(fwVer));
-  client.print(F("\",\"up\":")); client.print(millis() / 1000);
-  client.print(F(",\"modbus\":")); client.print(EEPROM.read(EEPROM_MODBUSON) == 1 ? 1 : 0);
-  client.print(F(",\"cycle\":")); client.print(oneWireCycle);
-  client.print(F(",\"more\":[")); client.print(moreSensors[0] ? 1 : 0); client.print(','); client.print(moreSensors[1] ? 1 : 0);
-  client.print(F("],\"desc\":")); printText(client, EEPROM_DESCRIPTION);
-  client.print(F(",\"led\":["));
-  for (byte i = 0; i < numOfLEDControllers; i++) {
-    client.print(i ? F(",[") : F("["));
-    for (byte j = 0; j < 5; j++) {
-      if (j) client.print(',');
-      client.print(Mb.MbData[rgbOutFirstByte + i * 5 + j]);
-    }
-    client.print(']');
-  }
-  client.print(F("],\"ao\":["));
-  for (byte i = 0; i < numOfAnaOuts; i++) {
-    if (i) client.print(',');
-    client.print(Mb.MbData[anaOutFirstByte + i]);
-  }
-  client.print(F("],\"ledNames\":["));
-  for (byte i = 0; i < numOfLEDControllers; i++) {
-    if (i) client.print(',');
-    printText(client, EEPROM_LED_NAMES + i * 41);
-  }
-  client.print(F("],\"aoNames\":["));
-  for (byte i = 0; i < numOfAnaOuts; i++) {
-    if (i) client.print(',');
-    printText(client, EEPROM_AO_NAMES + i * 41);
-  }
-  client.print(F("],\"sensors\":["));
-  bool first = true;
-  for (byte b = 0; b < 2; b++) {
-    for (byte i = 0; i < DS2438count[b]; i++) printSensor(client, first, b, sensors2438[b][i], values2438[b][i], true);
-    for (byte i = 0; i < DS18B20count[b]; i++) printSensor(client, first, b, sensors18B20[b][i], values18B20[b][i], false);
-  }
-  client.print(F("],"));
-  security.printStatus(client);
-  client.print(',');
-  debug.printStatus(client);
-  client.println('}');
+void jsonHead(Print& out) {
+  out.print(F("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"));
 }
 
-void handleWebCommand(BufferedClient& client, const String& request) {
+// Sensor number n of all, returns false if there is not such
+bool printSensorNo(Print& out, byte n) {
+  bool comma = n > 0;
+  for (byte b = 0; b < 2; b++) {
+    if (n < DS2438count[b]) { if (comma) out.print(','); printSensor(out, b, sensors2438[b][n], values2438[b][n], true); return true; }
+    n -= DS2438count[b];
+    if (n < DS18B20count[b]) { if (comma) out.print(','); printSensor(out, b, sensors18B20[b][n], values18B20[b][n], false); return true; }
+    n -= DS18B20count[b];
+  }
+  return false;
+}
+
+// /live = values which change, asked regularly. /status = the same with the settings.
+bool liveSteps(Panel& out, unsigned int n) {
+  if (n < 4) {
+    if (n == 0) out.print(F("\"led\":["));
+    for (byte i = n * 4; i < n * 4 + 4; i++) {
+      out.print(i ? F(",[") : F("["));
+      for (byte j = 0; j < 5; j++) {
+        if (j) out.print(',');
+        out.print(Mb.MbData[rgbOutFirstByte + i * 5 + j]);
+      }
+      out.print(']');
+    }
+    return true;
+  }
+  if (n == 4) {
+    out.print(F("],\"ao\":["));
+    for (byte i = 0; i < numOfAnaOuts; i++) {
+      if (i) out.print(',');
+      out.print(Mb.MbData[anaOutFirstByte + i]);
+    }
+    out.print(F("],\"sensors\":["));
+    return true;
+  }
+  if (printSensorNo(out, n - 5)) return true;
+  out.print(F("],\"up\":")); out.print(millis() / 1000);
+  out.print(F(",\"find\":")); out.print(finding ? (findTime - (millis() - findStart)) / 1000 + 1 : 0);
+  out.print(F(",\"testLed\":")); out.print(testLed);
+  out.print(',');
+  security.printStatus(out);
+  out.print(',');
+  debug.printStatus(out);
+  out.print('}');
+  return false;
+}
+
+bool sendLive(Panel& out, unsigned int n) {
+  if (n == 0) { jsonHead(out); out.print('{'); }
+  return liveSteps(out, n);
+}
+
+bool sendStatus(Panel& out, unsigned int n) {
+  if (n > 1) return liveSteps(out, n - 2);
+  if (n == 0) {
+    jsonHead(out);
+    out.print(F("{\"addr\":")); out.print(boardAddress);
+    out.print(F(",\"ip\":\"")); out.print(Ethernet.localIP());
+    out.print(F("\",\"gw\":\"")); out.print(Ethernet.gatewayIP());
+    out.print(F("\",\"mac\":\""));
+    for (byte i = 0; i < 6; i++) {
+      if (mac[i] < 16) out.print('0');
+      out.print(mac[i], HEX);
+      if (i < 5) out.print(':');
+    }
+    out.print(F("\",\"ver\":\"")); out.print(F(fwVer));
+    out.print(F("\",\"modbus\":")); out.print(EEPROM.read(EEPROM_MODBUSON) == 1 ? 1 : 0);
+    out.print(F(",\"dip\":")); out.print(dipAtStart);
+    out.print(F(",\"dipNow\":")); out.print(readDip());
+    out.print(F(",\"modbusOn\":")); out.print(modbusTcpOn ? 1 : 0);
+    return true;
+  }
+  byte names = 0;
+  if (!eraseNames) for (byte i = 0; i < numOfLEDControllers + numOfAnaOuts; i++) if (nameStored(i)) names++;
+  out.print(F(",\"cycle\":")); out.print(oneWireCycle);
+  out.print(F(",\"more\":[")); out.print(moreSensors[0] ? 1 : 0); out.print(','); out.print(moreSensors[1] ? 1 : 0);
+  out.print(F("],\"webUpdate\":")); out.print(FirmwareUpdate::possible() ? 1 : 0);
+  out.print(F(",\"lock\":")); out.print(FirmwareUpdate::lockBits());
+  out.print(F(",\"oldNames\":")); out.print(names);
+  out.print(F(",\"desc\":")); printText(out, EEPROM_DESCRIPTION);
+  out.print(',');
+  return true;
+}
+
+// Names of outputs stored by older firmwares
+bool sendNames(Panel& out, unsigned int n) {
+  if (n == 0) { jsonHead(out); out.print('['); }
+  if (n) out.print(',');
+  printText(out, nameAddr(n));
+  if (n + 1 < numOfLEDControllers + numOfAnaOuts) return true;
+  out.print(']');
+  return false;
+}
+
+unsigned long logSeq;
+bool sendLog(Panel& out, unsigned int n) {
+  if (n == 0) logSeq = debug.logHead(out, logSeq);
+  else if (debug.logMore(logSeq)) logSeq = debug.logRow(out, logSeq, n > 1);
+  if (debug.logMore(logSeq)) return true;
+  out.print(F("]}"));
+  return false;
+}
+
+bool sendHealth(Panel& out, unsigned int n) {
+  if (n == 0) { debug.healthHead(out); return true; }
+  if (n == 1) { debug.healthStages(out); return true; }
+  out.print(F(",\"commands\":")); out.print(commandCount);
+  out.print(F(",\"commandsPerSecond\":")); out.print(commandsPerSecond);
+  out.print(F(",\"vcc\":")); out.print(vcc);
+  out.print(F(",\"vccMin\":")); out.print(vccMin);
+  out.print(F(",\"web\":{\"ok\":")); out.print(panel.served);
+  out.print(F(",\"broken\":")); out.print(panel.dropped);
+  out.print(F("},\"ping\":{\"ok\":")); out.print(pingOk);
+  out.print(F(",\"ms\":")); out.print(pingTook);
+  out.print(F(",\"noArp\":")); out.print(pingNoArp);
+  out.print(F(",\"noReply\":")); out.print(pingNoReply);
+  out.print(F(",\"wrong\":")); out.print(pingWrong);
+  out.print(F(",\"pointers\":")); out.print(pingPointers);
+  out.print(F(",\"cancelled\":")); out.print(pingCancelled);
+  out.print(F(",\"noSocket\":")); out.print(pingNoSocket);
+  out.print(F("}}"));
+  return false;
+}
+
+// The page translates the code to the language of the user
+void textReply(Print& out, const __FlashStringHelper* status, const __FlashStringHelper* code, const __FlashStringHelper* text) {
+  out.print(F("HTTP/1.1 ")); out.print(status);
+  out.print(F("\r\nX-Code: ")); out.print(code);
+  out.print(F("\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"));
+  out.println(text);
+}
+
+void handleWebCommand(Print& out, const String& request) {
   bool ok = false;
   String text;
   long n, v;
@@ -1140,10 +1317,14 @@ void handleWebCommand(BufferedClient& client, const String& request) {
     testLed = n;
     testLedStart = millis();
     ok = true;
-  } else if ((n = urlNumber(request, F("ledName"), 1, numOfLEDControllers)) > 0) {
-    if ((ok = urlParam(request, F("name"), text))) saveText(EEPROM_LED_NAMES + (n - 1) * 41, text);
-  } else if ((n = urlNumber(request, F("aoName"), 1, numOfAnaOuts)) > 0) {
-    if ((ok = urlParam(request, F("name"), text))) saveText(EEPROM_AO_NAMES + (n - 1) * 41, text);
+  } else if ((v = urlNumber(request, F("find"), 0, 1)) >= 0) {
+    finding = v;
+    findStart = millis();
+    if (!v) { digitalWrite(ledPins[0], LOW); digitalWrite(ledPins[1], LOW); }
+    ok = true;
+  } else if ((v = urlNumber(request, F("deleteNames"), 1, 1)) > 0) {
+    eraseNames = numOfLEDControllers + numOfAnaOuts;
+    ok = true;
   } else if ((v = urlNumber(request, F("modbus"), 0, 1)) >= 0) {
     EEPROM.update(EEPROM_MODBUSON, v);
     ok = true;
@@ -1156,41 +1337,113 @@ void handleWebCommand(BufferedClient& client, const String& request) {
     saveText(EEPROM_DESCRIPTION, text);
     ok = true;
   }
-  client.println(ok ? F("HTTP/1.1 200 OK") : F("HTTP/1.1 400 Bad Request"));
-  client.println(F("Content-Type: text/plain\r\nConnection: close\r\n"));
-  client.println(ok ? F("OK") : F("Wrong parameter or value."));
+  if (ok) textReply(out, F("200 OK"), F("ok"), F("OK"));
+  else textReply(out, F("400 Bad Request"), F("badValue"), F("Wrong parameter or value."));
 }
 
-void handleWebServer() {
-  EthernetClient ethClient = server.available();
-  if (!ethClient) return;
-  BufferedClient client(ethClient);
-  String request;
-  if (security.readRequest(client, request) && security.authorize(client, request)) {
-    if (debug.handleRequest(client, request) || update.handleRequest(client, request)) {
-      // done
-    } else if (request.startsWith(F("GET /status "))) {
-      sendStatus(client);
-    } else if (request.startsWith(F("GET /command?"))) {
-      handleWebCommand(client, request);
-    } else if (request.startsWith(F("GET /reboot"))) {
-      client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nRebooting"));
-      client.stop();
-      delay(100);
-      debug.restart();
-      resetFunc();
-    } else if (request.startsWith(F("GET / "))) {
-      client.println(F("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nCache-Control: no-store\r\nConnection: close\r\n"));
-      client.print((const __FlashStringHelper*)pageHead);
-      security.printScript(client);
-      client.print((const __FlashStringHelper*)pageScript);
-      security.printSection(client);
-      client.print((const __FlashStringHelper*)pageBody);
-    } else {
-      client.println(F("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n404 Not Found"));
-    }
+// ---------------------------------------------------------------- update of the firmware in steps
+const __FlashStringHelper* updateError;
+unsigned long updateLastData;
+uint32_t updateId;
+
+void restartModule() {
+  debug.restart();
+  resetFunc();
+}
+void installUpdate() { update.install(updateId); }
+
+bool updateReply(Print& out) {
+  if (updateError) textReply(out, F("409 Conflict"), F("update"), updateError);
+  else textReply(out, F("200 OK"), F("ok"), F("OK"));
+  return false;
+}
+
+// Body of the request: one part of the firmware. After an error the rest is read and thrown away,
+// otherwise the browser gets a closed connection instead of the message.
+bool updatePartStep(Panel& out, unsigned int n) {
+  if (n == 0) { updateLastData = millis(); out.extend(); }
+  for (byte i = 0; i < 128 && out.available(); i++) {
+    byte b = out.read();
+    updateLastData = millis();
+    if (!updateError && !update.partDone()) updateError = update.partByte(b);
   }
-  client.stop();
+  if (!updateError && update.partDone()) return updateReply(out);
+  if (!out.gone() && millis() - updateLastData < (updateError ? 200 : 1500)) return true;
+  if (!updateError) updateError = F("Data have not arrived.");
+  return updateReply(out);
+}
+
+bool updateCheckStep(Panel& out, unsigned int n) {
+  if (n == 0) updateError = update.checkBegin();
+  out.extend();
+  if (!updateError && !update.checkDone()) { update.checkPage(); return true; }
+  if (!updateError) updateError = update.checkEnd(&updateId);
+  if (!updateError) out.after(installUpdate);
+  return updateReply(out);
+}
+
+void handleUpdateRequest(Panel& out, const String& request) {
+  updateError = NULL;
+  if (request.startsWith(F("GET /update/info "))) {
+    update.printInfo(out);
+  } else if (request.startsWith(F("POST /update?begin="))) {
+    updateError = update.begin(updateNumber(request, F("begin="), 10), updateNumber(request, F("crc="), 16), request.indexOf(F("force=1")) != -1);
+    updateReply(out);
+  } else if (request.startsWith(F("POST /update?part="))) {
+    updateError = update.partBegin(updateNumber(request, F("part="), 10));
+    out.steps(updatePartStep);
+  } else if (request.startsWith(F("POST /update?finish="))) {
+    out.steps(updateCheckStep);
+  } else if (request.startsWith(F("POST /update?cancel="))) {
+    update.cancel();
+    updateReply(out);
+  } else {
+    updateError = F("Unknown command.");
+    updateReply(out);
+  }
+}
+
+// ----------------------------------------------------------------
+void handleWebRequest(Panel& out, const String& request) {
+  lastWebTime = millis() | 1;
+  if (request.startsWith(F("GET /live "))) {
+    if (commandsPerSecond > busyCommands) out.print(F("HTTP/1.1 503 Service Unavailable\r\nX-Code: busy\r\nRetry-After: 2\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"));
+    else out.steps(sendLive);
+  } else if (request.startsWith(F("GET /status "))) {
+    out.steps(sendStatus);
+  } else if (request.startsWith(F("GET /log?since="))) {
+    logSeq = strtoul(request.c_str() + 15, NULL, 10);
+    out.steps(sendLog);
+  } else if (request.startsWith(F("GET /health "))) {
+    out.steps(sendHealth);
+  } else if (request.startsWith(F("GET /health?clear=1 "))) {
+    debug.clearMax();
+    out.steps(sendHealth);
+  } else if (request.startsWith(F("GET /names "))) {
+    out.steps(sendNames);
+  } else if (request.startsWith(F("GET /command?"))) {
+    handleWebCommand(out, request);
+  } else if (request.indexOf(F(" /update")) > 0 && !request.startsWith(F("GET /update "))) {
+    handleUpdateRequest(out, request);
+  } else if (request.startsWith(F("GET /reboot"))) {
+    textReply(out, F("200 OK"), F("ok"), F("Rebooting"));
+    out.after(restartModule);
+  } else if (debug.handleCommand(out, request)) {
+    // /pause, /test
+  } else if (request.startsWith(F("GET / ")) || request.startsWith(F("GET /debug ")) || request.startsWith(F("GET /update "))) {
+    out.print(security.hasPage() ? F("HTTP/1.1 304 Not Modified") : F("HTTP/1.1 200 OK"));
+    out.print(F("\r\nCache-Control: no-cache\r\nVary: Authorization\r\nETag: \""));
+    out.print((const __FlashStringHelper*)panelTag);
+    out.print(F("\"\r\nConnection: close\r\n"));
+    if (!security.hasPage()) {
+      out.print(F("Content-Type: text/html; charset=UTF-8\r\nContent-Encoding: gzip\r\nContent-Length: "));
+      out.println(sizeof(panelPage));
+      out.page(panelPage, sizeof(panelPage));
+    }
+    out.println();
+  } else {
+    textReply(out, F("404 Not Found"), F("notFound"), F("404 Not Found"));
+  }
 }
 
 IPAddress commandIP;             // source of the last received command, 0.0.0.0 = RS485
@@ -1246,6 +1499,8 @@ boolean receivePacket(String *cmd) {
         } else {
           commandReceived = true;
           lastCommandTime = millis();
+          commandCount++;
+          commandsNow++;
           *cmd = String(inputPacketBuffer + boardAddressRailStr.length());
           cmd->trim();
           return true;
@@ -1263,6 +1518,12 @@ bool isForThisModule(const char* msg) {
 }
 
 void processCommands() {
+    static unsigned long secondStart = 0;
+    if (millis() - secondStart >= 1000) {
+        secondStart = millis();
+        commandsPerSecond = commandsNow;
+        commandsNow = 0;
+    }
     String cmd;
     if (!receivePacket(&cmd)) return;
     digitalWrite(ledPins[1],HIGH);

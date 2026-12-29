@@ -146,7 +146,7 @@ static bool headerValue(const char* line, PGM_P name, char* out) {
   return true;
 }
 
-static void sendHeader(BufferedClient& client, const __FlashStringHelper* status) {
+static void sendHeader(Print& client, const __FlashStringHelper* status) {
   client.print(F("HTTP/1.1 "));
   client.println(status);
   client.println(F("Content-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close"));
@@ -264,71 +264,91 @@ bool WebSecurity::verify(const char* b64) {
   return false;
 }
 
-void WebSecurity::reply(BufferedClient& client, const __FlashStringHelper* status, const __FlashStringHelper* text) {
+void WebSecurity::reply(Print& client, const __FlashStringHelper* status, const __FlashStringHelper* code, const __FlashStringHelper* text) {
   sendHeader(client, status);
+  client.print(F("X-Code: ")); client.println(code); // the page translates the code, the text is for people without the page
   client.println();
   client.println(text);
 }
 
-void WebSecurity::changePassword(BufferedClient& client) {
+void WebSecurity::changePassword(Print& client) {
   char pass[WEB_PASS_MAX + 1];
   if (passSet && !verify(oldHeader)) {
-    reply(client, F("403 Forbidden"), locked() ? F("Too many wrong passwords, wait 30 seconds.") : F("The current password is wrong."));
+    reply(client, F("403 Forbidden"), locked() ? F("pwLocked") : F("pwWrong"), locked() ? F("Too many wrong passwords, wait 30 seconds.") : F("The current password is wrong."));
   } else if (!b64Decode(newHeader, pass, sizeof(pass)) || strlen(pass) < WEB_PASS_MIN) {
-    reply(client, F("400 Bad Request"), F("The new password must have 8-30 characters, letters without diacritics."));
+    reply(client, F("400 Bad Request"), F("pwRule"), F("The new password must have 8-30 characters, letters without diacritics."));
   } else {
     savePassword(pass);
-    reply(client, F("200 OK"), F("Password saved. Log in as admin."));
+    reply(client, F("200 OK"), F("pwOk"), F("Password saved. Log in as admin."));
   }
   memset(pass, 0, sizeof(pass));
 }
 
 // ---------------------------------------------------------------- HTTP
-bool WebSecurity::readRequest(BufferedClient& client, String& request) {
-  char line[96];
-  byte len = 0;
-  bool tooLong = false, first = true;
+void WebSecurity::beginRequest(RequestLine& l, String& request) {
+  l.len = 0;
+  l.tooLong = false;
+  l.first = true;
   authHeader[0] = oldHeader[0] = newHeader[0] = 0;
   ownPage = false;
+  samePage = false;
   request = "";
+}
+
+bool WebSecurity::feed(char c, RequestLine& l, String& request) {
+  if (c == '\r') return false;
+  if (c != '\n') {
+    if (l.first) { if (request.length() < l.limit) request += c; }
+    else if (l.len < sizeof(l.text) - 1) l.text[l.len++] = c;
+    else l.tooLong = true;
+    return false;
+  }
+  if (l.first) { l.first = false; return false; }
+  if (l.len == 0 && !l.tooLong) return true; // empty line = end of headers
+  l.text[l.len] = 0;
+  if (!l.tooLong) {
+    char own[WEB_B64_MAX];
+    if (headerValue(l.text, PSTR("Authorization: Basic "), authHeader)
+        || headerValue(l.text, PSTR("X-Old: "), oldHeader)
+        || headerValue(l.text, PSTR("X-New: "), newHeader)) {
+      // stored
+    } else if (headerValue(l.text, PSTR("X-Railduino: "), own)) {
+      ownPage = own[0] == '1';
+    } else if (pageTag && headerValue(l.text, PSTR("If-None-Match: "), own)) {
+      samePage = strstr_P(own, pageTag) != NULL;
+    }
+  }
+  l.len = 0;
+  l.tooLong = false;
+  return false;
+}
+
+bool WebSecurity::readRequest(BufferedClient& client, String& request) {
+  RequestLine line;
+  line.limit = 400;
+  beginRequest(line, request);
   unsigned long start = millis();
   while (client.connected() && millis() - start < 500) {
-    if (!client.available()) continue;
-    char c = client.read();
-    if (c == '\r') continue;
-    if (c != '\n') {
-      if (first) { if (request.length() < 400) request += c; }
-      else if (len < sizeof(line) - 1) line[len++] = c;
-      else tooLong = true;
-      continue;
-    }
-    if (first) { first = false; continue; }
-    if (len == 0) return true; // empty line = end of headers
-    line[len] = 0;
-    if (!tooLong) {
-      char own[WEB_B64_MAX];
-      if (!headerValue(line, PSTR("Authorization: Basic "), authHeader)
-          && !headerValue(line, PSTR("X-Old: "), oldHeader)
-          && !headerValue(line, PSTR("X-New: "), newHeader)
-          && headerValue(line, PSTR("X-Railduino: "), own)) ownPage = own[0] == '1';
-    }
-    len = 0;
-    tooLong = false;
+    if (client.available() && feed(client.read(), line, request)) return true;
   }
   return false;
 }
 
-bool WebSecurity::authorize(BufferedClient& client, const String& request) {
+bool WebSecurity::computesHash(const String& request) {
+  return request.indexOf(F("GET /password")) != -1 || (passSet && authHeader[0] && strcmp(authHeader, acceptedAuth) != 0);
+}
+
+bool WebSecurity::authorize(Print& client, const String& request) {
   bool password = request.indexOf(F("GET /password")) != -1;
   bool security = request.indexOf(F("GET /security?")) != -1;
   bool change = password || security || request.indexOf(F("GET /command?")) != -1
                 || request.indexOf(F("GET /reboot")) != -1 || request.indexOf(F("?lock=")) != -1
-                || request.indexOf(F("GET /pause?")) != -1 || request.indexOf(F("GET /test?")) != -1
+                || request.indexOf(F("GET /pause?")) != -1 || request.indexOf(F("GET /health?")) != -1 || request.indexOf(F("GET /test?")) != -1
                 || request.indexOf(F(" /update?")) != -1;
 
   if (passSet && !verify(authHeader)) {
     if (locked()) {
-      reply(client, F("429 Too Many Requests"), F("Too many wrong passwords, wait 30 seconds."));
+      reply(client, F("429 Too Many Requests"), F("pwLocked"), F("Too many wrong passwords, wait 30 seconds."));
     } else {
       sendHeader(client, F("401 Unauthorized"));
       client.println(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));
@@ -339,7 +359,7 @@ bool WebSecurity::authorize(BufferedClient& client, const String& request) {
   if (!change) return true;
   // The browser adds the saved password also to requests started by foreign pages, but such a page cannot add this header
   if (!ownPage) {
-    reply(client, F("403 Forbidden"), F("Header X-Railduino: 1 is missing."));
+    reply(client, F("403 Forbidden"), F("noHeader"), F("Header X-Railduino: 1 is missing."));
     return false;
   }
   if (password) {
@@ -347,7 +367,7 @@ bool WebSecurity::authorize(BufferedClient& client, const String& request) {
     return false;
   }
   if (!passSet) {
-    reply(client, F("403 Forbidden"), F("Read only - set the password first."));
+    reply(client, F("403 Forbidden"), F("readOnly"), F("Read only - set the password first."));
     return false;
   }
   if (security) {
@@ -357,13 +377,13 @@ bool WebSecurity::authorize(BufferedClient& client, const String& request) {
       String value = request.substring(from, request.indexOf(' ', from));
       IPAddress ip(0, 0, 0, 0);
       if (value.length() > 0 && !ip.fromString(value)) {
-        reply(client, F("400 Bad Request"), F("Not a valid IP address."));
+        reply(client, F("400 Bad Request"), F("badIp"), F("Not a valid IP address."));
       } else {
         saveMaster(ip);
-        reply(client, F("200 OK"), ip == IPAddress(0, 0, 0, 0) ? F("Commands are accepted from any address.") : F("Master IP saved."));
+        reply(client, F("200 OK"), F("ipOk"), ip == IPAddress(0, 0, 0, 0) ? F("Commands are accepted from any address.") : F("Master IP saved."));
       }
     } else {
-      reply(client, F("400 Bad Request"), F("Unknown setting."));
+      reply(client, F("400 Bad Request"), F("badValue"), F("Unknown setting."));
     }
     return false;
   }

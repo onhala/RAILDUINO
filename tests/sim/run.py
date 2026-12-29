@@ -46,6 +46,7 @@ def firmware(name, src):
 
 def build():
     os.makedirs(OUT, exist_ok=True)
+    sh([sys.executable, os.path.join(ROOT, 'FW/web/build.py'), '--check'])
     sh(['avr-objcopy', '-I', 'ihex', '-O', 'binary', os.path.join(HW, 'arduino/avr/bootloaders/stk500v2/stk500boot_v2_mega2560.hex'), out('boot.bin')])
     for k, p in SKETCH.items():
         s = open(os.path.join(ROOT, p), newline='').read(); firmware(k, s)
@@ -67,7 +68,8 @@ def first_boot():
 
 def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500):
     d = out('run', name); os.makedirs(d, exist_ok=True)
-    e = dict(os.environ, BOOT=out('boot.bin'), **(env or {}))
+    # LED deska má síťový čip W5100 se 4 spojeními, potvrzení odeslaných dat a odpověď routeru chvíli trvá
+    e = dict(os.environ, BOOT=out('boot.bin'), **(dict(W5100='1', TXLAG='0.4', PINGLAG='0.6') if k == 'led' else {}), **(env or {}))
     ee = ee or (out('relay.eeprom') if k == 'relay' else '-')
     r = subprocess.run([out('board'), elf(fw or k), str(DIP[k]), str(ms), ee, '0', script], cwd=d, env=e, capture_output=True, text=True, errors='replace', timeout=timeout)
     open(os.path.join(d, 'log'), 'w').write(r.stdout + r.stderr); return r.stdout
@@ -92,7 +94,7 @@ def scenarios():
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         for n, k, ok, got, rs in ex.map(one, jobs):
             bad += not ok; print('OK   ' if ok else 'CHYBA', n, k, '' if ok else f'odpovědi {got}, restarty {rs}', flush=True)
-    return bad + led_extra()
+    return bad + led_extra() + led_web()
 
 
 def led_extra():
@@ -116,6 +118,58 @@ def led_extra():
     m = status('many_sensors_led', 0)
     check('11 čidel: 10 se čte, upozornění', m['more'] == [1, 0] and sum(x['bus'] == 1 for x in m['sensors']) == 10)
     check('bez chyb paměti a pádů', all('!!!' not in o and 'CRASH' not in o and 'END' in o for o in (a, b)))
+    return bad
+
+
+def led_web(only=()):
+    """Webserver LED desky po krocích: přednost příkazů, obsazená spojení, kontrola routeru, stránka z mezipaměti, Modbus při pauze"""
+    A = '|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ=='; W = A + '|X-Railduino: 1'; PW = 'req /password|X-Railduino: 1|X-New: VGFqbmUtSGVzbG8gMQ=='
+    tag = re.search(r'panelTag\[\] PROGMEM = "([^"]+)"', open(os.path.join(ROOT, 'FW/LIBS/RailduinoPanel/panel_page.h')).read())[1]
+    page = bytes(int(x) for x in re.search(r'panelPage\[\] PROGMEM = \{(.*?)\};', open(os.path.join(ROOT, 'FW/LIBS/RailduinoPanel/panel_page.h')).read(), re.S)[1].replace('\n', '').split(',') if x)
+    ee = bytearray(b'\xff' * 4096); ee[1] = 1; ee[200:200 + 41] = b'Lampa'.ljust(41, b'\0'); ee[856:856 + 41] = 'Žaluzie'.encode().ljust(41, b'\0')
+    os.makedirs(out('tmp'), exist_ok=True); open(out('tmp/names.eep'), 'wb').write(ee)
+    def run(name, ms, lines, ee=None, **env):
+        f = out('tmp', name + '.txt'); open(f, 'w').write('\n'.join(sorted(lines, key=lambda x: int(x.split()[0]))) + '\n'); return simulate('led', name, f, ms, ee, env)
+    def body(name, i):
+        h, b = open(out('run', name, f'http{i:02d}.out'), 'rb').read().split(b'\r\n\r\n', 1); return h.decode(), b
+    def js(name, i): return json.loads(body(name, i)[1])
+    mb = lambda f, r, v: f'mb 00 01 00 00 00 06 03 {f:02x} {r >> 8:02x} {r & 255:02x} {v >> 8:02x} {v & 255:02x}'
+    T = {
+        'web_basic': (9500, [f'2500 {PW}', f'3100 req /{A}', f'3900 req /{A}|If-None-Match: "{tag}"', f'4100 req /status{A}', f'4400 req /names{A}', f'4600 req /command?find=1{W}', f'4800 req /command?desc=Kumb%C3%A1l%20%22A%22{W}',
+                             f'5000 req /command?deleteNames=1{W}', f'5400 req /live{A}', f'6500 req /status{A}', f'6800 req /names{A}', f'7000 req /command?led=2&rgb=0a141e{W}', f'7200 req /command?led=99&dim=1{W}', f'7400 req /command?ao=3&val=300{W}',
+                             f'7600 req /command?find=0{W}', f'7900 req /status{A}', f'8200 req /nic{A}', f'8400 req /command?led=2&dim=9{A}', f'8700 req /health{A}'], out('tmp/names.eep')),
+        'web_crowd': (13500, ['2500 idle x', '2550 idle x', '2600 idle x', '2700 udp rail3 ao1 11', '3000 req /live', '3300 udp rail3 ao2 22', '6500 req /live', '6600 idle x', '9800 req /status', '10500 req /', '10520 vanish x', '10800 udp rail3 ao3 33', '11000 stat x'], None),
+        'web_busy': (10000, [f'{3000 + i * 12} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(300)] + ['4500 req /live', '9000 req /live', '9400 req /health'], None),
+        'web_ping': (36000, [f'{3000 + i * 700} req /{"" if i % 6 == 0 else "live"}' for i in range(44)] + [f'{3100 + i * 230} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(135)] + ['35000 req /health'], None),
+        'web_memory': (7500, [f'2500 {PW}', f'3000 req /{"x" * 270}{A}', f'3300 req /{"x" * 270}{A}', '3800 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'4600 req /{"x" * 270}|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5400 req /password{"x" * 270}{W}|X-Old: VGFqbmUtSGVzbG8gMQ==|X-New: VGFqbmUtSGVzbG8gMQ==', f'6500 req /health{A}'], None),
+        'web_modbus': (7000, [f'2500 {PW}', '3000 ' + mb(6, 90, 120), '3200 ' + mb(3, 90, 1), f'3500 req /pause?min=5{W}', '3800 ' + mb(6, 90, 7), '4000 ' + mb(3, 90, 1), f'4300 req /status{A}', f'4600 req /pause?min=0{W}', f'5000 req /status{A}', '5200 ' + mb(6, 90, 9), f'5500 req /status{A}', f'6000 req /live{A}'], out('tmp/names.eep')),
+        'web_router_down': (75000, ['0 noping 1', '3000 req /live', '30000 udp rail3 ao1 5', '50000 req /live', '70000 req /health', '72000 udp rail3 ao2 6', '73000 req /live'], None)}
+    bad = 0; L = {}
+    def check(text, ok, note=''):
+        nonlocal bad
+        bad += not ok; print('OK   ' if ok else 'CHYBA', 'web:', text, note if not ok else '', flush=True)
+    with ThreadPoolExecutor(os.cpu_count()) as ex:
+        for n, o in zip(T, ex.map(lambda k: run(k, *T[k][:2], T[k][2]), T)): L[n] = o
+    codes = lambda n: re.findall(r'<- HTTP/1\.1 (\d+)', L[n])
+    n = 'web_basic'
+    check('odpovědi', codes(n) == ['200', '200', '304'] + ['200'] * 9 + ['400', '400', '200', '200', '404', '403', '200'], codes(n))
+    try:
+        check('stránka došla celá', body(n, 1)[1] == page); check('nezměněná stránka se neposílá znovu', body(n, 2)[1] == b'' and tag in body(n, 2)[0])
+        a, b, c = js(n, 3), js(n, 9), js(n, 15)
+        check('staré názvy se ukážou a smažou', a['oldNames'] == 2 and js(n, 4)[0] == 'Lampa' and js(n, 4)[16] == 'Žaluzie' and b['oldNames'] == 0 and not any(js(n, 10)))
+        check('Najít desku běží a jde vypnout', 28 <= js(n, 8)['find'] <= 30 and c['find'] == 0, (js(n, 8)['find'], c['find']))
+        check('popis desky se uloží', b['desc'] == 'Kumbál A', b['desc']); check('DIP přepínače', (a['dip'], a['dipNow'], a['addr']) == (a['dip'], a['dip'], 3) and a['dip'] & 16, a['dip'])
+        check('barva z webu, chybné hodnoty beze změny', c['led'][1][:3] == [10, 20, 30] and c['ao'][2] == 0, (c['led'][1], c['ao'][:4]))
+        n = 'web_crowd'; check('volná spojení neblokují příkazy ani web', js(n, 0)['ao'][:2] == [11, 22] and 'ao1OCR' in L[n], (codes(n), js(n, 0)['ao'][:3]))
+        n = 'web_busy'; check('při spoustě příkazů má web odpovědět 503 a pak se vrátit', codes(n) == ['503', '200', '200'], codes(n)); check('žádný příkaz se neztratil', js(n, 2)['commands'] == 300, js(n, 2)['commands'])
+        n = 'web_ping'; h = js(n, len(codes(n)) - 1); g = h['ping']
+        check('kontrola routeru s otevřeným webem', g['ok'] >= 3 and g['noReply'] + g['noArp'] + g['wrong'] == 0, g); check('všechny příkazy i odpovědi', h['commands'] == 135 and len(codes(n)) == 45, (h['commands'], len(codes(n))))
+        print('       ', dict(maxLoop=h['maxLoop'], longStage=h['longStage'], minFree=h['minFree'], stages=h['stages']))
+        n = 'web_memory'; h = js(n, 6); check('dlouhé požadavky a hesla nevyčerpají paměť', codes(n) == ['200', '400', '400', '401', '400', '400', '200'] and h['minFree'] >= 250 and h['heap'] < 400, (codes(n), h['minFree'], h['heap'], h['free']))
+        n = 'web_modbus'; tx = re.findall(r'TCP TX (.*)', L[n]); check('Modbus: zápis v pauze se odmítne, čtení funguje', len(tx) == 5 and tx[2].split()[7:9] == ['86', '06'] and tx[1].split()[-1] == '78' and tx[3].split()[-1] == '78' and js(n, 5)['ao'][0] == 9, (tx, js(n, 5)['ao'][:2]))
+        n = 'web_router_down'; h = js(n, 2); check('výpadek routeru: příkazy i web fungují dál', codes(n) == ['200'] * 4 and js(n, 3)['ao'][:2] == [5, 6], codes(n)); print('       ', h['ping'], dict(maxLoop=h['maxLoop'], longStage=h['longStage']))
+    except (OSError, KeyError, ValueError, IndexError) as e: check(f'{n}: {type(e).__name__} {e}', False, codes(n))
+    check('bez chyb paměti, pádů a vadných pingů', all('!!!' not in o and 'CRASH' not in o and 'END' in o and ' RESET ' not in o for o in L.values()), [k for k, o in L.items() if '!!!' in o or ' RESET ' in o or 'END' not in o])
     return bad
 
 
@@ -173,11 +227,13 @@ def release():
 if __name__ == '__main__':
     a = sys.argv[1:] or ['-h']
     if a[0] == 'build': build()
+    elif a[0] == 'web': sys.exit(bool(led_web(a[1:])))
     elif a[0] == 'scenarios': sys.exit(scenarios())
     elif a[0] == 'led_extra': sys.exit(led_extra())
     elif a[0] == 'cuts': sys.exit(cuts())
     elif a[0] == 'soak': sys.exit(soak(*a[1:]))
     elif a[0] == 'release': release()
     elif a[0] == 'bench': sys.exit(subprocess.run([sys.executable, '-u', os.path.join(HERE, 'bench_sim.py'), *a[1:]]).returncode)
+    elif a[0] == 'noc': sys.exit(subprocess.run([sys.executable, '-u', os.path.join(HERE, 'noc_sim.py'), *a[1:]]).returncode)
     elif a[0] == 'fuzz': sys.exit(subprocess.run([sys.executable, os.path.join(HERE, 'host/fuzz.py'), *a[1:]]).returncode)
     else: print(__doc__)

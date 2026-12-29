@@ -105,6 +105,7 @@ public:
 	void setRetransmissionTimeout(uint16_t milliseconds);
 	void setRetransmissionCount(uint8_t num);
 
+	friend class Panel; // webserver of Railduino which works in small steps
 	friend class EthernetClient;
 	friend class EthernetServer;
 	friend class EthernetUDP;

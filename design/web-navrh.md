@@ -1,6 +1,6 @@
 # Návrh webu a jeho provozu pro 22122026.5
 
-Klikací ukázka: [web-navrh.html](web-navrh.html). Stav: návrh ke schválení, ve firmwaru zatím nic z toho není.
+Stav: schváleno a naprogramováno v 22122026.5. Zdroj stránky je ve [FW/web](../FW/web), [web-navrh.html](web-navrh.html) je původní klikací ukázka.
 
 **Zásada:** řízení má vždy přednost. Web smí být pomalý, nikdy nesmí zdržet příkaz, LED ani čidla.
 
@@ -17,13 +17,13 @@ Klikací ukázka: [web-navrh.html](web-navrh.html). Stav: návrh ke schválení,
 ## Pravidla pro desku
 
 1. **Kontrola routeru nečeká:** ping se odešle a odpověď se vyzvedne v dalších průchodech. Socket si půjčí od odesílání UDP; odeslání zprávy ping ukončí. Příjem UDP se kvůli pingu nikdy nezavře (dnes ano, po pěti vynechaných kontrolách).
-2. Když s deskou někdo prokazatelně komunikuje, ping se přeskočí.
-3. **Celé webové spojení je stavový automat:** čtení požadavku, odeslání i zavření po krocích, mezi nimi příkazy. Cíl: web nepřidá na jeden průchod víc než 5 ms. Výjimky: zápis stránky paměti při aktualizaci (asi 32 ms) a uložení hesla.
+2. Ping běží pořád, aby byla chyba vidět. Neúspěch se ale nepočítá, když s deskou někdo prokazatelně komunikuje (příkaz do 330 s nebo web do 60 s).
+3. **Celé webové spojení je stavový automat:** čtení požadavku, odeslání i zavření po krocích, mezi nimi příkazy. Cíl byl 5 ms na průchod, naměřeno je nejvýš asi 9 ms. Výjimky: zápis stránky paměti při aktualizaci (asi 32 ms) a uložení hesla.
 4. Proměnlivé odpovědi do 2 kB se připraví a pošlou najednou, aby se data mezi kousky nezměnila.
 5. Nečinné spojení se po 2–3 s zavře. Prohlížeče si je otevírají dopředu a dvě by dnes web zablokovala.
 6. Při návalu příkazů deska odpoví krátce HTTP 503 s důvodem.
 7. Žádné trvalé spojení (WebSocket, SSE): síťový čip má jen 4 spojení.
-8. **Paměť:** naměřené minimum volné RAM je 790 B. `.5` ji nesmí snížit pod 700 B.
+8. **Paměť:** v běžném provozu zbývá asi 700 B, jen při ověření hesla (první přihlášení po startu a změna) krátce asi 300 B. Pod 250 B varuje Ladění, pod 200 B noční zkouška. Dlouhý požadavek před přihlášením deska odmítne, aby se s ověřením hesla nesešel.
 
 ## Pravidla pro prohlížeč
 
@@ -51,14 +51,32 @@ Nástroj pro toho, kdo desku zprovozňuje a pak s ní pracuje v Loxonu. Není to
 
 - **Poznámka k výstupu** žije jen v otevřené záložce prohlížeče. Do desky se neukládá, aby se nerozešla s názvy v Loxonu. Dnešní ukládání názvů LED a AO do desky proto z webu záměrně zmizí.
 - **Srozumitelné pro oba:** nejdřív jednou větou co se děje a proč, pak co s tím, technické údaje v rozbalovacím řádku.
-- **Humor** jen při krátkém čekání, vždy až pod věcným vysvětlením. Nikdy v Ladění a Aktualizaci, při pauze, výpadku, chybě, restartu ani u varování.
+- **Humor** nikdy v Ladění a Aktualizaci, při pauze, chybě, restartu ani u varování. Jediná výjimka: když deska neodpovídá nebo je počítač bez sítě, je pod vysvětlením tlačítko s minihrou. Sama se nespustí a skončí, jakmile se deska ozve.
 - **Která deska to je:** v domě jich bývá víc. Hlavička i název záložky začínají adresou a popisem (`rail15 · popis`), nebezpečné kroky se ptají s názvem desky. Bez popisu web nabídne ho doplnit.
 - **Najít desku:** obě kontrolky na desce (vývody 13 a 17) se 30 s rychle střídají, web odpočítává a umí to ukončit. Že je druhá kontrolka vidět, ověřit na desce.
 - **Staré názvy výstupů** uložené dřívějším webem nová verze ukáže k opsání a po potvrzení smaže.
 - **Pauza Miniserveru:** Modbus TCP zůstane čitelný, odmítne se jen zápis (dnes se odpojí celý).
+- **Nákres desky** v Přehledu má svorky ve stejném pořadí jako skutečná krabička na DIN liště. Výstupy ukazují stav a jde na ně klepnout.
+- **Analogové výstupy se potvrzují:** posuvník napětí jen připraví, na desku se pošle až po potvrzení s číslem výstupu a hodnotou. Stejně se ptá i zkušební příkaz `ao`. Příkazy z Miniserveru se provádějí hned.
+- **DIP přepínače** v Nastavení: poloha, význam a odkaz na dokumentaci výrobce. Osmý přepínač procesor nevidí.
+- **Čidla** po sběrnicích, od pěti čidel v úsporném výpisu. V nákresu je jejich počet a rozsah teplot.
 - **Důvod čekání se nesmí hádat:** že má deska napilno, web tvrdí jen tehdy, když to deska sama napsala (HTTP 503 s důvodem). Když nepřijde nic, řekne, že důvod nezná.
 - **Jazyk** se zvolí podle prohlížeče, volbu z hlavičky si prohlížeč pamatuje. Každý jazyk je jeden soubor textů (`FW/web/lang/cs.json`, `en.json`); nový vznikne překladem anglického a sestavení ho samo přidá do výběru. Chybějící text nahradí angličtina a sestavení na něj upozorní. Které jazyky se do desky nahrají, se volí při sestavení. Hlášky desky chodí jako kódy a překládá je prohlížeč.
 - **Vzhled** vlastní: klidné dlaždice, zelený akcent, světlý i tmavý režim. Bez loga, písma, ikon a rozvržení Loxone.
+
+## Stavy spojení
+
+| Stav | Kdy | Zobrazení |
+|---|---|---|
+| čekání | dotaz trvá přes 1 s | jen text v hlavičce |
+| první neúspěch | 3 s | oranžový štítek, hodnoty označené časem, ovládání zamčené |
+| deska neodpovídá | druhý neúspěch, asi 8 s | červený štítek s běžícím časem a karta: co se děje, od kdy, co udělat |
+| počítač bez sítě, odmítnuté heslo | hned | karta s vlastním postupem |
+| deska má napilno | druhá odpověď 503 | karta, že se nemusí nic dělat |
+| restart z webu | hned, po 60 s přejde na „neodpovídá“ | karta |
+| návrat | hned | zelená karta s délkou výpadku a případným restartem, ovládání se odemkne po 1 s |
+
+Příkazy zadané bez odpovědi se samy neopakují a web řekne, že neví, jestli se provedly.
 
 ## Co dnešní web umí a kde to bude
 

@@ -52,6 +52,14 @@ class ModuleDebug {
 
     // Returns true if the request was for the debug part. Call after WebSecurity::authorize().
     bool handleRequest(BufferedClient& client, const String& request);
+    // The same without the page and without waiting, for a webserver which sends the reply in steps
+    bool handleCommand(Print& client, const String& request);       // /pause and /test
+    unsigned long logHead(Print& client, unsigned long since);      // returns the number of the first row
+    unsigned long logRow(Print& client, unsigned long seq, bool comma);
+    bool logMore(unsigned long seq) { return seq < nextSeq; }
+    void healthHead(Print& client);
+    void healthStages(Print& client);                               // longest run of every part in ms
+    void clearMax();
     void printStatus(Print& out); // "pause":0,"pauseMax":... (without a comma at the end)
 
   private:
@@ -66,6 +74,7 @@ class ModuleDebug {
     unsigned long loopStart;
     unsigned int maxLoop;         // ms, longest pass since start
     byte maxLoopStage, longStage;
+    unsigned int stageMax[ST_IDLE + 1];
     unsigned long stageStart;
     unsigned int longStageMs;
     unsigned long loops, loopsPerSecond, secondStart;

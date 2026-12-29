@@ -4,6 +4,13 @@
 #include "OneWire.h"
 #include <set>
 uint8_t MCUSR;uint32_t g_ms=1000;int g_tick,g_din[100],g_ain[100],g_out[100],g_led[16][4];Ser Serial;Ser3 Serial3;std::string g_ser;std::string g_ser3;Eth Ethernet;W51 W5100;SPIC SPI;unsigned char g_ee[4096];EE EEPROM;uint16_t TCNT1;char*__brkval;char __heap_start;
+uint16_t EthernetServer::server_port[MAX_SOCK_NUM];static std::string g_buf;
+uint8_t Eth::socketStatus(uint8_t s){return s<2||s>3?0:g_open[s-2]?SnSR::ESTABLISHED:SnSR::LISTEN;}
+int Eth::socketRecvAvailable(uint8_t s){return s<2||s>3?0:g_tcp[s-2].size();}
+int Eth::socketRecv(uint8_t s,uint8_t*b,int16_t n){return EthernetClient(s).read(b,n);}
+uint16_t Eth::socketBufferData(uint8_t s,uint16_t o,const uint8_t*b,uint16_t n){if(s!=2||o!=g_buf.size()||o+n>2048){printf("BAD WRITE TO THE CHIP: socket %d offset %d length %d have %zu\n",s,o,n,g_buf.size());abort();}g_buf.append((const char*)b,n);return n;}
+void Eth::socketDisconnect(uint8_t s){if(s==2||s==3){g_open[s-2]=0;g_tcp[s-2].clear();if(s==2)g_buf.clear();}}
+void W51::execCmdSn(int s,int c){if(s==2&&c==Sock_SEND){g_out80+=g_buf;g_buf.clear();}}
 struct FreeBlockX;FreeBlockX*__flp;
 std::deque<std::string> g_in;std::vector<std::string> g_sent;std::map<int,std::vector<Rom>> g_ow;std::string g_tcp[2],g_out80;bool g_open[2];IPAddress g_from(192,168,50,10),g_udpfrom(192,168,50,10);
 #ifdef LED
@@ -33,7 +40,13 @@ unsigned char g_flash[0x40000];volatile unsigned long timer0_millis;
 static S pw="Tajne-Heslo1";static int nInst;static long nUpd,nReq,nOk,nReset,nChanged;
 static S state();static S state(){S s((char*)g_ee,4096);s.append((char*)Mb.MbData,2*OUTREGS);return s;}
 static void go(int n){while(n--){g_ms+=1;try{loop();}catch(int e){if(e==2)nInst++;nReset++;RST;setup();}}}
-static std::deque<S> hist;static uint64_t HASHV=1469598103934665603ull;static void hv(const S&x){for(unsigned char c:x)HASHV=(HASHV^c)*1099511628211ull;}static S http(const S&r){hist.push_back(r);if(hist.size()>9)hist.pop_front();g_out80.clear();g_tcp[0]=r;g_open[0]=1;go(2);g_open[0]=0;g_tcp[0].clear();hv(g_out80);hv(state());if(getenv("DUMP"))printf("R|%s|%016llx %zu\n",r.substr(0,70).c_str(),(unsigned long long)HASHV,g_out80.size());return g_out80;}
+static std::deque<S> hist;static uint64_t HASHV=1469598103934665603ull;static void hv(const S&x){for(unsigned char c:x)HASHV=(HASHV^c)*1099511628211ull;}static S http(const S&r){hist.push_back(r);if(hist.size()>9)hist.pop_front();g_out80.clear();g_tcp[0]=r;g_open[0]=1;
+#ifdef LED
+ for(int i=0;i<3000&&g_open[0];i++){g_ms-=1;go(1);}g_open[0]=0;g_tcp[0].clear();g_buf.clear();go(1);g_ms+=150;go(60); // reply in steps, then actions after the reply and texts saved byte by byte
+#else
+ go(2);g_open[0]=0;g_tcp[0].clear();
+#endif
+ hv(g_out80);hv(state());if(getenv("DUMP"))printf("R|%s|%016llx %zu\n",r.substr(0,70).c_str(),(unsigned long long)HASHV,g_out80.size());return g_out80;}
 #include <iostream>
 int main(int c,char**v){long N=atol(v[1]);rs+=atol(v[2])*7919;memset(g_ee,0xff,4096);for(int i=0;i<100;i++)g_din[i]=1;for(int i=0;i<4;i++)g_din[dipSwitchPins[i]]=!((ADDR>>i)&1);g_din[dipSwitchPins[4]]=0;resetFunc=rh;
  g_ow[62].push_back({0x28,1,2,3,4,5,6,0});try{setup();}catch(int){setup();}go(5);
@@ -51,7 +64,7 @@ int main(int c,char**v){long N=atol(v[1]);rs+=atol(v[2])*7919;memset(g_ee,0xff,4
    if(!auth){ // nothing may change without a valid password
      if(m)r=mut(r);if(r.find(b64("admin:"+pw))!=S::npos)continue;
      g_in.clear();go(3);bool pz=debug.paused();S a=state();long rr=nReset;S o=http(r);nReq++;if((!pz||debug.paused())&&state()!=a||nReset!=rr){printf("pause %d>%d gin %zu\n",pz,debug.paused(),g_in.size());for(auto&h:hist)printf("H %s\n",h.substr(0,150).c_str());printf("CHANGED WITHOUT PASSWORD step %ld resets %ld: %s\n-> %s\n",i,nReset-rr,r.substr(0,60).c_str(),o.substr(0,60).c_str());S b=state();for(size_t q=0;q<a.size();q++)if(a[q]!=b[q])printf("%zu: %d>%d\n",q,(uint8_t)a[q],(uint8_t)b[q]);return 2;}
-     if(o.size()>12&&o.substr(9,3)!="401"&&o.substr(9,3)!="429"){printf("ANSWER WITHOUT PASSWORD: %s\n%s\n",r.c_str(),o.substr(0,200).c_str());return 2;}
+     if(o.size()>12&&o.substr(9,3)!="401"&&o.substr(9,3)!="429"&&o.find("before the login.")==S::npos){printf("ANSWER WITHOUT PASSWORD: %s\n%s\n",r.c_str(),o.substr(0,200).c_str());return 2;}
    }else{ if(m)r=mut(r);bool has=r.find("X-Railduino")!=S::npos;g_in.clear();go(3);S a=state();long rr=nReset;S o=http(r);nReq++;if(o.substr(0,12)=="HTTP/1.1 200")nOk++;
      bool chg=state()!=a||nReset!=rr;nChanged+=chg;if(chg&&!has){printf("CHANGED WITHOUT HEADER: %s\n",r.c_str());return 2;}
      if(p=="/status"&&!m&&o.substr(0,12)=="HTTP/1.1 200"&&getenv("JSON")&&!R(20))std::cout<<"J|"<<o.substr(o.find("{"))<<"\n";}

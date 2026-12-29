@@ -92,6 +92,8 @@ public:
   IPAddress remSlaveIP;
   // modbus slave
   void MbsRun();  
+  boolean MbsSingle = false; // one client at a time takes one socket: for chips with 4 sockets shared with other services
+  boolean (*MbsWriteFilter)() = 0; // optional: returns false when registers must not be written now, the client gets exception 6 (busy)
   boolean (*MbsFilter)(IPAddress ip) = 0; // optional: returns false for clients which must not control the module
   word GetDataLen();
 private: 

@@ -1,0 +1,433 @@
+// Page of the LED module. Texts are in lang/*.json, build.py puts everything into one compressed file.
+// LANGS = {cs:{key:text},en:{...}} is added by build.py
+const $=i=>document.getElementById(i),R=document.documentElement,Q=s=>document.querySelectorAll(s);
+let l='en';
+try{l=localStorage.lang||''}catch(e){l=''}
+if(!LANGS[l])l=(navigator.languages||[navigator.language]).map(x=>x.slice(0,2)).map(x=>x=='sk'&&!LANGS.sk?'cs':x).find(x=>LANGS[x])||'en';
+// Text by its key, {0} {1} are replaced by the arguments, {addr} by the address of the module
+const has=k=>LANGS[l][k]??LANGS.en[k];
+const t=(k,...a)=>(has(k)??k).replace(/\{(\w+)\}/g,(m,n)=>n=='addr'?D.addr??'':a[n]??m);
+const loc=()=>t('_locale'),num=(v,d=0)=>v.toLocaleString(loc(),{minimumFractionDigits:d,maximumFractionDigits:d});
+const tm=(d,ms)=>new Date(d).toLocaleTimeString(loc())+(ms?'.'+String(d%1000).padStart(3,'0'):'');
+const ago=s=>s<60?t('agoS',Math.round(s)):s<5400?t('agoM',Math.round(s/60)):t('agoH',Math.round(s/3600));
+const E=(p,g,x,c)=>{const e=document.createElement(g);if(x!=null)e.textContent=x;if(c)e.className=c;p.appendChild(e);return e};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+
+// D = last known state of the module
+let D={led:[],ao:[],sensors:[]},H=null,page='home',sel=0,built=false;
+let last=0,bad=0,why='',next=0,tries=0,touched=Date.now(),rebootAt=0,updating=false,said='';
+let rows=[],since=0,lost=0,run=true,fw=null,testTill=0;
+
+// ---------------------------------------------------------------- requests, always one at a time
+let line=Promise.resolve();
+function send(path,opt={},limit=5000){
+  const job=line.then(async()=>{
+    const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),limit);
+    try{
+      const r=await fetch(path,{...opt,headers:{'X-Railduino':'1',...opt.headers},signal:stop.signal,cache:'no-store'}),text=await r.text();
+      return{ok:r.ok,status:r.status,code:r.headers.get('X-Code')||'',text};
+    }catch(e){return{ok:false,status:0,code:'fail',text:''}}
+    finally{clearTimeout(timer)}
+  });
+  line=job;
+  return job;
+}
+const says=r=>has('c_'+r.code)?t(`c_${r.code}`):r.code=='fail'||!r.text?t('c_fail'):r.text;
+// Request of the user: shows the reason of a failure and reads the new state
+async function act(path,where,opt){
+  touched=Date.now();
+  const r=await send(path,opt);
+  if(where){$(where).textContent=r.ok?t('saved'):says(r);$(where).className=r.ok?'ok':'er'}
+  else if(!r.ok)tell(says(r));
+  next=0;
+  return r.ok;
+}
+const cmd=(q,where)=>act('/command?'+q,where);
+
+function fail(r){
+  const w=r.status==503?'busy':r.status==401?'login':navigator.onLine===false?'pc':r.status?'http':'none';
+  if(w!=why)tries=0;
+  if(!bad)bad=Date.now();
+  tries++;
+  why=w;
+}
+function good(d){
+  const back=bad>0;
+  Object.assign(D,d);
+  connected();
+  D.at=Date.now();
+  last=Date.now();bad=tries=0;why='';rebootAt=0;
+  if(back)since&&page=='dbg'&&pollLog();
+}
+async function poll(){
+  // Settings are read once and after a change, only values are read regularly
+  const full=!built||D.stale,up=D.up||0,r=await send(full?'/status':'/live',{},full?5000:3000);
+  if(r.ok){
+    try{good(JSON.parse(r.text))}catch(e){fail({status:0});return}
+    if(full)D.stale=false;
+    else if(D.up<up)D.stale=true;
+    if(!built){built=true;lang();if(!D.led.some((x,i)=>i==sel))sel=0}
+    values(full);
+  }else fail(r);
+}
+let polling=false,asked=0,logAt=0,healthAt=0;
+async function tick(){
+  const now=Date.now();
+  if(!polling&&!updating&&!document.hidden&&now>=next){
+    polling=true;asked=now;
+    await poll();
+    polling=false;asked=0;
+    next=Date.now()+(tries?Math.min(3e4,2e3*2**Math.min(tries-1,4)):D.stale?0:rebootAt?2e3:Date.now()-touched>12e4?15e3:5e3);
+  }
+  // The log is read in a hidden tab as well: the technician works in Loxone Config and the module remembers only 30-45 messages
+  if(page=='dbg'&&run&&!bad&&!updating&&now>=logAt){logAt=now+1000;pollLog()}
+  if(page=='dbg'&&!bad&&!updating&&!document.hidden&&now>=healthAt){healthAt=now+5000;pollHealth()}
+  if(!document.hidden)view();
+}
+
+// ---------------------------------------------------------------- overview
+const hex=x=>'#'+x.slice(0,3).map(v=>(v&255).toString(16).padStart(2,'0')).join('');
+const udp=x=>[x[2],x[1],x[0]].map(v=>String(v).padStart(3,'0')).join('');
+const N=(()=>{try{return JSON.parse(sessionStorage.notes||'{}')}catch(e){return{}}})();
+const note=(k,v)=>{N[k]=v.trim();try{sessionStorage.notes=JSON.stringify(N)}catch(e){}};
+// A field is not overwritten while the user works with it
+const set=(i,v)=>{const e=$(i);if(document.activeElement!==e&&e.value!==String(v))e.value=v};
+function leds(){
+  const g=$('leds');
+  if(!g.children.length)D.led.forEach((x,i)=>{const b=E(g,'button');b.dataset.i=i;['i','span','small','small'].forEach(k=>E(b,k))});
+  D.led.forEach((x,i)=>{
+    const b=g.children[i],[dot,name,state,nt]=b.children,on=x[3]&&(x[0]||x[1]||x[2]),white=D.testLed==i+1;
+    b.setAttribute('aria-pressed',i==sel);
+    dot.className=on&&x[4]&&!white&&!old?'br':'';
+    dot.style.background=white?'#fff':on?`color-mix(in srgb,${hex(x)} ${30+x[3]/3.65}%,transparent)`:'none';
+    dot.style.setProperty('--t',x[4]*2+'ms');
+    name.textContent='LED '+(i+1);
+    state.textContent=t((old?'ledWas':'ledState')+(on?x[4]?2:1:0));
+    nt.textContent=nt.title=N['l'+i]||'';
+  });
+  board();
+}
+function editor(){
+  const x=D.led[sel],p='rail'+D.addr+' led'+(sel+1);
+  if(!x)return;
+  $('ledh').textContent='LED '+(sel+1);
+  set('en',N['l'+sel]||'');set('ec',hex(x));set('ej',x[3]);set('ejn',x[3]);set('eb',x[4]);
+  $('ejv').textContent=Math.round(x[3]/2.55)+' % ('+x[3]+')';
+  $('dark').hidden=x[3]>0;
+  $('tested').hidden=Date.now()>testTill;
+  $('eu').textContent=[p+' rgb '+udp(x),p+' dim '+x[3],p+' blk '+x[4]].join('  |  ');
+}
+// A wrong voltage may damage the connected device, so a value is only prepared and sent after a confirmation
+const want={};
+function aos(){
+  const g=$('aos');
+  if(!g.children.length)D.ao.forEach((v,i)=>{
+    const d=E(g,'div',null,'ao'),a=E(d,'input',null,'nt'),r=E(d,'input');E(d,'b');
+    const c=E(d,'div',null,'cf');E(c,'span');const y=E(c,'button',null,'p'),n=E(c,'button');
+    y.onclick=()=>{const v=want[i];delete want[i];D.ao[i]=v;aos();r.focus();cmd('ao='+(i+1)+'&val='+v)};
+    n.onclick=()=>{delete want[i];aos();r.focus()};
+    a.maxLength=30;a.value=N['a'+i]||'';a.onchange=()=>note('a'+i,a.value);
+    r.type='range';r.max=255;r.id='a'+i;
+    r.oninput=()=>{if(+r.value==D.ao[i])delete want[i];else want[i]=+r.value;aos()};
+  });
+  D.ao.forEach((v,i)=>{
+    const [a,r,,c]=g.children[i].children,w=want[i],[s,y,n]=c.children;
+    a.placeholder='AO '+(i+1)+', '+t('note');
+    a.setAttribute('aria-label','AO '+(i+1)+', '+t('note'));
+    r.setAttribute('aria-label','AO '+(i+1));
+    if(w==null)r.value=v;
+    volts(i,v);
+    c.hidden=w==null;
+    if(w!=null){s.textContent=t('aoAsk',i+1,num(w/25.5,1),w);y.textContent=t('aoYes');n.textContent=t('cancel')}
+  });
+}
+function volts(i,v){const b=$('aos').children[i].children[2];b.textContent=(old?t('aoWas')+' ':'')+num(v/25.5,1)+' V ';E(b,'small','('+v+')')}
+function sensors(){
+  const g=$('sens');
+  g.textContent='';
+  const box=[0,1].map(b=>{
+    const n=D.sensors.filter(s=>s.bus==b+1).length;
+    if(!n)return;
+    E(g,'h3','1-Wire '+(b+1)+' · '+t('sensCount',n));
+    return E(g,'div',null,'sl'+(D.sensors.length>4?' many':''));
+  });
+  D.sensors.forEach(s=>{
+    const known=s.ok&&s.age!=null,a=known?s.age+(Date.now()-D.at)/1000:0,old=s.err>0||(known&&a>D.cycle/400+D.sensors.length*5);
+    const d=E(box[s.bus-1],'div',null,'s'+(old?' old':''));
+    E(d,'small',(s.vad==null?'DS18B20':'DS2438')+' · '+s.sn);
+    if(old&&s.ok)E(d,'div',t('sensLast'));
+    E(d,'strong',s.ok?num(s.temp,2)+' °C':t('sensNone'));
+    if(s.ok)E(d,'div',s.vad==null?t('tempOnly'):t('hum',Math.min(100,Math.max(0,Math.round(25*s.vad-12.5))),num(Math.max(0,Math.round(s.vsens*4000)))));
+    if(s.ok)E(d,'div',known?t('measured',ago(a),tm(Date.now()-a*1000)):t('measuredLong'),'age');
+    if(s.err)E(d,'div',t('sensErr',s.err>254?'255+':s.err));
+    if(s.ok&&s.vad!=null)E(d,'div','VAD '+num(s.vad,2)+' V · VSENS '+num(s.vsens,3)+' V','m d');
+  });
+  $('sd').textContent=!built?'':D.sensors.length?t('sensCyc',num(D.cycle/1000)):t('sensNo');
+  const m=(D.more||[]).map((x,i)=>x?t('sensMore',i+1):'').join(' ').trim();
+  $('smore').hidden=!m;$('smore').textContent=m;
+}
+function values(full){
+  leds();editor();aos();sensors();
+  if(full){
+    set('de',D.desc);set('cy',D.cycle/1000);$('mb').checked=D.modbus==1;set('mi',D.masterIP=='0.0.0.0'?'':D.masterIP);
+    title();about();dips();oldNames();
+  }
+  const m=D.modbus!=D.modbusOn;
+  if(m&&!$('dm').textContent){$('dm').textContent=t('mbWait');$('dm').className=''}
+  $('lf').textContent=D.lastCommandIP=='0.0.0.0'?t('none'):D.lastCommandIP;
+  $('rj').textContent=D.rejected?t('rej',D.rejected,D.lastRejectedIP):'0';
+}
+const me=()=>D.addr==null?'Railduino LED':'rail'+D.addr+' · '+(D.desc||t('noDesc'));
+function title(){
+  $('dsc').textContent=me();
+  $('top2').textContent='Railduino LED'+(D.ip?' · '+D.ip:'');
+  $('uv').textContent=D.ver||'';
+  $('noDesc').hidden=!built||!!D.desc||page=='set';
+}
+function dl(e,a){e.textContent='';a.forEach(([k,v,warn])=>{const d=E(e,'div');E(d,'dt',k);E(d,'dd',v,warn?'er':'')})}
+const dur=s=>t('upTime',Math.floor(s/86400),Math.floor(s%86400/3600),Math.floor(s%3600/60));
+function about(){
+  dl($('inf'),[[t('iAddr'),'rail'+D.addr],['IP',D.ip],[t('iGw'),D.gw],['MAC',D.mac],['Firmware',D.ver],[t('iBoot'),t(D.webUpdate?'bootYes':'bootNo')+' (0x'+(D.lock||0).toString(16).toUpperCase()+')']]);
+}
+// Switches are read by the module at start, bit 0 = switch 1. The 8th one is not connected to the processor.
+function dips(){
+  const g=$('dip');
+  g.textContent='';
+  if(D.dip==null)return;
+  for(let i=0;i<8;i++){
+    const on=D.dip>>i&1,d=E(g,'div',null,'dip'+(i<7&&on?' on':''));
+    E(d,'b',i+1);E(d,'i');E(d,'span',i>6?'?':on?'ON':'OFF');
+    E(d,'small',t(i<4?'dipA':i==4?'dipE':i==5?'dipR':i==6?'dipT':'dipX',1<<i));
+  }
+  $('dips').textContent=t('dipSum',D.addr,t(D.dip&16?'dipE1':'dipE0'),t(D.dip&32?'dipR1':'dipR0'));
+  $('dipn').hidden=D.dip==D.dipNow;$('dipn').textContent=t('dipDiff');
+}
+async function oldNames(){
+  $('olds').hidden=!D.oldNames;
+  if(!D.oldNames)return;
+  const r=await send('/names');
+  if(r.ok)try{$('oldL').textContent=JSON.parse(r.text).map((n,i)=>n&&(i<D.led.length?'LED '+(i+1):'AO '+(i+1-D.led.length))+': '+n).filter(Boolean).join(' · ')}catch(e){}
+}
+
+// ---------------------------------------------------------------- debug
+// Row = [type, time, source, length, text, number]
+const text=r=>r[0]==6?has('ev:'+r[4])??r[4]:r[4];
+const shown=r=>{const k=$('fk').value,f=$('ft').value.toLowerCase();return(k==''||(k=='r'?r[0]<5||r[0]==7:k=='p'?[1,2,4].includes(r[0]):r[0]==k))&&(!f||(text(r)+' '+r[2]).toLowerCase().includes(f))};
+function mean(r){
+  const p=r[4].replace(/^rail\d+ /,'');let m,s='';
+  if(r[0]==6)return t('k6');
+  if(m=p.match(/^led(\d+) rgb (\d+)$/)){const v=+m[2];s=`LED ${m[1]} R${v%1000} G${Math.floor(v/1000)%1000} B${Math.floor(v/1e6)}`}
+  else if(m=p.match(/^led(\d+) (dim|blk) (\d+)$/))s=`LED ${m[1]} ${t(m[2]=='dim'?'mDim':'mBlk')} ${m[3]}`;
+  else if(m=p.match(/^ao(\d+) (\d+)$/))s=`AO ${m[1]} = ${num(m[2]/25.5,1)} V`;
+  else if(m=p.match(/^1w\d (\S+) (\S+)/))s=`${t('mSens')} ${m[2]} °C`;
+  else if(p=='rst')s=t('rst');
+  return t(`k${r[0]}`)+(s?': '+s:'');
+}
+const cols=r=>{const e=r[0]==6,o=r[0]==5;return[r[5],tm(r[1],1),e?'':o?t('module'):r[0]==7?'web':r[2]=='0.0.0.0'?'RS485':r[2],e?'':o?t('all'):t('module'),e?'':r[3],text(r)+(!e&&r[3]>r[4].length?'…':''),mean(r)]};
+const row=r=>{const e=E($('lb'),'tr',null,'k'+r[0]);cols(r).forEach(c=>E(e,'td',c))};
+const count=()=>$('lc').textContent=t('count',rows.length,lost);
+function log(){$('lb').textContent='';rows.filter(shown).forEach(row);$('lb').closest('.tw').scrollTop=1e9;count()}
+let logging=false;
+async function pollLog(){
+  if(logging)return;
+  logging=true;
+  const r=await send('/log?since='+since);
+  logging=false;
+  let d;
+  if(!r.ok){if(!r.status){fail(r);next=Date.now()+2e3}return}
+  try{d=JSON.parse(r.text)}catch(e){return}
+  if(d.next<since){since=0;const x=[6,Date.now(),'',0,t('restarted'),''];rows.push(x);if(shown(x))row(x);D.stale=true;next=logAt=0;return}
+  const base=Date.now()-d.now,w=$('lb').closest('.tw'),end=w.scrollTop+w.clientHeight>w.scrollHeight-40;
+  if(since&&d.first>since)lost+=d.first-since;
+  d.rows.forEach(x=>{x[1]+=base;rows.push(x);if(shown(x))row(x)});
+  since=d.rows.length?d.rows.at(-1)[5]+1:d.next;
+  if(rows.length>5000){rows=rows.slice(-4000);log()}
+  if(d.rows.length&&end)w.scrollTop=1e9;
+  count();
+}
+async function pollHealth(){
+  const r=await send('/health');
+  if(!r.ok)return;
+  try{H=JSON.parse(r.text)}catch(e){return}
+  health();
+}
+function health(){
+  if(!H)return;
+  const m=H.last.match(/after (\d+) s in part (\w+)/),slow=H.maxLoop>1000,low=H.minFree<250,p=H.ping,lostPing=p.noArp+p.noReply;
+  $('hs').textContent=t(m||slow||low||lostPing>p.ok?'hBad':'hOk');
+  dl($('hd'),[[t('hUp'),dur(H.up)],[t('hLast'),m?t('hUnexp',m[1],m[2]):t(H.last=='power on'?'hPower':'hWanted'),m],[t('hRest'),H.restarts],[t('hLoops'),num(H.loops)],
+    [t('hMax'),num(H.maxLoop)+' ms',slow],[t('hPart'),H.longStage+', '+num(H.longStageMs)+' ms',slow],[t('hWeb'),H.stages.web+' ms'],[t('hRam'),num(H.free)+' B, '+num(H.minFree)+' B',low],
+    [t('hHeap'),H.heapFree+' B / '+H.heapBlocks],...(H.vcc?[[t('hVcc'),t('hVccV',num(H.vcc/1e3,2),num(H.vccMin/1e3,2)),H.vcc-H.vccMin>400]]:[]),[t('hCmd'),num(H.commands)],[t('hPing'),t('hPingV',p.ok,lostPing,p.ms),lostPing>p.ok]]);
+}
+
+// ---------------------------------------------------------------- update of the firmware
+const mark=s=>{const m=s.match(/RAILDUINO-FW:1:(\w+):([^;]{1,60});?/);return m&&[m[1],m[2]]};
+function parseHex(s){
+  const b=[];let hi=0,end=false;
+  for(const x of s.split(/\r?\n/)){
+    if(!x)continue;
+    if(!/^:([0-9a-f]{2}){5,}$/i.test(x))throw 0;
+    const v=x.slice(1).match(/../g).map(y=>parseInt(y,16)),a=v[1]*256+v[2];
+    if(v.length!=v[0]+5||v.reduce((p,y)=>p+y,0)&255)throw 0;
+    if(v[3]==0)for(let i=0;i<v[0];i++)b[hi+a+i]=v[4+i];
+    else if(v[3]==1)end=true;
+    else if(v[3]==2)hi=(v[4]*256+v[5])*16;
+    else if(v[3]==4)hi=(v[4]*256+v[5])*65536;
+  }
+  if(!end)throw 0;
+  return Uint8Array.from({length:b.length},(_,i)=>b[i]??255);
+}
+const crc32=d=>{let c=-1;for(let x of d){c^=x;for(let i=0;i<8;i++)c=c&1?(c>>>1)^0xEDB88320:c>>>1}return(~c>>>0).toString(16)};
+const um=(s,c)=>{$('um').textContent=s;$('um').className=c||''};
+const info=async()=>{const r=await send('/update/info');if(!r.ok)throw r;return JSON.parse(r.text)};
+async function load(){
+  fw=null;um('');$('un').textContent='';
+  const f=$('uf').files[0];
+  if(!f)return;
+  try{
+    let d=new Uint8Array(await f.arrayBuffer());
+    if(d[0]==58)d=parseHex(new TextDecoder().decode(d));
+    const m=mark(new TextDecoder('latin1').decode(d));
+    if(!m)throw 0;
+    const i=await info();
+    if(m[0]!=mark(i.fw)[0])return um(t('uOther',m[0]),'er');
+    if(d.length>i.max)return um(t('uLong',num(i.max)),'er');
+    fw={d,m,crc:crc32(d)};
+    $('un').textContent=t('uNew',m[1],num(d.length));
+  }catch(e){um(e&&e.code?says(e):t('uBad'),'er')}
+}
+const why2=s=>/locked|bootloader|Test write/.test(s)?t('uNo'):/another module/.test(s)?t('uOther','?'):/checksum|not complete/.test(s)?t('uBad'):t('uFail',s.trim());
+async function post(q,body){
+  for(let n=0;;n++){
+    const r=await send('/update?'+q,{method:'POST',body},2e4);
+    if(r.status||n>=5)return r;
+    await wait(1000);
+  }
+}
+async function install(){
+  const n=fw.d.length;let r,p=0,errors=0;
+  updating=true;um(t('uSend'));$('ub').value=0;
+  try{
+    r=await post('begin='+n+'&crc='+fw.crc);
+    if(!r.ok)return um(why2(r.text),'er');
+    while(p<n){
+      r=await post('part='+p,fw.d.slice(p,p+2048));
+      if(r.ok){p+=2048;errors=0;um(t('uSend'))}
+      else{
+        if(++errors>20)return um(why2(r.text),'er');
+        um(t('uLost',Math.round(p/n*100)));
+        await wait(1500);
+        try{const i=await info();if(i.size!=n)return um(t('uRst'),'er');p=i.received}catch(e){}
+      }
+      $('ub').value=Math.min(100,p/n*100);
+    }
+    um(t('uCheck'));
+    r=await post('finish=1');
+    if(!r.ok&&r.status)return um(why2(r.text),'er');
+    um(t('uInst'));
+    for(let i=0;i<60;i++){
+      await wait(2000);
+      try{
+        const x=mark((await info()).fw);
+        if(x[1]==fw.m[1]){D.stale=true;fw=null;$('un').textContent='';return um(t('uDone'),'ok')}
+        if(i>5)return um(t('uOld'),'er');
+      }catch(e){}
+    }
+    um(t('uDead'),'er');
+  }finally{updating=false;next=0}
+}
+
+// ---------------------------------------------------------------- dialogs and buttons
+function ask(h,p,yes,f){
+  $('dh').textContent=yes?h+': '+me()+'?':me();$('dp').textContent=p;
+  $('dy').textContent=yes||'OK';$('dn').hidden=!yes;
+  $('dy').onclick=()=>{$('dlg').close();f&&f()};
+  if(!$('dlg').open)$('dlg').showModal();
+}
+const tell=s=>ask('',s);
+$('dn').onclick=()=>$('dlg').close();
+const A={
+  pause:()=>ask(t('pz'),t('askPause',$('pm').value),t('pzB'),()=>act('/pause?min='+$('pm').value)),
+  resume:()=>act('/pause?min=0'),
+  tc:()=>{const v=$('tcv').value.trim();if(v=='rst')A.reboot();else if(v){
+    const go=()=>act('/test?c='+encodeURIComponent(v)).then(()=>{logAt=0}),m=v.match(/^ao(\d+) (\d+)$/i);
+    if(m)ask(t('tc'),t('aoAsk',m[1],num(m[2]/25.5,1),m[2]),t('aoYes'),go);else go();
+  }},
+  find:()=>cmd('find=1'),found:()=>cmd('find=0'),
+  oldDel:()=>ask(t('askNames'),t('askNamesP'),t('oldDel'),()=>cmd('deleteNames=1').then(ok=>{if(ok)$('olds').hidden=true;D.stale=true})),
+  clear:()=>{rows=[];lost=0;log()},
+  csv:()=>{
+    const q=c=>'"'+String(c).replace(/"/g,'""')+'"',a=E(document.body,'a');
+    a.href=URL.createObjectURL(new Blob(['\ufeff'+[t('cols').split('|'),...rows.filter(shown).map(cols)].map(r=>r.map(q).join(';')).join('\n')],{type:'text/csv'}));
+    a.download='rail'+D.addr+'-log.csv';a.click();a.remove();
+  },
+  last:()=>{if(D.lastCommandIP!='0.0.0.0')$('mi').value=D.lastCommandIP},
+  ip:()=>{
+    const v=$('mi').value.trim(),go=()=>act('/security?masterIP='+encodeURIComponent(v),'mm').then(()=>{D.stale=true});
+    if(v&&v!=D.lastCommandIP)ask(t('askIp'),t('askIpP',v,D.lastCommandIP=='0.0.0.0'?'-':D.lastCommandIP),t('save'),go);else go();
+  },
+  pw:async()=>{
+    const a=$('p1').value,o=$('p0').value,m=(s,c)=>{$('pwm').textContent=s;$('pwm').className=c};
+    if(!/^[ -~]{8,30}$/.test(a))return m(t('pwE1'),'er');
+    if(a!=$('p2').value)return m(t('pwE2'),'er');
+    if(!/^[ -~]*$/.test(o))return m(t('c_pwWrong'),'er');
+    const h={'X-New':btoa(a)};
+    if(D.passwordSet)h['X-Old']=btoa('admin:'+o);
+    const r=await send('/password',{headers:h},15e3);
+    if(!r.ok)return m(says(r),'er');
+    $('p0').value=$('p1').value=$('p2').value='';m(t('pwOk'),'ok');D.stale=true;next=0;
+  },
+  reboot:()=>ask(t('rst'),t('rstD'),t('rst'),()=>act('/reboot').then(ok=>{if(ok){rebootAt=Date.now();D.stale=true;next=Date.now()+3e3}}))
+};
+function show(p){
+  page=p;
+  ['home','dbg','upd','set'].forEach(i=>$(i).hidden=i!=p);
+  Q('nav button').forEach(b=>b.dataset.p==p?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
+  if(p=='dbg')log();
+  title();view();scrollTo(0,0);
+}
+function lang(){
+  R.lang=l;
+  Q('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));
+  Q('main h2').forEach(h=>h.dataset.old=t('staleT'));
+  const k=$('fk').value;
+  $('fk').textContent='';
+  [['','fAll'],['r','fR'],['5','fS'],['p','fP'],['6','fE']].forEach(([v,x])=>E($('fk'),'option',t(x)).value=v);
+  $('fk').value=k;$('ft').placeholder=t('fText');$('mi').placeholder=t('anyone');
+  $('stop').textContent=t(run?'stop':'start');
+  $('lh').textContent='';t('cols').split('|').forEach(x=>E($('lh'),'th',x));
+  title();
+  if(built){values(false);about();dips();log();health()}
+  view();
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');
+  if(!b)return;
+  touched=Date.now();
+  const d=b.dataset;
+  if(d.p)show(d.p);
+  if(d.go)show(d.go);
+  if(d.a)A[d.a]();
+  if(d.i){sel=+d.i;testTill=0;document.activeElement.blur();leds();editor()}
+});
+const led=q=>cmd('led='+(sel+1)+'&'+q),lim=(e,m)=>Math.min(m,Math.max(0,Math.round(+e.value)||0));
+$('en').onchange=e=>{note('l'+sel,e.target.value);leds()};
+$('ec').onchange=e=>{led('rgb='+e.target.value.slice(1));e.target.blur()};
+$('ej').oninput=e=>{$('ejn').value=e.target.value;$('ejv').textContent=Math.round(e.target.value/2.55)+' % ('+e.target.value+')'};
+$('ej').onchange=e=>{led('dim='+e.target.value);e.target.blur()};
+$('ejn').onchange=e=>{const v=e.target.value=lim(e.target,255);led('dim='+v)};
+$('eb').onchange=e=>{const v=e.target.value=lim(e.target,9999);led('blk='+v)};
+$('et').onclick=()=>{testTill=Date.now()+3e4;cmd('test='+(sel+1));setTimeout(()=>{next=0},5200)};
+$('de').onchange=e=>cmd('desc='+encodeURIComponent(e.target.value.trim()),'dm').then(()=>{D.stale=true});
+$('cy').onchange=e=>{const v=e.target.value=Math.min(60,Math.max(5,Math.round(+e.target.value)||60));cmd('oneWireCycle='+v*1000,'dm').then(()=>{D.stale=true})};
+$('mb').onchange=e=>cmd('modbus='+(e.target.checked?1:0),'dm').then(ok=>{D.stale=true;if(ok)$('dm').textContent=t('mbWait')});
+$('uf').onchange=load;
+$('ug').onclick=()=>ask(t('nUpd'),D.ver+' → '+fw.m[1]+'. '+t('uP1'),t('uGo'),install);
+$('stop').onclick=()=>{run=!run;$('stop').textContent=t(run?'stop':'start')};
+$('fk').onchange=$('ft').oninput=log;
+$('tcv').onkeydown=e=>{if(e.key=='Enter')A.tc()};
+Object.keys(LANGS).forEach(k=>E($('lang'),'option',LANGS[k]._name).value=k);
+$('lang').value=l;
+$('lang').onchange=()=>{l=$('lang').value;try{localStorage.lang=l}catch(e){}lang()};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){next=0;tick()}});
+addEventListener('online',()=>{next=0});

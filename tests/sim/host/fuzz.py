@@ -27,20 +27,21 @@ def lib(n):
         open(os.path.join(GEN, os.path.basename(n) + '.' + e), 'w').write(s)
 
 
-def main(steps, seed):
+def main(steps, seed, only=''):
     os.makedirs(GEN, exist_ok=True)
-    for n in ('RailduinoWeb/RailduinoWeb', 'RailduinoWeb/RailduinoDebug', 'RailduinoUpdate/RailduinoUpdate', 'MgsModbus/MgsModbus'): lib(n)
+    for n in ('RailduinoWeb/RailduinoWeb', 'RailduinoWeb/RailduinoDebug', 'RailduinoUpdate/RailduinoUpdate', 'MgsModbus/MgsModbus', 'RailduinoPanel/RailduinoPanel'): lib(n)
+    open(os.path.join(GEN, 'panel_page.h'), 'w').write(open(os.path.join(LIB, 'RailduinoPanel/panel_page.h'), encoding='utf-8').read())
     for f in ('layout.h', 'copier.h'): open(os.path.join(GEN, f), 'w').write(open(os.path.join(LIB, 'RailduinoUpdate', f)).read())
     bad = 0
-    for k, d in (('relay', ['-DADDR=1', '-DOUTREGS=13']), ('led', ['-DLED', '-DADDR=10', '-DOUTREGS=102'])):
+    for k, d in [x for x in (('relay', ['-DADDR=1', '-DOUTREGS=13']), ('led', ['-DLED', '-DADDR=10', '-DOUTREGS=102'])) if not only or x[0] == only]:
         s = avr_types(open(os.path.join(OUT, k, 'sketch', k + '.ino.cpp'), newline='').read())
         keys = set(re.findall(r'F\("(\w+)="\)', s)) | set(re.findall(r'F\("(alias_\w+_|relay|hss|lss|anaOut)"\)', s)) | set(re.findall(r'url(?:Param|Number)\(\w+, F\("(\w+)"\)', s)) | {'relay', 'ao', 'val', 'x'}
         open(os.path.join(GEN, k + '.cpp'), 'w').write(s + '\nstatic const char*KEYS[]={' + ','.join(f'"{x}"' for x in sorted(keys)) + '};\n#include "fuzz.inc"\n')
         exe = os.path.join(GEN, k)
-        subprocess.run(['g++', '-std=gnu++17', '-w', '-fpermissive', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', *d, '-I' + GEN, '-I' + os.path.join(HERE, 'stub'), '-I' + HERE, '-include', 'Arduino.h', *[os.path.join(GEN, x + '.cpp') for x in (k, 'RailduinoWeb', 'RailduinoDebug', 'RailduinoUpdate', 'MgsModbus')], os.path.join(HERE, 'stub/WString.cpp'), '-o', exe], check=True)
+        subprocess.run(['g++', '-std=gnu++17', '-w', '-fpermissive', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', *d, '-I' + GEN, '-I' + os.path.join(HERE, 'stub'), '-I' + HERE, '-include', 'Arduino.h', *[os.path.join(GEN, x + '.cpp') for x in (k, 'RailduinoWeb', 'RailduinoDebug', 'RailduinoUpdate', 'MgsModbus', *(['RailduinoPanel'] if k == 'led' else []))], os.path.join(HERE, 'stub/WString.cpp'), '-o', exe], check=True)
         r = subprocess.run([exe, steps, seed], capture_output=True, text=True, errors='replace', env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
         bad += r.returncode != 0; print(k, (r.stdout + r.stderr)[-1500:].strip())
     return bad
 
 
-if __name__ == '__main__': sys.exit(main(*(sys.argv[1:] + ['40000', '1'])[:2] if len(sys.argv) < 3 else sys.argv[1:3]))
+if __name__ == '__main__': sys.exit(main(*(sys.argv[1:] + ['40000', '1'])[:2] if len(sys.argv) < 3 else sys.argv[1:4]))

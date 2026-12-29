@@ -66,6 +66,14 @@ Navíc proti rychlému testu:
 
 `python3 railduino_test.py noc` běží 8 hodin (`--hodiny 12` změní délku). Každou minutu zapíše stav desky do `zaznam_….jsonl`.
 
+## Noc bez obsluhy, LED deska od 22122026.5
+
+`python3 noc_led.py --ip ADRESA_DESKY --zkouska` projde všechno za pár minut, bez `--zkouska` běží 8 hodin (`--hodiny`). Je to jediný soubor, dá se zkopírovat na server ve stejné síti a počítač vypnout. Desku pozná podle adresy na DIP (14 nebo 15) a firmwaru, jinou odmítne.
+
+Střídá zavřený a otevřený web, rozbitá spojení, nárazy příkazů, pauzu, restart, Modbus TCP a klid. U každé části spočítá odeslané a provedené příkazy a nejdelší zdržení programu. Vedle `souhrn.md` ukládá i surovou diagnostiku desky (`zaznam.jsonl`, `vypis.tsv`, `zpravy.tsv`). Konec předem: soubor `STOP` ve složce s výsledky.
+
+Desce bez hesla nastaví zkušební a uloží ho do souboru `heslo`. Zruší se jen přes USB příkazem `password reset`.
+
 ## Výsledek
 
 Program uloží `vysledek_….md`. Při chybě ho pošli i se záznamem a s výpisem ze stránky `/debug` (tlačítko Save CSV).

@@ -1,6 +1,6 @@
 # Simulátor desek
 
-Spustí **skutečný přeložený firmware** včetně původního zavaděče na simulovaném ATmega2560 (knihovna simavr). Simulovaný je i síťový čip W5500, DHCP, router, čidla Dallas a dráty mezi svorkami.
+Spustí **skutečný přeložený firmware** včetně původního zavaděče na simulovaném ATmega2560 (knihovna simavr). Simulovaný je i síťový čip (W5500, u LED desky W5100 se 4 spojeními), DHCP, router, čidla Dallas a dráty mezi svorkami.
 
 ## Spuštění
 
@@ -18,6 +18,7 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 |---|---|---|
 | `build` | překlad obou firmwarů, velikost, rozložení paměti | 2 min |
 | `scenarios` | hesla, filtr IP, ladění, zmizelý prohlížeč, první start, výpadek routeru, na LED desce RS485 a interval čidel | 7 min |
+| `web` | web LED desky po krocích: obsazená spojení, nával příkazů, kontrola routeru, Modbus při pauze (součást `scenarios`) | 5 min |
 | `bench relay rychly` | program ze složky `../bench` proti simulované desce | 15 min |
 | `cuts` | výpadky proudu během aktualizace: začátek, konec a náhodná místa mezi nimi | 30 min |
 | `soak relay 60` | náhodný provoz, zrychlený čas, kontrola paměti a stavu výstupů | 5 min |

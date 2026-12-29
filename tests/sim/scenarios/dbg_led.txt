@@ -17,8 +17,8 @@
 5900 req /log?since=20|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
 6100 req /health|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
 6300 req /debug|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
-6700 req /|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
-6730 vanish x
+7100 req /|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+7130 vanish x
 13230 stat x
 13380 udp rail3 ao5 100
 13530 req /health|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==

@@ -65,3 +65,16 @@ inline void delayMicroseconds(int){}
 #define isDigit isdigit
 template<class A,class B>inline auto min(A a,B b)->decltype(a+b){return a<b?a:b;}
 template<class A,class B>inline auto max(A a,B b)->decltype(a+b){return a>b?a:b;}
+
+// A/D converter
+static uint8_t ADCSRA,ADCSRB,ADMUX;static uint16_t ADC=225;
+#define ADSC 6
+#define MUX5 3
+#define REFS0 6
+#ifndef _BV
+#define _BV(b) (1<<(b))
+#endif
+#undef bit_is_set
+#define bit_is_set(r,b) 0
+#define eeprom_is_ready() 1
+#define strstr_P strstr

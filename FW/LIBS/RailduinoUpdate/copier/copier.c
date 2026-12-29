@@ -46,12 +46,12 @@ static void __attribute__((naked, noinline)) callBoot(void) { UPD_CALL_BOOT("sav
 // frame + UPD_DATA contains the page
 static uint8_t writePage(uint32_t addr) {
   pageAddr = addr;
-  memcpy(frame + UPD_ERASE_ADDR, &addr, 4);
   for (uint8_t attempt = 0; attempt < 5; attempt++) {
     uint8_t ok = 1;
     // Nothing to do if the page is already right (continuing after a power failure)
     for (uint16_t i = 0; i < 256; i++) if (pgm_read_byte_far(addr + i) != frame[UPD_DATA + i]) { ok = 0; break; }
     if (ok) return 1;
+    memcpy(frame + UPD_ERASE_ADDR, &addr, 4); // the bootloader moves it to the next page
     UPD_INTERRUPT_ON();
     callBoot();
     cli();

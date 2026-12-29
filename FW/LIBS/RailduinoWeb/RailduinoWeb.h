@@ -47,6 +47,14 @@ bool udpDataWaiting(uint16_t port);
 #define WEB_B64_MAX 52        // base64 of "admin:" + 30 characters + terminating zero
 #define WEB_SEC_EEPROM_SIZE 52
 
+// One line of a HTTP request being received
+struct RequestLine {
+  unsigned int limit;   // longest first line, the rest is thrown away
+  char text[96];
+  byte len;
+  bool tooLong, first;
+};
+
 class WebSecurity {
   public:
     // Loads the settings, eepromAddr = start of WEB_SEC_EEPROM_SIZE free bytes
@@ -60,8 +68,16 @@ class WebSecurity {
 
     // Reads the HTTP request (max. 500 ms), request = first line only
     bool readRequest(BufferedClient& client, String& request);
+    // The same without waiting: beginRequest() and then feed() for every character, returns true at the end of headers
+    void beginRequest(RequestLine& l, String& request);
+    bool feed(char c, RequestLine& l, String& request);
+    // ETag of the page in flash; hasPage() = the browser already has this version
+    void setPageTag(PGM_P tag) { pageTag = tag; }
+    bool hasPage() { return samePage; }
+    void reply(Print& client, const __FlashStringHelper* status, const __FlashStringHelper* code, const __FlashStringHelper* text);
+    bool computesHash(const String& request); // authorize() will compute the hash, which needs about 660 B of stack
     // Checks the password and handles /password and /security. Returns true if the sketch should process the request.
-    bool authorize(BufferedClient& client, const String& request);
+    bool authorize(Print& client, const String& request);
 
     // Parts of the web page and of /status
     void printStatus(Print& out);   // "passwordSet":1,...   (without a comma at the end)
@@ -88,14 +104,16 @@ class WebSecurity {
     char newHeader[WEB_B64_MAX];
     bool ownPage;                   // request has header X-Railduino, foreign web pages cannot send it
 
+    PGM_P pageTag = NULL;
+    bool samePage;
+
     bool locked();
     bool verify(const char* b64);
     void computeHash(const char* password, byte* out);
     void savePassword(const char* password);
     void clearPassword();
     void saveMaster(IPAddress ip);
-    void reply(BufferedClient& client, const __FlashStringHelper* status, const __FlashStringHelper* text);
-    void changePassword(BufferedClient& client);
+    void changePassword(Print& client);
 };
 
 #endif
