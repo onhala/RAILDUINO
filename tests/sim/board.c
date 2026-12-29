@@ -51,6 +51,7 @@ static u8 rt[2];static int vanish=-1;static double vanT[8];static int bridge=0,b
   else{if(uout>=0&&lan&&getenv("UDPOUT")){struct sockaddr_in q={0};q.sin_family=AF_INET;q.sin_addr.s_addr=htonl(0x7f000001);q.sin_port=htons(atoi(getenv("UDPOUT")));sendto(uout,b,n,0,(void*)&q,sizeof q);}printf("%9.1f  TX src=%d.%d.%d.%d dst=%d.%d.%d.%d:%d len=%d '",ms(),com[15],com[16],com[17],com[18],r[12],r[13],r[14],r[15],g16(r+0x10),n);for(int i=0;i<n;i++)b[i]>=32&&b[i]<127?putchar(b[i]):printf("\\x%02x",b[i]);puts("'");}}
 }
 static char usbs[100];static int usbp=-1;static double usbt;
+static char rss[450];static int rsp=-1;static double rst_;
 static u8 *mem(int wr){int b=h[2]>>3;if(b==0)return com+(ad&255);int s=b>>2,k=b&3;
  if(k==1){u8*r=sr[s];int a_=ad&255;if(a_==0x24||a_==0x25){if(wr)return sh[s]+(a_&1);s16(rt,txc[s]);return rt+(a_&1);}if(!wr){if(vanish==s&&vanT[s]&&ms()>vanT[s]){r[3]=0;r[2]|=8;vanT[s]=0;vanish=-1;if(!quiet)printf("%9.1f  socket %d closed by timeout\n",ms(),s);if(s==httpsock)httpsock=-1;}s16(r+0x20,2048);s16(r+0x26,rxw[s]-rxc[s]);r[1]=0;}return r+(ad&255);}
  return k==2?tx[s]+(ad&2047):rx[s]+(ad&2047);}
@@ -64,7 +65,7 @@ static void ser0(avr_irq_t*i,uint32_t v,void*p){static char b[256];static int n;
 
 // ---------------- 1-Wire slaves
 typedef struct{u8 rom[8];int bus,on;double t,vad,vs;int st,nb;u8 cur,sel;u8 out[12];int no,bo;int sr;u8 page,adsel;double lowTill;u8 sp[9];}OW;
-static OW ow[8];static int now_=0;static u8 crc8(u8*p,int n){u8 c=0;while(n--){u8 b=*p++;for(int i=8;i;i--){u8 m=(c^b)&1;c>>=1;if(m)c^=0x8c;b>>=1;}}return c;}
+static OW ow[16];static int now_=0;static u8 crc8(u8*p,int n){u8 c=0;while(n--){u8 b=*p++;for(int i=8;i;i--){u8 m=(c^b)&1;c>>=1;if(m)c^=0x8c;b>>=1;}}return c;}
 static void owScratch(OW*o){int v=(int)floor(o->t*16+.5);o->sp[0]=v;o->sp[1]=v>>8;o->sp[2]=0x4b;o->sp[3]=0x46;o->sp[4]=0x7f;o->sp[5]=0xff;o->sp[6]=0x0c;o->sp[7]=0x10;}
 static void owPage(OW*o,int pg){memset(o->sp,0,9);if(pg==0){int v=(int)floor(o->t*32+.5)<<3;o->sp[0]=0x0b;o->sp[1]=v;o->sp[2]=v>>8;int u=(int)((o->adsel?5.0:o->vad)*100+.5);o->sp[3]=u;o->sp[4]=u>>8;int c=(int)(o->vs/0.0002441+.5);o->sp[5]=c;o->sp[6]=c>>8;}}
 static void owSend(OW*o,u8*d,int n){memcpy(o->out,d,n);o->no=n*8;o->bo=0;o->st=9;}
@@ -137,6 +138,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  if(c>8){bridge=atoi(v[8]);lfd=socket(AF_INET,SOCK_STREAM,0);int one=1;setsockopt(lfd,SOL_SOCKET,SO_REUSEADDR,&one,4);struct sockaddr_in sa={0};sa.sin_family=AF_INET;sa.sin_port=htons(bridge);sa.sin_addr.s_addr=htonl(0x7f000001);bind(lfd,(void*)&sa,sizeof sa);listen(lfd,20);fcntl(lfd,F_SETFL,O_NONBLOCK);}
  unsigned bt=0;int us=socket(AF_INET,SOCK_DGRAM,0),uc=socket(AF_INET,SOCK_DGRAM,0);uout=us;
  {struct sockaddr_in q={0};q.sin_family=AF_INET;q.sin_addr.s_addr=htonl(0x7f000001);int up=getenv("UDPIN")?atoi(getenv("UDPIN")):0;if(up){q.sin_port=htons(up);bind(us,(void*)&q,sizeof q);fcntl(us,F_SETFL,O_NONBLOCK);q.sin_port=htons(up+1);bind(uc,(void*)&q,sizeof q);fcntl(uc,F_SETFL,O_NONBLOCK);}
+  if(getenv("OWMANY"))for(int i=0;i<11;i++){char r[20];sprintf(r,"28%02x1122334455",i+1);owAdd(r,2,20+i,0,0);}
   if(getenv("LOOP"))loop_=1;if(getenv("OWD")){owAdd("28ff641e8216",strcmp(getenv("OWD"),"led")?0:1,21.5,0,0);owAdd("28a1b2c3d401",strcmp(getenv("OWD"),"led")?0:2,19.25,0,0);owAdd("26112233445500",strcmp(getenv("OWD"),"led")?0:2,22.75,2.51,0.01);}}
  const char*E_ADBG=getenv("ADBG");const char*E_PCS=getenv("PCS");const char*E_SNAP=getenv("SNAP");const char*E_SNAPEND=getenv("SNAPEND");const char*E_SPMLOG=getenv("SPMLOG");const char*E_STOPOK=getenv("STOPOK");const char*E_UDPIN=getenv("UDPIN");const char*E_VEC=getenv("VEC");
  while(ms()<end){
@@ -153,12 +155,14 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"mb")){for(int q=0;q<8;q++)if((sr[q][3]==0x14||sr[q][3]==0x17)&&g16(sr[q]+4)==502){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);u8 d[300];int n=0,o,x;while(sscanf(a,"%x%n",&x,&o)==1){d[n++]=x;a+=o;}push(q,d,n);printf("%9.1f  MB RX %d bytes sock %d\n",ms(),n,q);break;}}
    else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
    else if(!strcmp(k,"vanish")){for(int q=0;q<8;q++)if(q==httpsock)vanish=q;printf("%9.1f  client vanished (sock %d)\n",ms(),vanish);}
+   else if(!strcmp(k,"rs")){rsp=0;strcpy(rss,a);int l=strlen(rss);if(l&&rss[l-1]=='~')rss[l-1]=0;else strcat(rss,"\n");printf("%9.1f  RS485 IN '%s'\n",ms(),a);} // ~ at the end = no line ending
    else if(!strcmp(k,"usb")){usbp=0;strcpy(usbs,a);strcat(usbs,"\n");}
    else if(!strcmp(k,"req")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);char rq[900]="GET ",*w=rq+4,*z=a;int first=1;for(;*z;z++){if(*z=='|'){w+=sprintf(w,first?" HTTP/1.1\r\nHost: x\r\n":"\r\n");first=0;}else *w++=*z;}w+=sprintf(w,first?" HTTP/1.1\r\n\r\n":"\r\n\r\n");push(q,(u8*)rq,w-rq);httpsock=q;capn=0;sends=0;hstart=ms();printf("%9.1f  REQ %s\n",ms(),a);break;}if(q==8)printf("%9.1f  no LISTEN 80 socket\n",ms());}
    else if(!strcmp(k,"http")){for(int q=0;q<8;q++)if(sr[q][3]==0x14){sr[q][3]=0x17;char rq[300];sprintf(rq,"GET %s HTTP/1.1\r\nHost: 192.168.50.21\r\n\r\n",a);push(q,(u8*)rq,strlen(rq));httpsock=q;capn=0;sends=0;hstart=ms();break;}else if(q==7)printf("%9.1f  no LISTEN socket\n",ms());}
    else if(!strcmp(k,"stat")){printf("%9.1f  pc=%x\n",ms(),A->pc);printf("%9.1f  STAT loops=%ld maxgap=%.1f ms minSP=0x%04x heapEnd=0x%04x ao1OCR=%d ao2OCR=%d\n",ms(),loops,mx,sp,hb,A->data[0x9c]|A->data[0x9d]<<8,A->data[0x9a]|A->data[0x9b]<<8);mx=0;loops=0;}
    ie++;}
   if(usbp>=0&&ms()>usbt+0.2){if(usbs[usbp]){avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('0'),UART_IRQ_INPUT),(u8)usbs[usbp++]);usbt=ms();}else usbp=-1;}
+  if(rsp>=0&&ms()>rst_+0.1){if(rss[rsp]){avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('3'),UART_IRQ_INPUT),(u8)rss[rsp++]);rst_=ms();}else rsp=-1;}
   if(now_)owStep();
   if((bt&255)==0&&E_UDPIN){static int pv[24];int q[24];const char*P[]={"C0","C2","C4","C6","A7","A5","G2","G0","L6","L4","L2","L0"};
    #define OUTP(a) (A->data[(a)[0]=='A'?0x22:(a)[0]=='C'?0x28:(a)[0]=='G'?0x34:0x10b]>>((a)[1]-'0')&1)

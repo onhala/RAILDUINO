@@ -30,7 +30,7 @@ Do první instalace se firmware nahrává přes USB (`avrdude -c wiring -b 11520
 | Adresa | Obsah |
 |---|---|
 | reléová 0–2987 | nastavení a názvy (konstanty `EEPROM_…` ve skice) |
-| LED 1, 91, 200–1347 | Modbus TCP, popis, názvy |
+| LED 1, 10–13, 91, 200–1347 | Modbus TCP, interval 1-Wire, popis, názvy |
 | 3000–3051 | heslo (solený SHA-256) a IP Miniserveru, na obou deskách |
 
 ## Jak funguje aktualizace přes web

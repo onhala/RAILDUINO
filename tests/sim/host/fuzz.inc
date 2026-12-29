@@ -3,7 +3,7 @@
 #include "utility/w5100.h"
 #include "OneWire.h"
 #include <set>
-uint8_t MCUSR;uint32_t g_ms=1000;int g_tick,g_din[100],g_ain[100],g_out[100],g_led[16][4];Ser Serial;Ser3 Serial3;std::string g_ser;Eth Ethernet;W51 W5100;SPIC SPI;unsigned char g_ee[4096];EE EEPROM;uint16_t TCNT1;char*__brkval;char __heap_start;
+uint8_t MCUSR;uint32_t g_ms=1000;int g_tick,g_din[100],g_ain[100],g_out[100],g_led[16][4];Ser Serial;Ser3 Serial3;std::string g_ser;std::string g_ser3;Eth Ethernet;W51 W5100;SPIC SPI;unsigned char g_ee[4096];EE EEPROM;uint16_t TCNT1;char*__brkval;char __heap_start;
 struct FreeBlockX;FreeBlockX*__flp;
 std::deque<std::string> g_in;std::vector<std::string> g_sent;std::map<int,std::vector<Rom>> g_ow;std::string g_tcp[2],g_out80;bool g_open[2];IPAddress g_from(192,168,50,10),g_udpfrom(192,168,50,10);
 #ifdef LED
@@ -41,6 +41,7 @@ int main(int c,char**v){long N=atol(v[1]);rs+=atol(v[2])*7919;memset(g_ee,0xff,4
  S good="Authorization: Basic "+b64("admin:"+pw)+"\r\n",own="X-Railduino: 1\r\n";
  if(http("GET /status HTTP/1.1\r\n\r\n").substr(9,3)!="401"){puts("password not set");return 1;}
  for(long i=0;i<N;i++){int k=R(10);
+  if(!R(20)){S l=R(3)?cmd():R(2)?mut(cmd()):rnd(R(200),R(2));for(char&c:l)if(c=='\n'||c=='\r')c=' ';g_ser3=l+(R(4)?"\n":"");hist.push_back("RS485 "+l);go(40);g_ser3.clear();} // whole message is processed before the next step
   if(k<3){g_in.push_back(R(3)?cmd():R(2)?mut(cmd()):rnd(R(1400),R(2)));hist.push_back("UDP "+g_in.back());g_udpfrom=IPAddress(192,168,50,R(3)?10:R(255));go(1);}
   else if(k==3){S m;m+=(char)R(256);m+=(char)R(256);m+=S(2,0);int l=R(2)?6:R(300);m+=(char)(l>>8);m+=(char)l;m+=(char)R(2);m+=(char)(R(6)?ch({"\1","\2","\3","\4","\5","\6","\x0f","\x10"})[0]:R(256));m+=(char)(R(5)?0:R(256));m+=(char)R(256);m+=(char)(R(5)?0:R(256));m+=(char)R(256);m+=rnd(R(280),0);g_tcp[1]=m;g_open[1]=1;go(1);g_open[1]=0;g_tcp[1].clear();}
   else{ // HTTP

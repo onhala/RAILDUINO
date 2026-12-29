@@ -25,7 +25,8 @@
      analog output:                  rail1 ao2 255                // 0-255 = 0-10V
      reset command:                  rail1 rst                    
    default scan cycles:
-     1wire cycle:                    30000 ms
+     1wire cycle:                    60000 ms    // 5000-60000 ms, it is set in the webserver; one step of the measurement
+                                                 // takes 2 s, so the real cycle is longer with more sensors
      heart beat cycle(only RS485):   60000 ms
      LAN check (gateway ping):       10000 ms    // Ethernet module re-initialized after 3 failed pings in a row
    watchdog: 8 s, the board restarts when the main loop gets stuck
@@ -86,7 +87,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.3"
+#define fwVer "LED 1.1 22122026.4"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -131,6 +132,7 @@ FirmwareUpdate update;           // update of the firmware over the web
 word pausedOutputs[anaOutFirstByte + 12]; // outputs requested by the master during the pause
 
 #define EEPROM_MODBUSON 1        // 1 = MODBUS TCP enabled
+#define EEPROM_1WIRECYCLE 10     // unsigned long, same as in FW 2.1
 #define EEPROM_DESCRIPTION 91
 #define EEPROM_LED_NAMES 200     // 16 x 41 bytes
 #define EEPROM_AO_NAMES 856      // 12 x 41 bytes
@@ -142,8 +144,10 @@ bool modbusTcpOn = false;
 byte testLed = 0;                // 1-16, 0 = off
 unsigned long testLedStart = 0;
 
-#define oneWireCycle 60000
-#define oneWireSubCycle 5000
+#define oneWireCycleMin 5000
+#define oneWireCycleMax 60000
+unsigned long oneWireCycle = 60000; // cycle of 1-Wire sensors (ms)
+#define oneWireSubCycle 2000     // one step of the measurement (ms), same as in FW 2.1
 #define heartBeatCycle 60000
 #define statusLedTimeOn 50
 #define statusLedTimeOff 990
@@ -152,6 +156,8 @@ unsigned long testLedStart = 0;
 #define commLedTimeOff 50
 #define debouncingTime 5
 #define serial3TxControl 16
+#define rs485MaxMsgLen 64        // max. length of text message received from RS485
+#define rs485Silence 25          // message without line ending is processed after this silence (ms)
 
 #define NUM_LEDS 1
 #define numOfLEDControllers 16
@@ -170,8 +176,6 @@ int boardAddress = 0;
 int ethOn = 0;
 int rtuOn = 0;
 long baudRate = 115200;
-int serial3TxDelay = 10;
-int serial3TimeOut = 20;
 bool ticTac = 0;
 
 String boardAddressStr;
@@ -242,6 +246,7 @@ byte oneWireAddr[8];
 #define maxSensors 10
 byte readstage = 0, resolution = 11;
 byte sensors[maxSensors][8], DS2438count[2], DS18B20count[2];
+bool moreSensors[2];             // more than maxSensors on the bus
 byte sensors2438[2][maxSensors][8], sensors18B20[2][maxSensors][8];
 float tempDS2438_1, tempDS2438_2;
 float voltDS2438_1, voltDS2438_2;
@@ -322,11 +327,7 @@ void setup() {
     if (!digitalRead(dipSwitchPins[5]))  { rtuOn = 1; dbgln("485 RTU ON ");} else { rtuOn = 0; dbgln("485 RTU OFF");}
     
     dbg(baudRate);
-    dbg(" Bd, Tx Delay: ");
-    dbg(serial3TxDelay);
-    dbg(" ms, Timeout: ");
-    dbg(serial3TimeOut);
-    dbgln(" ms");
+    dbgln(" Bd");
             
     boardAddressStr = String(boardAddress);  
     boardAddressRailStr = railStr + String(boardAddress);
@@ -334,6 +335,9 @@ void setup() {
     security.begin(EEPROM_SECURITY);
     Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip) && !debug.paused(); };
     modbusTcpOn = EEPROM.read(EEPROM_MODBUSON) == 1;
+    unsigned long savedCycle;
+    EEPROM.get(EEPROM_1WIRECYCLE, savedCycle);
+    if (savedCycle >= oneWireCycleMin && savedCycle <= oneWireCycleMax) oneWireCycle = savedCycle; // erased EEPROM = default
 
     if (ethOn) {
       mac[5] = (0xED + boardAddress);
@@ -365,7 +369,6 @@ void setup() {
 
 
     Serial3.begin(baudRate);
-    Serial3.setTimeout(serial3TimeOut);
     pinMode(serial3TxControl, OUTPUT);
     digitalWrite(serial3TxControl, 0);
 
@@ -674,6 +677,8 @@ void lookUpSensors(){
       }
       j++;
     }
+    moreSensors[i] = j == maxSensors && ds[i].search(oneWireAddr);
+    if (moreSensors[i]) debug.event(F("more than 10 1-Wire sensors, the rest is ignored"));
     DS2438count[i] = k;
     DS18B20count[i] = m;
     dbgln("1-wire bus " + String(i+1) + " DS2438 sensors found: " + String(DS2438count[i]) + ", DS18B20 sensors found: " + String(DS18B20count[i]));
@@ -874,7 +879,7 @@ void sendMsg(String message) {
     if (!rtuOn) {
     digitalWrite(serial3TxControl, HIGH);     
     Serial3.print(message + "\n");
-    delay(serial3TxDelay);    
+    Serial3.flush(); // wait until the last byte is sent, then release the bus
     digitalWrite(serial3TxControl, LOW);
     }
      
@@ -959,6 +964,7 @@ $('desc').value=d.desc;$('modbus').checked=d.modbus==1;built=true;}
 function updateStatus(){return fetch('/status').then(r=>r.json()).then(d=>{secUpdate(d);if(!built)build(d);
 $('paused').textContent=d.pause?'Miniserver is paused on the Debug page, '+Math.ceil(d.pause/60)+' min left':'';
 $('info').textContent='rail'+d.addr+' | IP '+d.ip+' | gateway '+d.gw+' | MAC '+d.mac+' | firmware '+d.ver+' | running '+Math.floor(d.up/86400)+' d '+Math.floor(d.up%86400/3600)+' h '+Math.floor(d.up%3600/60)+' min';
+$('more').textContent=d.more.map((m,i)=>m?'More than 10 sensors on 1-Wire bus '+(i+1)+', the rest is ignored. ':'').join('');set('cycle',d.cycle);
 d.led.forEach((l,i)=>{let n=i+1;set('c'+n,hex(l));set('d'+n,l[3]);set('b'+n,l[4]);});
 d.ao.forEach((v,i)=>{let n=i+1;set('a'+n,v);$('v'+n).textContent=v+' ('+(v/25.5).toFixed(1)+'\u00a0V)';});
 let s=$('sens');s.textContent='';d.sensors.forEach(x=>{let r=el(s,'tr',{className:x.err?'err':''});
@@ -967,7 +973,7 @@ let u=x.vad!==undefined;let h=Math.min(100,Math.max(0,-12.5+25*x.vad));
 });}
 document.addEventListener('DOMContentLoaded',()=>{updateStatus();setInterval(updateStatus,3000);});
 </script></head><body><div class="container"><div class="top"><input type="button" value="Debug" onclick="location.href='/debug'"> <input type="button" value="Update" onclick="location.href='/update'"> <input type="button" value="Reboot" onclick="reboot()"></div>
-<h2>Railduino LED</h2><p id="info"></p><p id="paused" class="err"></p>
+<h2>Railduino LED</h2><p id="info"></p><p id="paused" class="err"></p><p id="more" class="err"></p>
 )=====";
 
 const char pageBody[] PROGMEM = R"=====(
@@ -976,6 +982,7 @@ const char pageBody[] PROGMEM = R"=====(
 <td><h3>Analog outputs</h3><table id="aos"></table></td></tr></table><br>
 <table class="outer"><tr><td><h3>1-Wire sensors</h3><table cellspacing="6"><tr><td>Bus</td><td>ID</td><td>Temperature</td><td>Humidity</td><td>Light</td><td></td></tr><tbody id="sens"></tbody></table></td></tr></table><br>
 <table class="outer"><tr><td><h3>Settings</h3><table class="other-settings-table"><tr><td>Description</td><td><input class="name" id="desc" maxlength="30" onchange="cmd('desc='+enc(this.value))"></td></tr>
+<tr><td>1-Wire cycle</td><td><input type="number" id="cycle" min="5000" max="60000" step="1000" onchange="cmd('oneWireCycle='+this.value)"> ms (5000-60000)</td></tr>
 <tr><td>Modbus TCP (port 502)</td><td><input type="checkbox" id="modbus" onchange="cmd('modbus='+(this.checked?1:0))"> applied after reboot</td></tr></table></td></tr></table><br>
 </div></body></html>
 )=====";
@@ -1069,7 +1076,9 @@ void sendStatus(BufferedClient& client) {
   client.print(F("\",\"ver\":\"")); client.print(F(fwVer));
   client.print(F("\",\"up\":")); client.print(millis() / 1000);
   client.print(F(",\"modbus\":")); client.print(EEPROM.read(EEPROM_MODBUSON) == 1 ? 1 : 0);
-  client.print(F(",\"desc\":")); printText(client, EEPROM_DESCRIPTION);
+  client.print(F(",\"cycle\":")); client.print(oneWireCycle);
+  client.print(F(",\"more\":[")); client.print(moreSensors[0] ? 1 : 0); client.print(','); client.print(moreSensors[1] ? 1 : 0);
+  client.print(F("],\"desc\":")); printText(client, EEPROM_DESCRIPTION);
   client.print(F(",\"led\":["));
   for (byte i = 0; i < numOfLEDControllers; i++) {
     client.print(i ? F(",[") : F("["));
@@ -1138,6 +1147,11 @@ void handleWebCommand(BufferedClient& client, const String& request) {
   } else if ((v = urlNumber(request, F("modbus"), 0, 1)) >= 0) {
     EEPROM.update(EEPROM_MODBUSON, v);
     ok = true;
+  } else if ((v = urlNumber(request, F("oneWireCycle"), oneWireCycleMin, oneWireCycleMax)) > 0) {
+    oneWireCycle = v;
+    EEPROM.put(EEPROM_1WIRECYCLE, oneWireCycle);
+    oneWireTimer.sleep(oneWireCycle);
+    ok = true;
   } else if (urlParam(request, F("desc"), text)) {
     saveText(EEPROM_DESCRIPTION, text);
     ok = true;
@@ -1182,21 +1196,41 @@ void handleWebServer() {
 IPAddress commandIP;             // source of the last received command, 0.0.0.0 = RS485
 bool commandFromWeb = false;     // test command from the debug page
 
+// Text messages from RS485 line by line without waiting for the rest of the message, overlong lines are discarded
+// (same rules as FW 2.1). Returns true with a command for this module, without the module name.
+bool receiveRS485(String *cmd) {
+    static char line[rs485MaxMsgLen + 1];
+    static byte len = 0;
+    static bool overflow = false;
+    static unsigned long lastCharTime = 0;
+    bool complete = false;
+    while (!complete && Serial3.available() > 0) {
+        char c = Serial3.read();
+        lastCharTime = millis();
+        if (c == '\n' || c == '\r') complete = true;
+        else if (len < rs485MaxMsgLen) line[len++] = c;
+        else overflow = true;
+    }
+    if (!complete && (len > 0 || overflow) && millis() - lastCharTime > rs485Silence) complete = true;
+    if (!complete) return false;
+    bool valid = len > 0 && !overflow;
+    line[len] = 0;
+    len = 0;
+    overflow = false;
+    const char* msg = line;
+    while (*msg == ' ') msg++;
+    if (!valid || !isForThisModule(msg)) return false;
+    *cmd = String(msg + boardAddressRailStr.length());
+    cmd->trim();
+    return true;
+}
+
 boolean receivePacket(String *cmd) {
     commandIP = IPAddress(0, 0, 0, 0);
     commandFromWeb = debug.takeTestCommand(cmd);
     if (commandFromWeb) return true;
 
-    if (!rtuOn) {
-      while (Serial3.available() > 0) {    
-        *cmd = Serial3.readStringUntil('\n'); 
-        if (isForThisModule(cmd->c_str())) {
-          *cmd = cmd->substring(boardAddressRailStr.length());
-          cmd->trim();
-          return true;
-        }   
-      }   
-    }
+    if (!rtuOn && receiveRS485(cmd)) return true;
     
     if (ethOn) {
       int packetSize = udpRecv.parsePacket();

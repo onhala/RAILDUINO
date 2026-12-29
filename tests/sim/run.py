@@ -3,13 +3,14 @@
 
   python3 run.py build                    přeloží firmwary (i zkušební verzi) a simulátor
   python3 run.py scenarios                hesla, filtr IP, ladění, zmizelý klient, první start, výpadek routeru
+  python3 run.py led_extra                jen LED deska: RS485, interval 1-Wire, víc než 10 čidel (je i ve scenarios)
   python3 run.py bench relay rychly       testy ze složky ../bench proti simulované desce (relay|led, rychly|rozsireny)
   python3 run.py cuts                     výpadky proudu při aktualizaci
   python3 run.py soak relay 60            dlouhý běh, 60 s simulovaného času (relay|led)
   python3 run.py fuzz 40000 1             náhodné vstupy s kontrolou paměti (počet kroků, semínko)
   python3 run.py release                  zkopíruje přeložené firmwary do ../bench/firmware
 """
-import os, random, re, shutil, struct, subprocess, sys, zlib
+import json, os, random, re, shutil, struct, subprocess, sys, zlib
 from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE)); OUT = os.path.join(HERE, 'out')
 HW = os.environ.get('ARDUINO_HW', '/usr/share/arduino/hardware')
@@ -91,6 +92,30 @@ def scenarios():
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         for n, k, ok, got, rs in ex.map(one, jobs):
             bad += not ok; print('OK   ' if ok else 'CHYBA', n, k, '' if ok else f'odpovědi {got}, restarty {rs}', flush=True)
+    return bad + led_extra()
+
+
+def led_extra():
+    """LED deska: příkazy po RS485, interval 1-Wire uložený přes restart, víc než 10 čidel na sběrnici"""
+    def status(name, i): return json.loads(open(out('run', name, f'http{i:02d}.out'), 'rb').read().split(b'\r\n\r\n', 1)[1])
+    def run(name, ms, **env): return simulate('led', name, os.path.join(HERE, 'scenarios', name + '.txt'), ms, env=env)
+    bad = 0
+    def check(text, ok):
+        nonlocal bad
+        bad += not ok; print('OK   ' if ok else 'CHYBA', 'led:', text, flush=True)
+    with ThreadPoolExecutor(2) as ex:
+        a = ex.submit(run, 'rs485_led', 71000, OWD='led'); b = ex.submit(run, 'many_sensors_led', 6000, OWMANY='1'); a, b = a.result(), b.result()
+    s = status('rs485_led', 1)
+    check('příkazy po RS485', s['ao'][:7] == [11, 22, 0, 0, 55, 0, 77] and s['led'][11] == [3, 2, 1, 40, 1234])
+    check('dlouhé a cizí zprávy se zahodí', s['ao'][2:4] == [0, 0] and s['ao'][5] == 0)
+    check('čidla se posílají i na RS485', len(re.findall(r"RS485 'rail3 1w[12] ", a)) >= 3)
+    check('interval 1-Wire: výchozí, změna, uložení', s['cycle'] == 60000 and status('rs485_led', 4)['cycle'] == 30000 and status('rs485_led', 6)['cycle'] == 30000)
+    check('interval mimo rozsah se odmítne', re.findall(r'<- HTTP/1\.1 (\d+)', a)[2:4] == ['200', '400'])
+    t = [float(x) for x in re.findall(r"^\s*([\d.]+)  TX .*'rail3 1w1 26", a, re.M)]
+    check(f'čidla v nastaveném intervalu {t}', any(abs(y - x - 30000) < 500 for x, y in zip(t, t[1:])))
+    m = status('many_sensors_led', 0)
+    check('11 čidel: 10 se čte, upozornění', m['more'] == [1, 0] and sum(x['bus'] == 1 for x in m['sensors']) == 10)
+    check('bez chyb paměti a pádů', all('!!!' not in o and 'CRASH' not in o and 'END' in o for o in (a, b)))
     return bad
 
 
@@ -149,6 +174,7 @@ if __name__ == '__main__':
     a = sys.argv[1:] or ['-h']
     if a[0] == 'build': build()
     elif a[0] == 'scenarios': sys.exit(scenarios())
+    elif a[0] == 'led_extra': sys.exit(led_extra())
     elif a[0] == 'cuts': sys.exit(cuts())
     elif a[0] == 'soak': sys.exit(soak(*a[1:]))
     elif a[0] == 'release': release()

@@ -17,7 +17,7 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 | Příkaz | Co ověří | Trvá |
 |---|---|---|
 | `build` | překlad obou firmwarů, velikost, rozložení paměti | 2 min |
-| `scenarios` | hesla, filtr IP, ladění, zmizelý prohlížeč, první start, výpadek routeru | 6 min |
+| `scenarios` | hesla, filtr IP, ladění, zmizelý prohlížeč, první start, výpadek routeru, na LED desce RS485 a interval čidel | 7 min |
 | `bench relay rychly` | program ze složky `../bench` proti simulované desce | 15 min |
 | `cuts` | výpadky proudu během aktualizace: začátek, konec a náhodná místa mezi nimi | 30 min |
 | `soak relay 60` | náhodný provoz, zrychlený čas, kontrola paměti a stavu výstupů | 5 min |
@@ -32,7 +32,7 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 
 - `board.c`: deska a její okolí. Parametry: firmware, DIP adresa, konec v ms, EEPROM nebo `-`, `0`, scénář, `0`, port webu.
 - `soak.c`: dlouhý běh. Čas se posouvá skoky, takže projde i přetečení `millis()` po 50 dnech.
-- `scenarios/`: na řádku čas v ms, událost a její parametry (`udp`, `di`, `req` s hlavičkami za `|`, `noping`, `dhcp` …).
+- `scenarios/`: na řádku čas v ms, událost a její parametry (`udp`, `di`, `req` s hlavičkami za `|`, `noping`, `dhcp`, `rs` = příkaz po RS485 …).
 - `host/`: firmware přeložený pro počítač.
 
 ## Co simulátor neumí

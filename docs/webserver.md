@@ -105,4 +105,4 @@ The page **/update** (button Update) installs a new firmware over the network. N
 After a power failure during the installation it continues after start. The only exception is a failure exactly while the first page of flash is being rewritten (about 18 ms of the whole installation), then the firmware has to be uploaded over USB. A firmware which does not start has to be replaced over USB.
 
 !!! info "LED module"
-	The LED module has the same pages for password, debugging and update. Its main page controls 16 LED outputs (color, dimming, breathing), 12 analog outputs and shows 1-wire sensors. Modbus TCP is off by default and can be enabled there.
+	The LED module has the same pages for password, debugging and update. Its main page controls 16 LED outputs (color, dimming, breathing), 12 analog outputs and shows 1-wire sensors. Modbus TCP is off by default and can be enabled there. The 1-wire Cycle is 5-60 s, default 60 s; with more sensors the real cycle is longer, one step of the measurement takes 2 s. A warning is shown when there are more than 10 sensors on one bus, the rest is ignored.

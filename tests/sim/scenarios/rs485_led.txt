@@ -1,0 +1,17 @@
+2500 req /password|X-Railduino: 1|X-New: VGFqbmUtSGVzbG8gMQ==
+3000 rs rail3 ao1 11
+3100 rs rail3 ao2 22~
+3200 rs rail3 ao3 33 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+3300 rs rail13 ao4 44
+3400 rs rail3 ao5 55
+3450 rs rail4 ao6 66
+3500 rs rail3 ao7 77
+3550 rs rail3 led12 rgb 001002003
+3600 rs rail3 led12 dim 40
+3650 rs rail3 led12 blk 1234
+4000 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+4300 req /command?oneWireCycle=30000|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+4500 req /command?oneWireCycle=4999|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+4700 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+67500 req /reboot|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+70500 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
