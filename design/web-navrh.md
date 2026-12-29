@@ -87,6 +87,7 @@ Nástroj pro toho, kdo desku zprovozňuje a pak s ní pracuje v Loxonu. Není to
 - **Chyba v instalaci.** `copier.c` nastaví adresu mazání jen před prvním pokusem, zavaděč ji po zápisu zvýší. Opakovaný pokus by smazal sousední stránku. Opravit i v reléovém firmwaru.
 - **Možná cesta bez přerušení:** nechat zavaděč dokončit příkaz a odejít jeho vlastním skokem do aplikace, kde by řízení převzala stránka se skoky na `0x20000`. Je to jen nápad, nejdřív ověřit v rozboru, simulátoru se zámkem a pak na stole.
 - Starý zavaděč z roku 2013: zápis stránky od `0x3F89E`, data `Y+11`, adresa zápisu `Y+0x120`, mazání `Y+0x132`, rámec aspoň `0x13A` bajtů.
+- **Výměna zavaděče se dělat nebude** (rozhodnuto 29. 12. 2026): vyžadovala by ISP programátor a fyzický zásah do každé desky. Když se nepotvrdí cesta bez přerušení, zůstane nahrávání přes USB.
 - **Když to deska neumí,** web to řekne hned, bez zkušebního zápisu: „Tahle deska neumí aktualizaci přes web, použij USB.“
 
 ## Jak se pozná, že je hotovo
