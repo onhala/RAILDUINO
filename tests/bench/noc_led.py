@@ -32,6 +32,7 @@ class Night:
         s.expect_restart = 0; s.health = []; s.lost_contact = 0; s.silent = False; s.reading = threading.Lock(); s.missed = 0; s.sent = 0; s.stopping = False
         s.pwfile = os.path.join(a.slozka, 'heslo'); s.logf = open(os.path.join(a.slozka, 'prubeh.log'), 'a', buffering=1); s.raw = open(os.path.join(a.slozka, 'zaznam.jsonl'), 'a', buffering=1)
         s.dump = open(os.path.join(a.slozka, 'vypis.tsv'), 'a', buffering=1); s.net = open(os.path.join(a.slozka, 'zpravy.tsv'), 'a', buffering=1)
+        if os.path.exists(s.pwfile): s.auth = 'Basic ' + base64.b64encode(b'admin:' + open(s.pwfile, 'rb').read().strip()).decode()   # deska už heslo z minula má
         threading.Thread(target=s.listen, daemon=True).start()
 
     # ------------------------------------------------------------ výpis
