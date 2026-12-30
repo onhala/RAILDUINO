@@ -66,21 +66,26 @@ static const uint32_t shaK[64] PROGMEM = {
 
 static uint32_t rotr(uint32_t x, uint8_t n) { return (x >> n) | (x << (32 - n)); }
 
-// Hash of a message of up to 55 bytes (one block) - enough for hash + salt or password + salt
-static void sha256Short(const byte* msg, byte len, byte* out) {
-  uint32_t w[16];
-  uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-  uint32_t s[8];
-  for (byte i = 0; i < 16; i++) {
-    w[i] = 0;
-    for (byte j = 0; j < 4; j++) {
-      byte p = i * 4 + j;
-      w[i] = (w[i] << 8) | (p < len ? msg[p] : (p == len ? 0x80 : 0));
-    }
+static const uint32_t shaH[8] PROGMEM = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+
+// The hash is computed in short steps, so that commands do not wait for a login. The first message is salt + text (up to
+// 47 bytes), then SEC_HASH_ROUNDS times hash + salt. The result is in x.s.
+static void shaLoad(Sha& x, const byte* salt, const byte* text, byte len) {
+  memset(x.w, 0, sizeof(x.w));
+  for (byte i = 0; i <= len + 8; i++) {
+    byte b = i < 8 ? salt[i] : i < len + 8 ? text[i - 8] : 0x80;
+    x.w[i / 4] |= (uint32_t)b << (24 - 8 * (i % 4));
   }
-  w[15] = (uint32_t)len * 8;
-  memcpy(s, h, sizeof(s));
-  for (byte i = 0; i < 64; i++) {
+  x.w[15] = (len + 8) * 8;
+  memcpy_P(x.s, shaH, sizeof(x.s));
+}
+
+static byte shaByte(const Sha& x, byte i) { return x.s[i / 4] >> (24 - 8 * (i % 4)); }
+
+// One quarter of a block, about 3 ms
+static void shaPart(Sha& x, byte part) {
+  uint32_t* w = x.w; uint32_t* s = x.s;
+  for (byte i = part * 16; i < part * 16 + 16; i++) {
     if (i >= 16) {
       uint32_t a = w[(i + 1) & 15], b = w[(i + 14) & 15];
       w[i & 15] += (rotr(a, 7) ^ rotr(a, 18) ^ (a >> 3)) + w[(i + 9) & 15] + (rotr(b, 17) ^ rotr(b, 19) ^ (b >> 10));
@@ -91,10 +96,7 @@ static void sha256Short(const byte* msg, byte len, byte* out) {
     s[4] += t1;
     s[0] = t1 + t2;
   }
-  for (byte i = 0; i < 8; i++) {
-    h[i] += s[i];
-    for (byte j = 0; j < 4; j++) out[i * 4 + j] = h[i] >> (24 - 8 * j);
-  }
+  if (part == 3) for (byte i = 0; i < 8; i++) s[i] += pgm_read_dword(&shaH[i]);
 }
 
 // ---------------------------------------------------------------- helpers
@@ -149,7 +151,7 @@ static bool headerValue(const char* line, PGM_P name, char* out) {
 static void sendHeader(Print& client, const __FlashStringHelper* status) {
   client.print(F("HTTP/1.1 "));
   client.println(status);
-  client.println(F("Content-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close"));
+  client.println(F("Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close"));
 }
 
 // ---------------------------------------------------------------- settings
@@ -171,30 +173,31 @@ void WebSecurity::begin(int eepromAddr) {
   acceptedAuth[0] = 0;
 }
 
-void WebSecurity::computeHash(const char* password, byte* out) {
-  byte msg[40];
-  byte len = strlen(password);
-  memcpy(msg, salt, 8);
-  memcpy(msg + 8, password, len);
-  sha256Short(msg, 8 + len, out);
-  for (byte i = 0; i < SEC_HASH_ROUNDS; i++) {
-    memcpy(msg, out, 32);
-    memcpy(msg + 32, salt, 8);
-    sha256Short(msg, 40, out);
+// n = number of finished steps, returns false after the last one
+bool WebSecurity::hashStep(Sha& x, byte& n) {
+  shaPart(x, n & 3);
+  if (++n == 4 * (SEC_HASH_ROUNDS + 1)) return false;
+  if ((n & 3) == 0) {
+    memcpy(x.w, x.s, 32);
+    memset(x.w + 8, 0, 32);
+    for (byte i = 0; i < 8; i++) x.w[8 + i / 4] |= (uint32_t)salt[i] << (24 - 8 * (i % 4));
+    x.w[10] = 0x80000000UL;
+    x.w[15] = 40 * 8;
+    memcpy_P(x.s, shaH, sizeof(x.s));
   }
+  return true;
 }
 
 void WebSecurity::savePassword(const char* password) {
   // New salt from the previous one and the time of the change
-  byte seed[16], mixed[32];
-  memcpy(seed, salt, 8);
-  uint32_t t = micros();
-  memcpy(seed + 8, &t, 4);
-  t = millis() ^ ((uint32_t)TCNT1 << 16);
-  memcpy(seed + 12, &t, 4);
-  sha256Short(seed, 16, mixed);
-  memcpy(salt, mixed, 8);
-  computeHash(password, hash);
+  Sha x;
+  uint32_t seed[2] = {micros(), millis() ^ ((uint32_t)TCNT1 << 16)};
+  shaLoad(x, salt, (byte*)seed, 8);
+  for (byte i = 0; i < 4; i++) shaPart(x, i);
+  for (byte i = 0; i < 8; i++) salt[i] = shaByte(x, i);
+  shaLoad(x, salt, (const byte*)password, strlen(password));
+  for (byte n = 0; hashStep(x, n);) ;
+  for (byte i = 0; i < 32; i++) hash[i] = shaByte(x, i);
   byte rec[40];
   memcpy(rec, salt, 8);
   memcpy(rec + 8, hash, 32);
@@ -242,26 +245,37 @@ bool WebSecurity::locked() {
   return false;
 }
 
-// b64 = base64 of "admin:password"
-bool WebSecurity::verify(const char* b64) {
-  if (!b64[0]) return false; // no password was sent (first request of a browser, monitoring) - not an attempt to guess it
-  if (acceptedAuth[0] && strcmp(b64, acceptedAuth) == 0) return true;
-  if (locked()) return false;
-  char plain[6 + WEB_PASS_MAX + 1];
-  byte h[32], diff = 1;
-  if (b64Decode(b64, plain, sizeof(plain)) && strncmp_P(plain, PSTR("admin:"), 6) == 0) {
-    computeHash(plain + 6, h);
-    diff = 0;
-    for (byte i = 0; i < 32; i++) diff |= h[i] ^ hash[i];
+// Checks b64 = base64 of "admin:password" in steps, n starts from 0. Returns true if it has to be called again.
+// After the last step b64 is equal to acceptedAuth or empty.
+bool WebSecurity::verifyStep(char* b64, Sha& x, byte& n) {
+  if (n == 0) {
+    if (!b64[0]) return false; // no password was sent (first request of a browser, monitoring) - not an attempt to guess it
+    if (strcmp(b64, acceptedAuth) == 0) return false;
+    if (locked()) { b64[0] = 0; return false; }
+    char plain[6 + WEB_PASS_MAX + 1];
+    bool ok = b64Decode(b64, plain, sizeof(plain)) && strncmp_P(plain, PSTR("admin:"), 6) == 0;
+    if (ok) shaLoad(x, salt, (byte*)plain + 6, strlen(plain + 6));
+    memset(plain, 0, sizeof(plain));
+    if (ok) { hashStep(x, n); return true; }
+  } else {
+    if (hashStep(x, n)) return true;
+    byte diff = 0;
+    for (byte i = 0; i < 32; i++) diff |= shaByte(x, i) ^ hash[i];
+    if (diff == 0) {
+      strcpy(acceptedAuth, b64);
+      wrongPasswords = 0;
+      return false;
+    }
   }
-  memset(plain, 0, sizeof(plain));
-  if (diff == 0) {
-    strcpy(acceptedAuth, b64);
-    wrongPasswords = 0;
-    return true;
-  }
+  b64[0] = 0;
   if (++wrongPasswords >= SEC_MAX_WRONG) lockedSince = millis();
   return false;
+}
+
+bool WebSecurity::verify(char* b64) {
+  Sha x;
+  for (byte n = 0; verifyStep(b64, x, n);) ;
+  return b64[0] != 0;
 }
 
 void WebSecurity::reply(Print& client, const __FlashStringHelper* status, const __FlashStringHelper* code, const __FlashStringHelper* text) {
@@ -340,10 +354,6 @@ bool WebSecurity::readRequest(BufferedClient& client, String& request) {
   return false;
 }
 
-bool WebSecurity::computesHash(const String& request) {
-  return request.indexOf(F("GET /password")) != -1 || (passSet && authHeader[0] && strcmp(authHeader, acceptedAuth) != 0);
-}
-
 bool WebSecurity::authorize(Print& client, const String& request) {
   bool password = request.indexOf(F("GET /password")) != -1;
   bool security = request.indexOf(F("GET /security?")) != -1;
@@ -354,7 +364,8 @@ bool WebSecurity::authorize(Print& client, const String& request) {
 
   if (passSet && !verify(authHeader)) {
     if (locked()) {
-      reply(client, F("429 Too Many Requests"), F("pwLocked"), F("Too many wrong passwords, wait 30 seconds."));
+      // Shown by the browser itself when the page is not open yet, it tries again when the lock is over
+      reply(client, F("429 Too Many Requests\r\nRefresh: 31"), F("pwLocked"), F("Špatné heslo 5x po sobě. Počkej 30 s, stránka se pak načte sama a půjde se přihlásit.\r\nToo many wrong passwords. Wait 30 s, then the page loads by itself and you can log in."));
     } else {
       sendHeader(client, F("401 Unauthorized"));
       client.println(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));

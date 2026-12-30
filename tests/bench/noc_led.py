@@ -4,7 +4,7 @@
   python3 noc_led.py --ip ADRESA_DESKY --hodiny 8 --slozka vysledky
   python3 noc_led.py --ip ADRESA_DESKY --zkouska          zkrácený průchod všech částí, asi 6 minut
 
-Pouští se jen na desku na stole: adresa 14 nebo 15 a LED firmware od 22122026.6. Před každou částí se to znovu ověří.
+Pouští se jen na desku na stole: adresa 14 nebo 15 a LED firmware od 22122026.7. Před každou částí se to znovu ověří.
 Konec předem: Ctrl+C, SIGTERM nebo soubor STOP ve složce s výsledky. Na konci vždy vypne výstupy.
 Výsledky ve složce: souhrn.md (průběžně) a prubeh.log pro čtení, surová data pro další vývoj:
   zaznam.jsonl   měření částí, stav desky /status před každou částí a diagnostika /health po 15 s
@@ -15,8 +15,8 @@ Při částech „Web zavřený“ a „Klid“ se deska schválně nečte, jina
 import argparse, base64, http.client, json, os, random, re, secrets, signal, socket, sys, threading, time
 
 ALLOWED = {14, 15}
-MIN_VER = 22122026.6
-LOOP_MAX, WEB_MAX, RAM_MIN = 250, 12, 200      # ms, ms, B
+MIN_VER = 22122026.7
+LOOP_MAX, WEB_MAX, RAM_MIN = 250, 12, 350      # ms, ms, B
 
 
 class Problem(Exception): pass
@@ -99,7 +99,7 @@ class Night:
         pw = secrets.token_urlsafe(12); f = os.open(s.pwfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(f, pw.encode()); os.close(f)
         c, _ = s.http('/password', own=True, auth=False, tries=2, headers={'X-New': base64.b64encode(pw.encode()).decode()})
         if c != 200: raise Stop(f'Heslo nejde nastavit ({c}).')
-        s.auth = 'Basic ' + base64.b64encode(b'admin:' + pw.encode()).decode(); s.say(f'Nastaveno zkušební heslo, je v souboru {s.pwfile}. Zruší se jen přes USB příkazem password reset.')
+        s.auth = 'Basic ' + base64.b64encode(b'admin:' + pw.encode()).decode(); s.say(f'Nastaveno zkušební heslo, je v souboru {s.pwfile}. Zruší ho 5 stisků resetu (smažou i ostatní nastavení) nebo příkaz password reset přes USB.')
     def off(s):
         for i in range(1, 13): s.cmd(f'ao{i} 0'); time.sleep(.03)
         for i in range(1, 17):
@@ -268,7 +268,7 @@ class Night:
     def p_max(s):
         """Hledá maximum desky. Ztráta tu není chyba, chyba je restart, zaseknutí nebo když se deska nevrátí do normálu"""
         safe, top, out, clean = 0, 0, [], True
-        for rate in (100, 200, 400, 800, 1600, 3200):
+        for rate in (100, 200, 250, 300, 350, 400, 800, 3200):
             t0 = time.time(); s.measured(lambda: s.pump(rate / s.k, s.sec(15)) and None, loss=1, loop=2000); r = s.last; done = r['provedeno'] / max(.1, time.time() - t0 - 1.5 * s.k) * s.k
             top = max(top, done); out.append(f'{rate}/s ztráta {100 * (r["odeslano"] - r["provedeno"]) / r["odeslano"]:.1f} % ({r["nejdelsi_pruchod"]} ms)')
             clean = clean and r['provedeno'] == r['odeslano']; safe = rate if clean else safe
@@ -324,6 +324,49 @@ class Night:
             if d['sweep'] != [0] or d['ao'][3] != 33: raise Problem(f'příkaz rozmítání neukončil: {d["sweep"]}, {d["ao"][3]}')
         finally: s.change('/command?sweep=0')
         return f'od {min(v)} do {max(v)}, příkaz ho ukončil; ' + r
+    def p_login(s):
+        """Přihlašování k webu nesmí zdržet příkazy: špatná hesla pořád dokola, po pěti zámek na 30 s, přihlášené okno funguje dál"""
+        wrong = {'Authorization': 'Basic ' + base64.b64encode(b'admin:spatne-heslo').decode()}; seen = {}
+        def work():
+            stop = threading.Event()
+            def f():
+                while not stop.is_set():
+                    try: c = s.http('/live', auth=False, headers=wrong)[0]
+                    except (OSError, http.client.HTTPException): c = 'bez_odpovedi'
+                    seen[c] = seen.get(c, 0) + 1; stop.wait(1)
+            t = threading.Thread(target=f, daemon=True); t.start()
+            try: s.pump(10 / s.k, s.sec(120))
+            finally: stop.set(); t.join(15 * s.k)
+        r = s.measured(work)
+        if not seen.get(401) or seen.get(200): raise Problem(f'špatné heslo: odpovědi {seen}')
+        if not s.a.zkouska and not seen.get(429): raise Problem(f'po pěti špatných heslech se přihlášení nezamklo: {seen}')
+        s.js('/live'); t = time.time()   # přihlášené okno funguje i při zámku, zámek se musí sám uvolnit
+        while not s.a.zkouska and s.http('/live', auth=False, tries=3)[0] != 401:
+            s.nap(2)
+            if time.time() - t > 45 * s.k: raise Problem('přihlášení zůstalo zamčené déle než 45 s')
+        return r + f', odpovědi na špatné heslo {seen}'
+    def p_scene(s):
+        """Scéna z Miniserveru: všech 28 výstupů najednou bez mezer, stav se porovná výstup po výstupu"""
+        def work():
+            for i in range(4 if s.a.zkouska else 40):
+                s.check_stop(); v = 1 + i * 7 % 90
+                for n in range(1, 17): s.cmd(f'led{n} dim {v}')
+                for n in range(1, 13): s.cmd(f'ao{n} {v + n}')
+                time.sleep(1.5 * s.k); d = s.js('/live'); bad = [f'led{n + 1}' for n in range(16) if d['led'][n][3] != v] + [f'ao{n + 1}' for n in range(12) if d['ao'][n] != v + n + 1]
+                if bad: raise Problem(f'scéna {i + 1}: neprovedlo se {", ".join(bad)}')
+        return s.measured(work)
+    def p_restart_load(s):
+        """Restart uprostřed provozu: příkazy, tři stránky a nezdvořilý klient, náhodný okamžik"""
+        out = []
+        for i in range(1 if s.a.zkouska else 4):
+            stop, stat = threading.Event(), {}; th = [threading.Thread(target=f, args=(stop, stat), daemon=True) for f in (s.browser, s.browser, s.rude)]
+            for t in th: t.start()
+            try: s.pump(30 / s.k, s.sec(random.uniform(5, 15))); out.append(s.restart('rst'))
+            finally:
+                stop.set()
+                for t in th: t.join(15 * s.k)
+        r = s.measured(lambda: s.pump(10 / s.k, s.sec(20)) and None)
+        return f'zpět za {", ".join(f"{t:.0f}" for t in out)} s; potom ' + r
     def p_garbage(s):
         a = s.js('/live')
         for c in ('ao99 1', 'ao0 1', 'ao1', 'led17 dim 5', 'led0 rgb 1', 'led1 xyz 1', '', 'x' * 900, '\0\1\2', 'ao1 -5', 'ao1 99999'): s.cmd(c); time.sleep(.05)
@@ -362,7 +405,7 @@ class Night:
     def sec(s, n): return min(n, 12) if s.a.zkouska else n
 
     PARTS = [('Web zavřený, 10 příkazů/s', 'p_closed'), ('Web otevřený, 10 příkazů/s', 'p_open'), ('Tři otevřené stránky', 'p_two'), ('Prázdná a rozbitá spojení', 'p_rude'), ('Rychlost provedení', 'p_lag'),
-             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Různý interval čidel', 'p_cycle'), ('Maximum desky', 'p_max'), ('Všechno naráz', 'p_storm'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Rozmítání napětí', 'p_sweep'), ('Nesmyslné příkazy', 'p_garbage'), ('Klid', 'p_quiet'), ('Restart po síti', 'p_restart'), ('Modbus TCP', 'p_modbus')]
+             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Různý interval čidel', 'p_cycle'), ('Maximum desky', 'p_max'), ('Všechno naráz', 'p_storm'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Rozmítání napětí', 'p_sweep'), ('Scéna všech výstupů', 'p_scene'), ('Nesmyslné příkazy', 'p_garbage'), ('Přihlašování', 'p_login'), ('Klid', 'p_quiet'), ('Restart po síti', 'p_restart'), ('Restart v provozu', 'p_restart_load'), ('Modbus TCP', 'p_modbus')]
 
     def part(s, name, f):
         s.check_stop(); s.say(f'── {name}'); t = time.time(); ev = len(s.events)

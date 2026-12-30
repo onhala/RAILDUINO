@@ -47,10 +47,12 @@ bool udpDataWaiting(uint16_t port);
 #define WEB_B64_MAX 52        // base64 of "admin:" + 30 characters + terminating zero
 #define WEB_SEC_EEPROM_SIZE 52
 
+struct Sha { uint32_t w[16], s[8]; }; // SHA-256 being computed
+
 // One line of a HTTP request being received
 struct RequestLine {
   unsigned int limit;   // longest first line, the rest is thrown away
-  char text[96];
+  union { char text[96]; Sha sha; };
   byte len;
   bool tooLong, first;
 };
@@ -75,7 +77,9 @@ class WebSecurity {
     void setPageTag(PGM_P tag) { pageTag = tag; }
     bool hasPage() { return samePage; }
     void reply(Print& client, const __FlashStringHelper* status, const __FlashStringHelper* code, const __FlashStringHelper* text);
-    bool computesHash(const String& request); // authorize() will compute the hash, which needs about 660 B of stack
+    // Checks the password of the request in steps of about 3 ms, returns true if it has to be called again (n starts from 0).
+    // Without it authorize() does the same at once in 250 ms.
+    bool loginStep(Sha& x, byte& n) { return passSet && verifyStep(authHeader, x, n); }
     // Checks the password and handles /password and /security. Returns true if the sketch should process the request.
     bool authorize(Print& client, const String& request);
 
@@ -112,8 +116,9 @@ class WebSecurity {
     bool samePage;
 
     bool locked();
-    bool verify(const char* b64);
-    void computeHash(const char* password, byte* out);
+    bool verify(char* b64);
+    bool verifyStep(char* b64, Sha& x, byte& n);
+    bool hashStep(Sha& x, byte& n);
     void savePassword(const char* password);
     void clearPassword();
     void saveMaster(IPAddress ip);

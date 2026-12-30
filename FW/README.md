@@ -66,6 +66,8 @@ LED deska od 22122026.6.
   - Vypnutí napájení a restart hlídačem (watchdog) se nepočítají. Hlídač se pozná podle toho, že před ním program nejméně 8 s neprošel hlavní smyčkou.
   - Každé otevření sériové linky přes USB desku také resetuje a počítá se jako stisk. Neotvírej ji pětkrát rychle za sebou.
 
+Od 22122026.7 web vysvětluje i čekání: během pomalého prvního načtení ukáže hlášku (česky i anglicky) a po 20 s to zkusí znovu. Po pěti špatných heslech řekne, že je přihlášení na 30 s zamčené, a stránku pak načte sám.
+
 Stránku komprimuje `build.py` programem 7-Zip, když je nainstalovaný. Bez něj je asi o 1 kB větší a firmware se nemusí vejít do limitu pro aktualizaci přes web.
 
 ## Než změníš firmware
@@ -75,6 +77,8 @@ Stránku komprimuje `build.py` programem 7-Zip, když je nainstalovaný. Bez ně
 - **Texty stránek** (`PROGMEM`) musí ležet v prvních 64 kB flash.
 - **Obsluha `WDT_vect`** v `RailduinoUpdate.cpp` a soubor `layout.h` se nesmí změnit. Používá je i kopírka ze staršího firmwaru.
 - Příkaz se vykonává na jednom místě, ve funkci `executeCommand`. Mění jen registry `Mb.MbData`, výstupy se nastaví v dalším průchodu `loop()`.
+- LED deska ověřuje heslo po krocích asi 3 ms, přihlášení k webu proto nezdrží příkazy a samo trvá asi 0,4 s. Jen uložení nového hesla ji zdrží asi o 0,25 s.
+- RAM je málo. Zprávy čidel se skládají rovnou do odesílacího bufferu, skládání přes `String` bralo přes 400 B.
 - Program nesmí nikde čekat déle než pár sekund. Watchdog desku po 8 s restartuje.
 
 ## Paměť EEPROM

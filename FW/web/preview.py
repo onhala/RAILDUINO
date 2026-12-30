@@ -25,7 +25,8 @@ class H(http.server.BaseHTTPRequestHandler):
         b = body.encode() if isinstance(body, str) else body
         self.send_response(code); self.send_header('Content-Type', kind); self.send_header('Content-Length', str(len(b)))
         for k, v in h.items(): self.send_header(k.replace('_', '-'), v)
-        self.end_headers(); self.wfile.write(b)
+        self.end_headers()
+        for i in range(0, len(b), 512 if mode == 'slow' else len(b) or 1): self.wfile.write(b[i:i + 512 if mode == 'slow' else None]); time.sleep(.05 if mode == 'slow' else 0)
     def do_GET(self):
         global mode, start, find, pause, sweep
         p, _, q = self.path.partition('?')
@@ -36,6 +37,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if mode == 'restart': mode = 'ok'; start = time.time()
         if mode == 'busy' and p == '/live': self.out(503, '', X_Code='busy'); return
         if mode == 'login': self.out(401); return
+        if mode == 'lim': self.out(429, '', X_Code='pwLocked'); return
         if p == '/live': self.out(200, json.dumps(live()))
         elif p == '/status': self.out(200, json.dumps({**S, **live()}))
         elif p == '/log': self.out(200, json.dumps(dict(now=9000, first=0, next=3, rows=[] if q != 'since=0' else [[0, 1000, '192.0.2.10', 24, 'rail15 led1 rgb 255', 0], [5, 2000, '', 40, 'rail15 1w1 26aaaa000001 23.44 2.31 0.021', 1], [6, 3000, '', 0, 'gateway does not answer ping', 2]])))

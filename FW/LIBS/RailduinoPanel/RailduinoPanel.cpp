@@ -1,7 +1,7 @@
 #include "RailduinoPanel.h"
 #include <utility/w5100.h>
 
-enum { READING, REPLYING, CLOSING };
+enum { READING, LOGIN, REPLYING, CLOSING };
 enum { K_NONE, K_IDLE, K_ENDING };     // kinds of connections with a time limit
 
 void Panel::begin(EthernetServer* s, uint16_t p, WebSecurity* sec, Handler h) {
@@ -29,7 +29,7 @@ void Panel::take(uint8_t s) {
   sending = false;
   used = 0;
   outLen = inPos = inLen = 0;
-  line.limit = 256;
+  line.limit = 180; // the longest one is /command?desc= with 40 encoded characters
   security->beginRequest(line, request);
 }
 
@@ -150,10 +150,15 @@ void Panel::loop() {
       if (!available() && (st == SnSR::CLOSE_WAIT || millis() - born > PANEL_IDLE_MAX)) drop();
       return;
     }
+    state = LOGIN;
+    loginNo = 0;
+    return;
+  }
+
+  if (state == LOGIN) { // the headers are stored, the memory of the last line is free
+    if (security->loginStep(line.sha, loginNo)) return;
     state = REPLYING;
-    // A long request and the hash do not fit into the memory together. The page never needs it, it starts with /status.
-    if (request.length() > 64 && security->computesHash(request)) security->reply(*this, F("400 Bad Request"), F("badValue"), F("Too long before the login."));
-    else if (security->authorize(*this, request)) handler(*this, request);
+    if (security->authorize(*this, request)) handler(*this, request);
     request = (const char*)NULL;
     flushOut();
     return;

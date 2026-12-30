@@ -10,8 +10,8 @@
 3560 rs rail3 led12 dim 40
 3700 rs rail3 led12 blk 1234
 4000 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
-4400 req /command?oneWireCycle=30000|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
-4500 req /command?oneWireCycle=4999|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
-4700 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+4700 req /command?oneWireCycle=30000|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+4900 req /command?oneWireCycle=4999|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+5100 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
 67500 req /reboot|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
 70500 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==

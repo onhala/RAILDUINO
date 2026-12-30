@@ -68,8 +68,8 @@ function board(){
 // kind: ok, wait (header only), check (first failure), off, pc, busy, rst, auth, back
 let kind='ok',kind0='',old=false,wasUp=0,back=null,lockTill=0,stopGame=null,frozen=false;
 const time=ms=>{const x=Math.max(0,Math.round(ms/1e3));return x<60?x+' s':x<3600?Math.floor(x/60)+' min '+x%60+' s':Math.floor(x/3600)+' h '+Math.floor(x%3600/60)+' min'};
-const HEAD={wait:'stWait',check:'stCheck',off:'stOff',pc:'stPc',busy:'stBusy',rst:'stRst',auth:'stAuth'};
-const RED=['off','pc','auth'];
+const HEAD={wait:'stWait',check:'stCheck',off:'stOff',pc:'stPc',busy:'stBusy',rst:'stRst',auth:'stAuth',lim:'stLim'};
+const RED=['off','pc','auth','lim'];
 function connected(){ // called after every reply
   if(kind=='off'||kind=='pc')back={ms:Date.now()-outage,restart:D.up<wasUp};
   wasUp=D.up;
@@ -88,7 +88,7 @@ function view(){
   const now=Date.now(),failed=tries>0;
   if(!failed)outage=last;
   const offline=navigator.onLine===false;
-  kind=updating?'ok':offline||why=='pc'?'pc':rebootAt&&now-rebootAt<6e4?'rst':why=='login'?'auth':why=='busy'?tries>1?'busy':'wait':failed?tries>1?'off':'check':asked&&now-asked>1e3?'wait':back?'back':'ok';
+  kind=updating?'ok':offline||why=='pc'?'pc':rebootAt&&now-rebootAt<6e4?'rst':why=='login'?'auth':why=='lim'?'lim':why=='busy'?tries>1?'busy':'wait':failed?tries>1?'off':'check':asked&&now-asked>1e3?'wait':back?'back':'ok';
   if(kind!='back'&&RED.includes(kind))back=null;
   const was=old,red=RED.includes(kind),card=!['ok','wait','check'].includes(kind),W=$('wait'),h0=W.offsetHeight;
   old=!['ok','wait','back'].includes(kind)&&(kind!='busy'||now-last>1e4);
@@ -114,7 +114,7 @@ function view(){
     $('wl').hidden=kind!='off'&&kind!='pc';
     $('again').textContent=t(kind=='back'?'close':kind=='auth'?'authB':'again');
     $('wn').textContent=kind=='back'||kind=='auth'?'':polling?t('trying'):t('retry',Math.max(1,Math.ceil((next-now)/1e3)));
-    $('wt').textContent=(why=='busy'?'HTTP 503':why=='login'?'HTTP 401':offline?'navigator.onLine = false':t('tNone'))+' · '+t('tTry',tries)+' · '+(D.ip||location.host);
+    $('wt').textContent=(why=='busy'?'HTTP 503':why=='login'?'HTTP 401':why=='lim'?'HTTP 429':offline?'navigator.onLine = false':t('tNone'))+' · '+t('tTry',tries)+' · '+(D.ip||location.host);
     $('wd').hidden=kind=='back';
   }
   const canPlay=kind=='off'||kind=='pc';
@@ -123,7 +123,7 @@ function view(){
   $('play').hidden=!canPlay||!!stopGame;
   const h1=W.offsetHeight,dh=h1-h0+(h1?h0?0:14:h0?-14:0);
   if(dh&&scrollY>40)scrollBy(0,dh); // the content does not jump under the finger
-  $('noPass').hidden=!built||kind=='auth'||!!D.passwordSet;
+  $('noPass').hidden=!built||kind=='auth'||kind=='lim'||!!D.passwordSet;
   const p=D.pause*1e3-(now-D.at),f=D.find*1e3-(now-D.at);
   $('paused').hidden=!(p>0);
   if(p>0)$('pt').textContent=t('pausedT',Math.floor(p/6e4),Math.floor(p%6e4/1e3));
@@ -167,6 +167,7 @@ function game(el){
 $('play').onclick=()=>{stopGame=game($('game'));$('play').hidden=true};
 
 // ---------------------------------------------------------------- start
+$('ld').remove();
 last=D.at=Date.now(); // the page itself came from the module
 show(location.pathname=='/debug'?'dbg':location.pathname=='/update'?'upd':'home');
 lang();

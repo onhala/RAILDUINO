@@ -121,7 +121,7 @@ Stejný test s otevřeným a zavřeným webem: žádné hlášení o routeru, ž
 
 `.5` se týká LED desky. Reléová má ve flash volných jen asi 5 kB, stejný web dostane později po samostatném rozboru.
 
-## Další verze (22122026.7)
+## Další verze (22122026.8)
 
 Zatím jen záměr, nic z toho není naprogramované.
 
@@ -131,10 +131,10 @@ Zatím jen záměr, nic z toho není naprogramované.
   - `hb` posílá LED deska jen se zapnutým Modbus RTU (DIP 6 ON). Jinak vysílá jen hodnoty čidel. Deska bez čidel tedy mlčí a pro seznam bude potřeba pravidelná zpráva vždy.
   - Broadcast neprojde mezi VLAN, seznam tedy ukáže jen desky ve stejné síti. Web to musí říct.
 - **Co je potřeba vyřešit předem:**
-  - Místo ve flash: `.6` má do limitu pro aktualizaci přes web jen asi 380 B, takže se musí nejdřív něco zmenšit.
+  - Místo ve flash: `.7` má do limitu pro aktualizaci přes web asi 1,9 kB.
   - Příjem: síťový čip má 4 spojení a všechna jsou rozdělená. Nabízí se přijímat stejným spojením, kterým deska vysílá. To si ale půjčuje i ping na router.
   - Zprávy cizích desek nesmějí zdržet příkazy ani zabrat paměť. Počet řádků musí být pevně omezený.
-- **Posouzení UX celého webu** (odloženo 29. 12. 2026, začít jím `.7`). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
+- **Posouzení UX celého webu** (odloženo 29. 12. 2026, začít jím `.8`). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
   1. Co je v dnešním webu moc dlouhé, zdvojené nebo na špatném místě, i na mobilu u rozvaděče.
   2. Nové rozdělení do záložek a pořadí částí. Žádná funkce nesmí zmizet.
   3. Kam dát seznam okolních desek, co má být v řádku a jak ukázat stavy: nic neslyším, deska mlčí, stejné číslo, jiná VLAN.

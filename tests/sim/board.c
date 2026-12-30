@@ -150,7 +150,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  {struct sockaddr_in q={0};q.sin_family=AF_INET;q.sin_addr.s_addr=htonl(0x7f000001);int up=getenv("UDPIN")?atoi(getenv("UDPIN")):0;if(up){q.sin_port=htons(up);bind(us,(void*)&q,sizeof q);fcntl(us,F_SETFL,O_NONBLOCK);q.sin_port=htons(up+1);bind(uc,(void*)&q,sizeof q);fcntl(uc,F_SETFL,O_NONBLOCK);}
   if(getenv("OWMANY"))for(int i=0;i<11;i++){char r[20];sprintf(r,"28%02x1122334455",i+1);owAdd(r,2,20+i,0,0);}
   if(getenv("LOOP"))loop_=1;if(getenv("OWD")){owAdd("28ff641e8216",strcmp(getenv("OWD"),"led")?0:1,21.5,0,0);owAdd("28a1b2c3d401",strcmp(getenv("OWD"),"led")?0:2,19.25,0,0);owAdd("26112233445500",strcmp(getenv("OWD"),"led")?0:2,22.75,2.51,0.01);}}
- const char*E_ADBG=getenv("ADBG");const char*E_PCS=getenv("PCS");const char*E_SNAP=getenv("SNAP");const char*E_SNAPEND=getenv("SNAPEND");const char*E_SPMLOG=getenv("SPMLOG");const char*E_STOPOK=getenv("STOPOK");const char*E_UDPIN=getenv("UDPIN");const char*E_VEC=getenv("VEC");
+ const char*E_ADBG=getenv("ADBG");const char*E_PCS=getenv("PCS");const char*E_SNAP=getenv("SNAP");const char*E_SNAPEND=getenv("SNAPEND");const char*E_SPMLOG=getenv("SPMLOG");const char*E_STOPOK=getenv("STOPOK");const char*E_UDPIN=getenv("UDPIN");const char*E_VEC=getenv("VEC");unsigned E_BRK=getenv("BRK")?strtoul(getenv("BRK"),0,16)&0xffff:0;
  while(ms()<end){
   if(bridge&&(++bt&4095)==0){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80)break;if(q<8){int f=lan?accept(lfd,0,0):-1;if(f>=0){bfd[q]=f;fcntl(f,F_SETFL,O_NONBLOCK);sr[q][3]=0x17;u8 pc[4]={192,168,50,50};memcpy(sr[q]+0x0c,pc,4);}}
    {u8 d[600];struct sockaddr_in f;socklen_t fl_=sizeof f;int n;static int UI=-1;if(UI<0)UI=E_UDPIN!=0;if(UI){while((n=recvfrom(us,d,600,0,(void*)&f,&fl_))>0){if(lan)for(q=0;q<8;q++)if(sr[q][3]==0x22&&g16(sr[q]+4)==44444&&(uint16_t)(rxw[q]-rxc[q])<1400)udpin(q,CIP,5000,d,n);}
@@ -167,6 +167,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
    else if(!strcmp(k,"vanish")){for(int q=0;q<8;q++)if(q==httpsock)vanish=q;printf("%9.1f  client vanished (sock %d)\n",ms(),vanish);}
    else if(!strcmp(k,"rs")){rsp=0;strcpy(rss,a);int l=strlen(rss);if(l&&rss[l-1]=='~')rss[l-1]=0;else strcat(rss,"\n");printf("%9.1f  RS485 IN '%s'\n",ms(),a);} // ~ at the end = no line ending
+   else if(!strcmp(k,"part")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);u8 d[900];memset(d,'x',sizeof d);memcpy(d,"GET /",5);push(q,d,atoi(a));printf("%9.1f  unfinished request of %d bytes, sock %d\n",ms(),atoi(a),q);break;}} // the module waits for the rest
    else if(!strcmp(k,"hang")){u8*f=A->flash;for(x=0x200;f[x]!=0xff||f[x+1]!=0xcf;x+=2);A->pc=x;printf("%9.1f  HANG at %x\n",ms(),x);} // endless loop, the watchdog has to help
    else if(!strcmp(k,"reset")){rstby=atoi(a);ie++;printf("%9.1f  RESET BY %d\n",ms(),rstby);goto powercut;} // keeps RAM
    else if(!strcmp(k,"idle")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);printf("%9.1f  idle connection, sock %d\n",ms(),q);break;}if(q==8)printf("%9.1f  idle: no LISTEN 80 socket\n",ms());}
@@ -225,6 +226,12 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   pp=A->pc;
   if(A->pc==la){double t=ms();if(last&&t-last>mx)mx=t-last;last=t;loops++;}
   unsigned S=A->data[0x5d]|A->data[0x5e]<<8;if(S<sp&&S>0x200&&ms()>1)sp=S;
+  if(E_BRK){ /* BRK=address of __brkval: the least memory between the heap and the stack and who called whom */
+   static unsigned lo=600,l1,same;unsigned h=A->data[E_BRK]|A->data[E_BRK+1]<<8,g=S-h;same=g==l1?same+1:0;l1=g;
+   if(same==3&&h>0x200&&S>h&&S<0x2200&&g+8<=lo&&ms()>1000){lo=g;printf("%9.1f  LOW %u heap %x pc %x calls",ms(),g,h,A->pc);
+    for(unsigned q=S+1;q<0x21fe;q++){unsigned r=(A->data[q]<<16|A->data[q+1]<<8|A->data[q+2])*2;if(r<8||r>0x1e000)continue;unsigned o=A->flash[r-4]|A->flash[r-3]<<8,t=A->flash[r-2]|A->flash[r-1]<<8;
+     if((o&0xfe0e)==0x940e||(t&0xf000)==0xd000||t==0x9509||t==0x9519)printf(" %x@%u",r,0x21ff-q);}
+    printf("\n");}}
   if(c>7&&v[7][0]!=48){unsigned b=strtoul(v[7],0,16);unsigned q=A->data[b]|A->data[b+1]<<8;if(q>hb&&q<0x2200)hb=q;}
  }
  avr_eeprom_desc_t g={0,0,4096};g.ee=ee;avr_ioctl(A,AVR_IOCTL_EEPROM_GET,&g);FILE*o=fopen("ee.out","w");fwrite(g.ee,1,4096,o);fclose(o);

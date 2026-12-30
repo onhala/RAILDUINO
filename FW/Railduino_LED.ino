@@ -89,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.6"
+#define fwVer "LED 1.1 22122026.7"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -200,7 +200,6 @@ String ledStr = "led";
 String ledCmdsStr[numOfLedCmds] = {"rgb","dim","blk"};
 String anaOutStr = "ao";
 String rstStr = "rst";
-String heartBeatStr = "hb";
 String anaOutCommand[numOfAnaOuts];
 String ledCommand[numOfLEDControllers];
 
@@ -266,9 +265,6 @@ byte readstage = 0, resolution = 11;
 byte sensors[maxSensors][8], DS2438count[2], DS18B20count[2];
 bool moreSensors[2];             // more than maxSensors on the bus
 byte sensors2438[2][maxSensors][8], sensors18B20[2][maxSensors][8];
-float tempDS2438_1, tempDS2438_2;
-float voltDS2438_1, voltDS2438_2;
-float currDS2438_1, currDS2438_2;
 
 // Last valid values for the webserver
 struct SensorValue { float temp, vad, vsens; byte errors; bool valid; word at; }; // at = time of the last valid reading in s, lower 16 bits
@@ -282,6 +278,9 @@ bool isForThisModule(const char* msg);
 void dssetresolution(OneWire ow, byte addr[8], byte resolution);
 bool executeCommand(const String& cmd, bool* restart);
 void defaultSettings();
+void printAddress(Print& out, byte addr[]);
+void sensorMsg(byte bus, byte addr[], float temp);
+void sendMsg();
 
 void setup() {
     // Watchdog stays enabled after a watchdog reset - disable it until setup is done
@@ -790,6 +789,47 @@ void printIPAddress()
   }
 }
 
+// The message is written directly to outputPacketBuffer. Joining of Strings needed over 400 B of RAM for one message,
+// together with a long request of the web only 44 B were left.
+struct Message : public Print {
+  byte len;
+  using Print::write;
+  size_t write(uint8_t c) {
+    if (len < outputPacketBufferSize - 1) { outputPacketBuffer[len++] = c; outputPacketBuffer[len] = 0; }
+    return 1;
+  }
+} message;
+
+void beginMsg(const __FlashStringHelper* text) {
+  message.len = 0;
+  message.print(F("rail"));
+  message.print(boardAddress);
+  message.print(' ');
+  message.print(text);
+}
+
+void sensorMsg(byte bus, byte addr[], float temp) {
+  beginMsg(F("1w"));
+  message.print(bus + 1);
+  message.print(' ');
+  printAddress(message, addr);
+  message.print(' ');
+  message.print(temp, 2);
+}
+
+// Modbus registers and the message with values of the DS2438 which has just been read
+void send2438(byte bus, byte n) {
+  float temp = ds2438[bus].getTemperature(), vad = ds2438[bus].getVoltage(DS2438_CHA), vsens = ds2438[bus].getVoltage(DS2438_CHB);
+  byte i = (bus * maxSensors + n) * 3;
+  Mb.MbData[oneWireTempByte + i] = temp * 100;
+  Mb.MbData[oneWireVadByte + i] = vad * 100;
+  Mb.MbData[oneWireVsensByte + i] = vsens * 100;
+  sensorMsg(bus, sensors2438[bus][n], temp);
+  message.print(' '); message.print(vad, 2);
+  message.print(' '); message.print(vsens, 3);
+  sendMsg();
+}
+
 void heartBeat() {
     if (!heartBeatTimer.isOver()) { 
       return;
@@ -797,10 +837,12 @@ void heartBeat() {
     
     heartBeatTimer.sleep(heartBeatCycle);
     if (ticTac) {
-      sendMsg(heartBeatStr + " 1");
+      beginMsg(F("hb 1"));
+      sendMsg();
       ticTac = 0;
     } else {
-      sendMsg(heartBeatStr + " 0");
+      beginMsg(F("hb 0"));
+      sendMsg();
       ticTac = 1;
     }   
 }
@@ -846,12 +888,10 @@ void statusLed() {
     }
 }
 
-String oneWireAddressToString(byte addr[]) {
-    String s = "";
-    for (int i = 0; i < 8; i++) {
-        s += String(addr[i], HEX);
-    }
-    return s;
+void printAddress(Print& out, byte addr[]) {
+    // Lower case without leading zeros, the Miniserver recognises the sensors by this text. print(x, HEX) writes capitals.
+    char h[3];
+    for (byte i = 0; i < 8; i++) out.print(utoa(addr[i], h, 16));
 }
 
 void lookUpSensors(){
@@ -989,13 +1029,7 @@ void processOnewire() {
           ds2438[0].update(sensors2438[0][oneWireCnt]);
            storeValue(values2438[0][oneWireCnt], !ds2438[0].isError(), ds2438[0].getTemperature(), ds2438[0].getVoltage(DS2438_CHA), ds2438[0].getVoltage(DS2438_CHB));
           if (!ds2438[0].isError()) {
-             tempDS2438_1 = ds2438[0].getTemperature();
-             voltDS2438_1 = ds2438[0].getVoltage(DS2438_CHA);
-             currDS2438_1 = ds2438[0].getVoltage(DS2438_CHB);
-             Mb.MbData[oneWireTempByte + (oneWireCnt*3)] = tempDS2438_1*100; 
-             Mb.MbData[oneWireVadByte + (oneWireCnt*3)] = voltDS2438_1*100; 
-             Mb.MbData[oneWireVsensByte + (oneWireCnt*3)] = currDS2438_1*100; 
-             sendMsg("1w1 " + oneWireAddressToString(sensors2438[0][oneWireCnt]) + " " + String(tempDS2438_1, 2) + " " + String(voltDS2438_1, 2) + " " + String(currDS2438_1, 3));
+             send2438(0, oneWireCnt);
           }
         oneWireCnt++;
         } else {
@@ -1012,13 +1046,7 @@ void processOnewire() {
           ds2438[1].update(sensors2438[1][oneWireCnt]);
           storeValue(values2438[1][oneWireCnt], !ds2438[1].isError(), ds2438[1].getTemperature(), ds2438[1].getVoltage(DS2438_CHA), ds2438[1].getVoltage(DS2438_CHB));
           if (!ds2438[1].isError()) {
-             tempDS2438_2 = ds2438[1].getTemperature();
-             voltDS2438_2 = ds2438[1].getVoltage(DS2438_CHA);
-             currDS2438_2 = ds2438[1].getVoltage(DS2438_CHB);
-             Mb.MbData[oneWireTempByte + maxSensors*3 + (oneWireCnt*3)] = tempDS2438_2*100; 
-             Mb.MbData[oneWireVadByte + maxSensors*3 + (oneWireCnt*3)] = voltDS2438_2*100; 
-             Mb.MbData[oneWireVsensByte + maxSensors*3 +(oneWireCnt*3)] = currDS2438_2*100; 
-             sendMsg("1w2 " + oneWireAddressToString(sensors2438[1][oneWireCnt]) + " " + String(tempDS2438_2, 2) + " " + String(voltDS2438_2, 2) + " " + String(currDS2438_2, 3));
+             send2438(1, oneWireCnt);
           }
         oneWireCnt++;
         } else {
@@ -1048,9 +1076,8 @@ void processOnewire() {
            storeValue(values18B20[0][oneWireCnt], !isnan(temp), temp, 0, 0);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + oneWireCnt] = temp*100;
-             sendMsg("1w1 " + oneWireAddressToString(sensors18B20[0][oneWireCnt]) + " " + String(temp, 2));
-           } else {
-             dbgln("1-wire read error: " + oneWireAddressToString(sensors18B20[0][oneWireCnt]));
+             sensorMsg(0, sensors18B20[0][oneWireCnt], temp);
+             sendMsg();
            }
            oneWireCnt++;
       } else {
@@ -1080,9 +1107,8 @@ void processOnewire() {
            storeValue(values18B20[1][oneWireCnt], !isnan(temp), temp, 0, 0);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + maxSensors + oneWireCnt] = temp*100;
-             sendMsg("1w2 " + oneWireAddressToString(sensors18B20[1][oneWireCnt]) + " " + String(temp, 2));
-           } else {
-             dbgln("1-wire read error: " + oneWireAddressToString(sensors18B20[1][oneWireCnt]));
+             sensorMsg(1, sensors18B20[1][oneWireCnt], temp);
+             sendMsg();
            }
          oneWireCnt++;
       } else {
@@ -1103,32 +1129,26 @@ void processOnewire() {
   }
 }
 
-void sendMsg(String message) {
-    message = railStr + boardAddressStr + " " + message;
-    message.toCharArray(outputPacketBuffer, outputPacketBufferSize);
-    debug.log(LOG_SENT, sendIpAddress, outputPacketBuffer, strlen(outputPacketBuffer));
+void sendMsg() {
+    debug.log(LOG_SENT, sendIpAddress, outputPacketBuffer, message.len);
    
     trafficLight();
     
     if (ethOn) {
       pingCancel(); // it uses the socket
       udpSend.beginPacket(sendIpAddress, remPort);
-      udpSend.write(outputPacketBuffer, message.length());
+      udpSend.write(outputPacketBuffer, message.len);
       udpSend.endPacket();
     }
 
     if (!rtuOn) {
     digitalWrite(serial3TxControl, HIGH);     
-    Serial3.print(message + "\n");
+    Serial3.write(outputPacketBuffer, message.len);
+    Serial3.write('\n');
     Serial3.flush(); // wait until the last byte is sent, then release the bus
     digitalWrite(serial3TxControl, LOW);
     }
-     
-    
-    dbg("Sending packet: ");
-    dbgln(message);
 }
-
 
 void setLedsShow() {
     // 100 frames per second are enough for smooth breathing. Without the limit the LEDs took almost all the time of the processor
@@ -1272,7 +1292,7 @@ void printText(Print& out, int addr) {
 
 void printSensor(Print& out, byte bus, byte* address, const SensorValue& v, bool isDS2438) {
   out.print(F("{\"bus\":")); out.print(bus + 1);
-  out.print(F(",\"sn\":\"")); out.print(oneWireAddressToString(address));
+  out.print(F(",\"sn\":\"")); printAddress(out, address);
   out.print(F("\",\"ok\":")); out.print(v.valid ? 1 : 0);
   out.print(F(",\"err\":")); out.print(v.errors);
   if (v.valid && v.errors < 255) { out.print(F(",\"age\":")); out.print((word)((word)(millis() / 1000) - v.at)); }

@@ -118,6 +118,7 @@ def led_extra():
     check('příkazy po RS485', s['ao'][:7] == [11, 22, 0, 0, 55, 0, 77] and s['led'][11] == [3, 2, 1, 40, 1234])
     check('dlouhé a cizí zprávy se zahodí', s['ao'][2:4] == [0, 0] and s['ao'][5] == 0)
     check('čidla se posílají i na RS485', len(re.findall(r"RS485 'rail3 1w[12] ", a)) >= 3)
+    check('text zpráv čidel přesně jako dřív, adresa malými písmeny', all(f"'{m}'" in a for m in ('rail3 1w1 261122334455091 22.75 2.51 0.010', 'rail3 1w1 28a1b2c3d41115 19.25')) and not re.search(r"'rail3 1w\d \w*[A-F]", a + o) and all(x['sn'] == x['sn'].lower() for x in q[3]))
     check('interval 1-Wire: výchozí, změna, uložení', s['cycle'] == 60000 and status('rs485_led', 4)['cycle'] == 30000 and status('rs485_led', 6)['cycle'] == 30000)
     check('interval mimo rozsah se odmítne', re.findall(r'<- HTTP/1\.1 (\d+)', a)[2:4] == ['200', '400'])
     t = [float(x) for x in re.findall(r"^\s*([\d.]+)  TX .*'rail3 1w1 26", a, re.M)]
@@ -135,6 +136,7 @@ def led_web(only=()):
     page = bytes(int(x) for x in re.search(r'panelPage\[\] PROGMEM = \{(.*?)\};', open(os.path.join(ROOT, 'FW/LIBS/RailduinoPanel/panel_page.h')).read(), re.S)[1].replace('\n', '').split(',') if x)
     ee = bytearray(b'\xff' * 4096); ee[1] = 1; ee[200:200 + 41] = b'Lampa'.ljust(41, b'\0'); ee[856:856 + 41] = 'Žaluzie'.encode().ljust(41, b'\0')
     os.makedirs(out('tmp'), exist_ok=True); open(out('tmp/names.eep'), 'wb').write(ee)
+    ee = bytearray(b'\xff' * 4096); ee[10:14] = (5000).to_bytes(4, 'little'); open(out('tmp/cycle5.eep'), 'wb').write(ee)
     def run(name, ms, lines, ee=None, **env):
         f = out('tmp', name + '.txt'); open(f, 'w').write('\n'.join(sorted(lines, key=lambda x: int(x.split()[0]))) + '\n'); return simulate('led', name, f, ms, ee, env)
     def body(name, i):
@@ -149,7 +151,10 @@ def led_web(only=()):
         'web_crowd': (13500, ['2500 idle x', '2550 idle x', '2600 idle x', '2700 udp rail3 ao1 11', '3000 req /live', '3300 udp rail3 ao2 22', '6500 req /live', '6600 idle x', '9800 req /status', '10500 req /', '10520 vanish x', '10800 udp rail3 ao3 33', '11000 stat x'], None),
         'web_busy': (10000, [f'{3000 + i * 12} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(300)] + ['4500 req /live', '9000 req /live', '9400 req /health'], None),
         'web_ping': (36000, [f'{3000 + i * 700} req /{"" if i % 6 == 0 else "live"}' for i in range(44)] + [f'{3100 + i * 230} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(135)] + ['35000 req /health'], None),
-        'web_memory': (7500, [f'2500 {PW}', f'3000 req /{"x" * 270}{A}', f'3300 req /{"x" * 270}{A}', '3800 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'4600 req /{"x" * 270}|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5400 req /password{"x" * 270}{W}|X-Old: VGFqbmUtSGVzbG8gMQ==|X-New: VGFqbmUtSGVzbG8gMQ==', f'6500 req /health{A}'], None),
+        'web_memory': (7500, [f'2500 {PW}', f'3000 req /{"x" * 270}{A}', f'3700 req /{"x" * 270}{A}', '4200 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5000 req /{"x" * 270}|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5700 req /password{"x" * 270}{W}|X-Old: VGFqbmUtSGVzbG8gMQ==|X-New: VGFqbmUtSGVzbG8gMQ==', f'6500 req /health{A}'], None),
+        'web_login': (12000, [f'2500 {PW}', f'3000 req /health?clear=1{W}'] + [f'{t} req /live|Authorization: Basic YWRtaW46c3BhdG5lMTIz' for t in range(4000, 10500, 1300)] + [f'{3100 + i * 40} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(200)] + ['11200 req /health' + A], None),
+        # Nedokončený dlouhý požadavek ve chvíli, kdy se posílá nejdelší zpráva čidla (DS2438, 3,6 s). Ve verzi .6 zbylo v desce jen 44 B
+        'web_rude': (8000, ['3100 part 800', f'6100 req /{"x" * 700}'] + [f'{t} udp rail3 led2 rgb 001002003' for t in range(3010, 6500, 40)] + ['7000 req /health'], out('tmp/cycle5.eep'), dict(OWD='led')),
         'web_supply': (13000, ['2000 req /status', '6000 req /status', '6100 adc 3 500', '10500 req /status', '10700 req /log?since=0', '10900 udp rail3 ao1 9', '11200 req /status'], None),
         'web_sweep': (9000, [f'2500 {PW}', f'3000 req /live{A}', f'3400 req /command?sweep=4&from=0&to=200&time=2&min=1{W}', f'4400 req /live{A}', f'5400 req /live{A}', f'6400 req /live{A}', '6600 udp rail3 ao4 7', f'6900 req /live{A}', f'7100 req /command?sweep=4&from=0{W}', f'7300 req /command?sweep=5&from=50&to=90&time=9&min=1{W}', f'7600 req /live{A}', f'7900 req /command?sweep=0{W}', f'8200 req /live{A}'], None),
         'web_factory': (19000, ['2200 req /password?reset=1|X-Railduino: 1', f'2500 {PW}', f'3000 req /command?modbus=1{W}', f'3400 req /command?oneWireCycle=30000{W}', f'3600 req /command?desc=Test{W}', f'3900 req /security?masterIP=192.168.50.10{W}', f'4200 req /status{A}', f'4500 req /password?reset=1{W}|X-Old: YWRtaW46c3BhdG5l', f'5000 req /password?reset=1{W}|X-Old: YWRtaW46VGFqbmUtSGVzbG8gMQ==', '18000 req /status'], out('tmp/names.eep')),
@@ -158,14 +163,14 @@ def led_web(only=()):
         'web_button5': (25000, B + [f'{t} reset 2' for t in (4000, 7000, 10000, 13000, 16000)] + ['24000 req /status', '24500 req /log?since=0'], None),
         'web_button6': (25000, B + [f'{t} reset 2' for t in (4000, 7000, 10000, 13000, 16000, 19000)] + [f'24000 req /status{A}'], None),
         'web_hang': (64000, B + [f'{t} hang x' for t in (4000, 16000, 28000, 40000, 52000)] + [f'63000 req /status{A}', f'63500 req /health{A}'], None),
-        'web_modbus': (7000, [f'2500 {PW}', '3000 ' + mb(6, 90, 120), '3200 ' + mb(3, 90, 1), f'3500 req /pause?min=5{W}', '3800 ' + mb(6, 90, 7), '4000 ' + mb(3, 90, 1), f'4300 req /status{A}', f'4600 req /pause?min=0{W}', f'5000 req /status{A}', '5200 ' + mb(6, 90, 9), f'5500 req /status{A}', f'6000 req /live{A}'], out('tmp/names.eep')),
+        'web_modbus': (7000, [f'2500 {PW}', '3000 ' + mb(6, 90, 120), '3200 ' + mb(3, 90, 1), f'3500 req /pause?min=5{W}', '4200 ' + mb(6, 90, 7), '4400 ' + mb(3, 90, 1), f'4600 req /status{A}', f'4900 req /pause?min=0{W}', f'5300 req /status{A}', '5500 ' + mb(6, 90, 9), f'5800 req /status{A}', f'6300 req /live{A}'], out('tmp/names.eep')),
         'web_router_down': (75000, ['0 noping 1', '3000 req /live', '30000 udp rail3 ao1 5', '50000 req /live', '70000 req /health', '72000 udp rail3 ao2 6', '73000 req /live'], None)}
     bad = 0; L = {}
     def check(text, ok, note=''):
         nonlocal bad
         bad += not ok; print('OK   ' if ok else 'CHYBA', 'web:', text, note if not ok else '', flush=True)
     with ThreadPoolExecutor(os.cpu_count()) as ex:
-        for n, o in zip(T, ex.map(lambda k: run(k, *T[k][:2], T[k][2]), T)): L[n] = o
+        for n, o in zip(T, ex.map(lambda k: run(k, *T[k][:3], **(T[k][3] if len(T[k]) > 3 else {})), T)): L[n] = o
     codes = lambda n: re.findall(r'<- HTTP/1\.1 (\d+)', L[n])
     n = 'web_basic'
     check('odpovědi', codes(n) == ['200', '200', '304'] + ['200'] * 9 + ['400', '400', '200', '200', '404', '403', '200'], codes(n))
@@ -181,7 +186,11 @@ def led_web(only=()):
         n = 'web_ping'; h = js(n, len(codes(n)) - 1); g = h['ping']
         check('kontrola routeru s otevřeným webem', g['ok'] >= 3 and g['noReply'] + g['noArp'] + g['wrong'] == 0, g); check('všechny příkazy i odpovědi', h['commands'] == 135 and len(codes(n)) == 45, (h['commands'], len(codes(n))))
         print('       ', dict(maxLoop=h['maxLoop'], longStage=h['longStage'], minFree=h['minFree'], stages=h['stages']))
-        n = 'web_memory'; h = js(n, 6); check('dlouhé požadavky a hesla nevyčerpají paměť', codes(n) == ['200', '400', '400', '401', '400', '400', '200'] and h['minFree'] >= 250 and h['heap'] < 400, (codes(n), h['minFree'], h['heap'], h['free']))
+        n = 'web_memory'; h = js(n, 6); check('dlouhé požadavky a hesla nevyčerpají paměť', codes(n) == ['200', '404', '404', '401', '401', '403', '200'] and h['minFree'] >= 250 and h['heap'] < 400, (codes(n), h['minFree'], h['heap'], h['free']))
+        n = 'web_login'; h = js(n, len(codes(n)) - 1)
+        check('ověření hesla nezdrží příkazy', codes(n) == ['200', '200'] + ['401'] * 4 + ['429', '200'] and h['commands'] == 200 and h['maxLoop'] <= 25, (codes(n), h['commands'], h['maxLoop'], h['longStage']))
+        n = 'web_rude'; h = json.loads(re.findall(rb'\{"up".*', max((open(out('run', n, x), 'rb').read() for x in os.listdir(out('run', n)) if x.startswith('http')), key=lambda b: b.count(b'"minFree"')))[0])
+        check('nedokončené a dlouhé požadavky při čidlech nevyčerpají paměť', h['minFree'] >= 400 and L[n].count("rail3 1w") >= 2, (h['minFree'], h['free'], L[n].count("rail3 1w"))); print('       ', dict(minFree=h['minFree'], free=h['free']))
         n = 'web_modbus'; tx = re.findall(r'TCP TX (.*)', L[n]); check('Modbus: zápis v pauze se odmítne, čtení funguje', len(tx) == 5 and tx[2].split()[7:9] == ['86', '06'] and tx[1].split()[-1] == '78' and tx[3].split()[-1] == '78' and js(n, 5)['ao'][0] == 9, (tx, js(n, 5)['ao'][:2]))
         n = 'web_sweep'; v = [js(n, i) for i in (3, 4, 5, 6)]
         check('rozmítání jede plynule tam a zpátky', abs(v[0]['ao'][3] - 100) < 12 and v[1]['ao'][3] > 185 and abs(v[2]['ao'][3] - 100) < 12 and v[0]['sweep'][:3] == [4, 0, 200] and 55 < v[0]['sweep'][3] < 60, [(x['ao'][3], x['sweep']) for x in v])

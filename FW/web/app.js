@@ -45,7 +45,7 @@ async function act(path,where,opt){
 const cmd=(q,where)=>act('/command?'+q,where);
 
 function fail(r){
-  const w=r.status==503?'busy':r.status==401?'login':navigator.onLine===false?'pc':r.status?'http':'none';
+  const w=r.status==503?'busy':r.status==401?'login':r.status==429?'lim':navigator.onLine===false?'pc':r.status?'http':'none';
   if(w!=why)tries=0;
   if(!bad)bad=Date.now();
   tries++;

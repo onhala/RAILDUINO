@@ -62,7 +62,7 @@ class Panel : public Print {
     String request;
     RequestLine line;
     uint8_t sock;                      // MAX_SOCK_NUM = no request
-    byte state;
+    byte state, loginNo;
     unsigned int stepNo;
     unsigned long born;
     bool sending;                      // the chip has not confirmed the last part yet
