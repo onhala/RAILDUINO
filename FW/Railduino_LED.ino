@@ -143,6 +143,7 @@ word pausedOutputs[anaOutFirstByte + 12]; // outputs requested by the master dur
 #define EEPROM_LED_NAMES 200     // 16 x 41 bytes, names stored by FW up to 22122026.4, they can be only shown and deleted
 #define EEPROM_AO_NAMES 856      // 12 x 41 bytes
 #define EEPROM_SECURITY 3000     // WEB_SEC_EEPROM_SIZE bytes, same as in FW 2.1
+#define EEPROM_VCC_REF 3060      // calibration of the 5 V measurement: word and its complement, it belongs to the processor, so default settings keep it
 bool modbusTcpOn = false;
 
 #define ledFrameTime 10          // refresh of LED outputs (ms)
@@ -297,6 +298,7 @@ void setup() {
     memset(Mb.MbData, 0, sizeof(Mb.MbData));
     update.setDebug(&debug);
     debug.begin(Mb.MbData, pausedOutputs, anaOutFirstByte + numOfAnaOuts);
+    loadVccRef();
     supplyDropped(debug.checkSupply());
     watchVcc();
     
@@ -471,7 +473,7 @@ void measureDip() {
   supply = state;
 }
 
-// 5 V of the processor in mV, measured against its internal 1.1 V reference (accuracy about 10 %, a drop is seen better).
+// 5 V of the processor in mV, measured against its internal 1.1 V reference (accuracy about 10 % without the calibration, a drop is seen better).
 // The input 24 V and the current cannot be measured on this board.
 unsigned int vcc = 0;
 unsigned int vccMin = 0;
@@ -479,7 +481,9 @@ unsigned int vccMin = 0;
 // to EEPROM or flash. A real module was stopped by its supply already between 4.6 and 4.4 V, so a lower limit would never be reached.
 #define vccLimit 4500            // mV
 byte vccBad = 0;                 // measurements left until the voltage is considered good again, 3 s
-#define vccRaw(mv) (1126400UL / (mv)) // the reference measured against the supply: a lower supply = a higher number
+word vccRef = 1100;              // mV, the internal reference, 1.0 - 1.2 V according to the datasheet, calibrated by a multimeter on the web
+word vccMean = 0;                // average of about 16 measurements, 16 times larger
+#define vccRaw(mv) (vccRef * 1024UL / (mv)) // the reference measured against the supply: a lower supply = a higher number
 volatile bool vccWatch = false;  // false = the converter is used by analogRead()
 volatile byte vccSettle = 10;    // the reference needs time to settle
 volatile word vccNow = 0;        // the last measurement
@@ -513,6 +517,25 @@ void watchVcc() {
   TIMSK0 |= _BV(OCIE0B);
 }
 
+void loadVccRef() {
+  word ref, check;
+  EEPROM.get(EEPROM_VCC_REF, ref);
+  EEPROM.get(EEPROM_VCC_REF + 2, check);
+  if (check == (word)~ref && ref >= 950 && ref <= 1250) vccRef = ref;
+}
+
+// mv = 5 V according to a multimeter, 0 = without the calibration
+bool calibrateVcc(word mv) {
+  word ref = 1100;
+  if (mv) ref = ((unsigned long)mv * vccMean / 16 + 512) / 1024;
+  if (ref < 950 || ref > 1250) return false; // nothing was measured yet or a wrong value
+  EEPROM.put(EEPROM_VCC_REF, ref);
+  EEPROM.put(EEPROM_VCC_REF + 2, (word)~ref);
+  vccRef = ref;
+  vccMin = 0;
+  return true;
+}
+
 // The time and the lowest voltage of a failure stay in the log and in diagnostics, also after a restart (not after a longer power off)
 void supplyDropped(word raw) {
   if (!raw) return;
@@ -536,6 +559,7 @@ void measureVcc() {
   vccWorst = 0;
   interrupts();
   if (!now) return;
+  vccMean = vccMean ? vccMean - vccMean / 16 + now : now * 16;
   vcc = vccRaw(now);
   unsigned int low = worst ? vccRaw(worst) : vcc;
   if (vccMin == 0 || low < vccMin) vccMin = low;
@@ -1591,6 +1615,7 @@ bool sendHealth(Panel& out, unsigned int n) {
   out.print(F(",\"commandsPerSecond\":")); out.print(commandsPerSecond);
   out.print(F(",\"vcc\":")); out.print(vcc);
   out.print(F(",\"vccMin\":")); out.print(vccMin);
+  out.print(F(",\"vccRef\":")); out.print(vccRef);
   out.print(F(",\"flash\":[")); out.print(flashState); out.print(F(",\"")); out.print(flashWant, HEX);
   out.print(F("\"],\"dipLevel\":["));
   for (byte i = 0; i < numOfDipSwitchPins; i++) { if (i) out.print(','); out.print(dipLevel[i]); }
@@ -1667,6 +1692,8 @@ void handleWebCommand(Print& out, const String& request) {
     EEPROM.put(EEPROM_1WIRECYCLE, oneWireCycle);
     oneWireTimer.sleep(oneWireCycle);
     ok = true;
+  } else if ((v = urlNumber(request, F("vcc"), 0, 5500)) == 0 || v >= 4500) {
+    ok = calibrateVcc(v);
   } else if (urlNumber(request, F("scan"), 1, 1) > 0) {
     oneWireScan = true;
     ok = true;
@@ -1704,7 +1731,7 @@ void installUpdate() { update.install(updateId); }
 // Requests which store something are refused when the supply is failing
 bool refuseLowVoltage(Panel& out, const String& request) {
   if (!vccBad || !(request.startsWith(F("GET /password")) || request.startsWith(F("GET /security?")) || request.indexOf(F("desc=")) > 0
-      || request.indexOf(F("deleteNames=")) > 0 || request.indexOf(F("modbus=")) > 0 || request.indexOf(F("oneWireCycle=")) > 0)) return false;
+      || request.indexOf(F("deleteNames=")) > 0 || request.indexOf(F("modbus=")) > 0 || request.indexOf(F("vcc=")) > 0 || request.indexOf(F("oneWireCycle=")) > 0)) return false;
   textReply(out, F("503 Service Unavailable"), F("lowV"), F("The 5 V supply is too low, nothing can be stored."));
   return true;
 }

@@ -83,7 +83,8 @@ LED deska od 22122026.8.
   - Součet zapisuje `tests/sim/run.py build` za značku `RAILDUINO-CRC:`. Firmware z Arduino IDE ho nemá, web pak hlásí, že kontrola není možná.
   - Pozná jen náhodné poškození, ne podvržený firmware. Nepomůže ani při poškozené nulté stránce, protože se program vůbec nespustí.
 - **Podpětí:** procesor potřebuje při 16 MHz aspoň 4,5 V, zastaví se ale až pod 2,7 V. Když naměří méně než 4,5 V, nic neukládá do EEPROM a odmítne aktualizaci. Výstupy ovládá dál. Omezení skončí 3 s po návratu napětí.
-  - Napětí se měří každou milisekundu v přerušení, jen při zápisu do flash ne. Přesnost je asi 10 %, u desky s nepřesnou referencí se proto omezení může zapnout dřív nebo později.
+  - Napětí se měří každou milisekundu v přerušení, jen při zápisu do flash ne. Bez kalibrace je přesnost asi 10 % a omezení se může zapnout dřív nebo později.
+  - **Kalibrace:** v nastavení webu se do pole „5 V podle multimetru“ zapíše napětí změřené mezi 5V a GND na svorkách čidel (4,5 až 5,5 V). Deska podle něj přepočítá svou referenci (`vccRef` v `/health`) a tím i hranici podpětí. Prázdné pole kalibraci zruší. Uložená je v EEPROM od adresy 3060 a pět stisků resetu ji nesmaže, protože patří k procesoru.
   - Pokles asi o 6 % pod obvyklé napětí deska zapíše do záznamu událostí s časem a nejnižší hodnotou, nejvýš jednou za minutu. Záznam vznikne 3 s po návratu napětí, nebo hned po startu, když RAM výpadek přežila.
   - Start po takovém poklesu se nepočítá jako stisk resetu. Krátký výpadek, který RAM přežije, totiž jinak vypadá stejně jako tlačítko.
 

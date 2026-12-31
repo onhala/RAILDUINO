@@ -66,7 +66,7 @@ Během 10 vypnutí proběhlo 28 zápisů a pokaždé platilo poslední potvrzen�
 
 ### 4. Podpětí: ochrana v `.8` má hranici moc nízko
 
-Laboratorní zdroj místo 24 V, bez LED modulů a bez zátěže na AO. Napětí procesoru měří deska sama. Podle multimetru hlásí asi o 3 % víc, skutečné hodnoty jsou tedy o tolik nižší.
+Laboratorní zdroj místo 24 V, bez LED modulů a bez zátěže na AO. Napětí procesoru měří deska sama. Podle multimetru hlásí asi o 3 % víc, skutečné hodnoty jsou tedy o tolik nižší. Ve `.8.1` jde měření multimetrem zkalibrovat.
 
 | Vstup | Procesor | Nejméně | Stav |
 | :--- | :--- | :--- | :--- |
@@ -117,6 +117,7 @@ První pokus o textové příkazy selhal, protože deska běžela dál v Modbus 
 
 - **LED 1 a LED 16:** správné barvy, stmívání až do zhasnutí i plynulé dýchání, také při 100 příkazech během 8 s. Hodnotil člověk okem. Ostatních 14 výstupů se nezkoušelo.
 - **AO 1, 2, 6, 11 a 12:** všechny stejné, plný rozsah je asi o 1,5 % pod 10 V. Měřeno naprázdno. Ostatních 7 výstupů se nezkoušelo.
+- **Kalibrace AO se nepřidává:** plný rozsah už výstup vyčerpal, korekce by uměla jen ubírat. Na vstupu 0–10 V s odběrem do 1 mA je úbytek na 10 m vodiče 0,5 mm² pod 1 mV. Přesný přepočet patří do řídicího systému.
 - `dim 0` znamená zhasnuto, plný jas je `dim 255`.
 
 ## Jak se zkoušelo

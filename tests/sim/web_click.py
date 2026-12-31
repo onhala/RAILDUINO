@@ -50,7 +50,7 @@ await mode('ok');ok('varování po odeznění zmizí',await until(()=>!vis(q('lo
 await mode('ok');await until(()=>!q('ax').disabled);
 tab('dbg');ok('ladění: první je záznam zpráv',document.querySelector('#dbg h2').textContent==t('log'));ok('záznam se načte',await until(()=>q('lb').children.length>1));ok('konec pauzy jen při pauze',!vis(q('pzr')));ok('popis jen v Přehledu',!vis(q('noDesc')));wide('Ladění');raw('Ladění');
 document.querySelector('[data-a=pause]').click();q('dy').click();ok('pauza',await until(()=>vis(q('pzr'))));q('pzr').click();ok('konec pauzy',await until(()=>!vis(q('pzr'))));
-tab('upd');wide('Aktualizace');raw('Aktualizace');tab('set');ok('základní nastavení ve třech částech',document.querySelectorAll('.fc dd').length==3);wide('Nastavení');raw('Nastavení');
+tab('upd');wide('Aktualizace');raw('Aktualizace');tab('set');ok('základní nastavení ve třech částech',document.querySelectorAll('.fc dd').length==3);wide('Nastavení');raw('Nastavení');{const F=fetch,U=[];window.fetch=(u,o)=>{U.push(String(u));return F(u,o)};put('va','6','change');put('va','4.98','change');put('va','','change');await w(300);window.fetch=F;const c=U.filter(u=>u.includes('vcc=')).map(u=>u.split('vcc=')[1]);ok('kalibrace 5 V: jen platná hodnota nebo zrušení',c.join()=='4980,0',U)}
 await mode('off');ok('výpadek: karta a zamčené ovládání',await until(()=>vis(q('wait'))&&q('de').disabled,2e4));await mode('ok');ok('po výpadku se odemkne',await until(()=>!q('de').disabled,4e4));
 }catch(e){ok('test doběhl',false,e.stack)}
 ok('bez chyb v JavaScriptu',!errs.length,errs);await fetch('/result',{method:'POST',body:JSON.stringify(R)})})})()</script>'''

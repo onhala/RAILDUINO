@@ -510,6 +510,7 @@ $('eb').onchange=e=>{const v=Math.min(19.9,Math.max(.2,+e.target.value||0));e.ta
 $('et').onclick=()=>{testTill=Date.now()+3e4;cmd('test='+(sel+1));setTimeout(()=>{next=0},5200)};
 $('de').onchange=e=>cmd('desc='+encodeURIComponent(e.target.value.trim()),'dm').then(()=>{D.stale=true});
 $('cy').onchange=e=>{const v=e.target.value=Math.min(60,Math.max(5,Math.round(+e.target.value)||60));cmd('oneWireCycle='+v*1000,'dm').then(()=>{D.stale=true})};
+$('va').onchange=e=>{const v=Math.round(e.target.value*1e3);if(!v||v>=4500&&v<=5500)cmd('vcc='+v,'dm')};
 $('mb').onchange=e=>cmd('modbus='+(e.target.checked?1:0),'dm').then(ok=>{D.stale=true;if(ok)$('dm').textContent=t('mbWait')});
 $('uf').onchange=load;
 $('ug').onclick=()=>ask(t('nUpd'),D.ver+' → '+fw.m[1]+'. '+t('uP1'),t('uGo'),install);

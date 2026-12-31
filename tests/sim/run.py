@@ -135,6 +135,9 @@ def faults(only=()):
     T['f_flick'] = ([f'2500 {PW}', f'3000 req /command?desc=Test{H}'] + [e for t in range(6000, 21000, 3000) for e in (f'{t - 120} vcc 3900', f'{t} reset 2', f'{t + 40} vcc 5000')] + [f'33000 req /status{AU}'], 33500)
     for n, ms in (('f_dip', 5), ('f_push', 0)):
         T[n] = ([f'2500 {PW}', f'3000 req /command?desc=Test{H}'] + [e for t in range(6000, 21000, 3000) for e in ([f'{t - ms} vcc 4600'] if ms else []) + [f'{t} reset 2', f'{t + 40} vcc 5000']] + [f'33000 req /status{AU}', f'34500 req /log?since=0{AU}'], 35000)
+    # Kalibrace 5 V: přepočet, hranice podpětí podle ní, restart ji nezmění, nesmysl se odmítne, 0 ji zruší
+    T['f_cal'] = ([f'2500 {PW}', f'3500 req /health{AU}', f'3700 req /command?vcc=4850{H}', f'4000 req /health{AU}', f'4200 req /command?vcc=4000{H}', f'4400 req /command?vcc=x{H}', '4500 vcc 4600', f'5000 req /command?desc=Zle{H}', '5100 vcc 5000',
+                   '9000 reset 2', f'14000 req /health{AU}', f'14300 req /command?vcc=0{H}', f'14600 req /health{AU}', f'14900 req /command?vcc=5500{H}', f'15200 req /health{AU}'], 15700)
     # Výpadek uprostřed ukládání hesla: simulátor zapisuje do EEPROM hned, proto se rozepsaný záznam připraví předem
     # f_save0 = značka rozepsaného hesla, f_save1 = značka je, ale obsah nesedí s kontrolním součtem
     for i in (0, 1): ee[3000:3042] = bytes([0x5A if i else 0xA5]) + bytes(range(1, 42)); open(out(f'tmp/save{i}.eep'), 'wb').write(ee); T[f'f_save{i}'] = (['3000 req /status', '4000 req /command?desc=Zle|X-Railduino: 1', f'5000 {PW}', '7000 req /status', f'8500 req /status{AU}'], 9500)
@@ -167,6 +170,8 @@ def faults(only=()):
         c = re.findall(r'HTTP/1\.1 (\d+)', o['f_vcc']); lo, st, s2, hi = (js('f_vcc', i) for i in (6, 7, 9, 10)); lg = open(out('run', 'f_vcc', 'http11.out'), 'rb').read()
         check(f'podpětí: nastavení se odmítne, výstupy jedou dál {c}', c == ['200', '200', '503', '503', '503', '503'] + ['200'] * 6 and lo['lowV'] == 1 and st['light'] == 5 and lo['ao'][0] == 55 and st['desc'] == 'Dobre' and st['modbus'] == 0 and st['masterIP'] == '0.0.0.0')
         check('po návratu napětí se zase ukládá', 'lowV' not in hi and s2['desc'] == 'Zase' and s2['light'] != 5 and b'too low' in lg and b'dropped to 3.8' in lg)
+        c = re.findall(r'HTTP/1\.1 (\d+)', o['f_cal']); v = [js('f_cal', i) for i in (1, 3, 7, 9, 11)]; v = [(x['vcc'], x['vccRef']) for x in v]
+        check(f'kalibrace 5 V {v} {c}', c == ['200'] * 4 + ['400', '400', '503'] + ['200'] * 5 and all(abs(x[0] - w) <= 30 for x, w in zip(v, (5000, 4850, 4850, 5000, 5500))) and v[1][1] == v[2][1] and v[3][1] == 1100)
         q = open(out('run', 'f_flick', 'http02.out'), 'rb').read(); check('5 krátkých výpadků nesmaže heslo ani nastavení', o['f_flick'].count('RESET BY') == 5 and q.startswith(b'HTTP/1.1 200') and b'"desc":"Test"' in q and b'"passwordSet":1' in q)
         q, g, u = (open(out('run', n, f'http{i:02d}.out'), 'rb').read() for n, i in (('f_dip', 2), ('f_dip', 3), ('f_push', 2)))
         check('5 výpadků po 5 ms nesmaže heslo ani nastavení a záznam je odliší od tlačítka', o['f_dip'].count('RESET BY') == 5 and b'"desc":"Test"' in q and b'"passwordSet":1' in q and b'short power failure' in g and b'dropped to 4.6' in g)
