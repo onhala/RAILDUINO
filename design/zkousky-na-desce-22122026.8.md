@@ -19,7 +19,8 @@ LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, US
 | Odpojených 5 V k čidlům | ⚠️ deska závadu nepozná |
 | Podpětí z laboratorního zdroje, nastavení a firmware | ✅ nic se nepoškodilo |
 | Ochrana proti podpětí a záznam o něm | ❌ hranice 4,2 V je moc nízko, opraveno ve `.8.1` |
-| LED moduly, multimetr, RS485, osmihodinový běh | zatím neproběhlo |
+| Modbus RTU přes RS485 | ✅ 12/12 |
+| LED moduly, multimetr, textové příkazy přes RS485, osmihodinový běh | zatím neproběhlo |
 
 ## Naměřené hodnoty
 
@@ -34,6 +35,7 @@ LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, US
 | Příkazy během přenosu firmwaru | 260/260 oběma směry |
 | Instalace | 27 s, s výpadkem 27 s od výzvy k vypnutí |
 | Návrat po zapojení síťového kabelu | 4 s, bez restartu |
+| Odezva Modbus RTU při zátěži, 115200 Bd | medián 29 ms, nejvíc 165 ms |
 
 ## Zjištění
 
@@ -84,6 +86,15 @@ Laboratorní zdroj místo 24 V, bez LED modulů a bez zátěže na AO. Napětí 
 - start po poklesu se nepočítá jako stisk tlačítka.
 
 V simulátoru ověřeno na poklesu na 4,6 V dlouhém 5 ms. Na desce zatím ne.
+
+### 5. Modbus RTU přes RS485 v pořádku
+
+Převodník USB–RS485 s čipem CH340, 115200 Bd, 8N1, adresa 15.
+
+- FC3 (29 registrů najednou, čidla), FC6 i FC16 fungují. Příkaz poslaný ze sítě je v registru hned vidět.
+- Zprávu s vadným kontrolním součtem deska zahodí, na adresu 14 mlčí, neexistující registr a neznámou funkci odmítne správnou chybou.
+- Po 40 náhodných zprávách dál odpovídá.
+- **Zátěž 40 s:** Modbus, příkazy ze sítě a web najednou. Z 960 dotazů zůstal jeden bez odpovědi, žádná hodnota nebyla špatná, web 139/139. Příčina jedné chybějící odpovědi není zjištěná. Master musí dotaz zopakovat, jako u každého Modbusu.
 
 ## Jak se zkoušelo
 
