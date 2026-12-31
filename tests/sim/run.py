@@ -143,6 +143,8 @@ def faults(only=()):
     T['f_flash'] = (['20000 req /health', f'20300 flip {place:x}', '20400 udp rail3 ao1 55', '20600 req /live'], 21000)
     T['f_flash2'] = ([f'10 flip {place:x}', '25000 req /health', '25300 udp rail3 ao1 55', '25500 req /live', '25800 req /log?since=0'], 26200)
     T['f_net0'] = (['3000 req /', '3030 vanish x', '3040 net0 x', '60000 net1 x', '61000 udp rail3 ao1 55', '75000 req /live', '75300 req /health'], 75700)
+    # Síťový čip se sám resetuje (rušení, pokles napětí) a zapomene adresy, procesor běží dál. Kontrola sítě je každých 10 s
+    T['f_chip'] = (['9000 udp rail3 ao1 11', '10000 chip x', '10500 udp rail3 ao1 22', '32000 udp rail3 ao1 55', '32300 req /live', '32700 req /health', '33100 req /log?since=0'], 33600)
     T['f_dhcp6'] = (['0 dhcpbad 6', '30000 dhcpbad 0', '79000 req /status'], 79500) # náhodné volby v odpovědi, potom zase v pořádku
     if only: T = {k: v for k, v in T.items() if k in only}  # jen vybrané běhy, ostatní výsledky zůstanou z minula
     def one(n):
@@ -168,6 +170,7 @@ def faults(only=()):
         h, s2, v = js('f_49d', 0), js('f_49d', 1), js('f_49d', 2); check(f"přetečení hodin po 49 dnech: {h['commands']}/200 příkazů", h['commands'] == 200 and s2['up'] < 60 and v['ao'] == [i % 200 + 1 for i in (192, 193, 194, 195, 196, 197, 198, 199, 188, 189, 190, 191)] and all(x['ok'] for x in s2['sensors']))
         v, h = js('f_net0', 0), js('f_net0', 1); check(f"výpadek sítě na 57 s: potom se příkaz i web povedou, nejdelší průchod {h['maxLoop']} ms", v['ao'][0] == 55 and h['restarts'] == 0 and h['maxLoop'] < 200)
         h, a, b = js('f_flash', 0), js('f_flash2', 0), js('f_flash2', 1); check(f"kontrola firmwaru v paměti: v pořádku {h['flash']}, změněný bit pozná {a['flash']}", h['flash'][0] == 1 and a['flash'][0] == 2 and b['fwBad'] == 1 and b['ao'][0] == 55 and 'fwBad' not in js('f_flash', 1) and b'firmware in memory is damaged' in open(out('run', 'f_flash2', 'http02.out'), 'rb').read())
+        v, h = js('f_chip', 0), js('f_chip', 1); check('síťový čip ztratil nastavení: deska ho obnoví bez restartu a příkaz projde', 'CHIP LOST' in o['f_chip'] and v['ao'][0] == 55 and h['restarts'] == 0 and b'module re-initialized' in open(out('run', 'f_chip', 'http02.out'), 'rb').read())
         if only and 'f_lock' not in only: return bad
     if 'f_modbus' in T:
         c = re.findall(r'HTTP/1\.1 (\d+)', o['f_lock']) if 'f_lock' in o else []

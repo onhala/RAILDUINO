@@ -59,6 +59,7 @@ Sady spuštěné s `-e PROF=0,1e9` nechají `prof.out` ve složce každého běh
 - `from 192.168.50.66`: další požadavky a příkazy přijdou z této adresy
 - `mb 00 01 …`: dotaz Modbus TCP po bajtech. S `lag 900000 900000` se chová jako klient, který nečte odpovědi
 - `vcc 3800`: napětí procesoru v mV, `flip ADRESA`: poškozený bit firmwaru
+- `chip x`: síťový čip zapomene nastavení, procesor běží dál
 - `net0 x`, `net1 x`: výpadek a návrat sítě, `poke ADRESA HODNOTA`: 32bitová proměnná v RAM (test přetečení `millis()`)
 
 `run.py faults f_lock f_modbus` spustí jen vybrané běhy, `fuzz` posílá náhodné zprávy i do Modbus RTU na RS485.

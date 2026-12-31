@@ -196,6 +196,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"light")){int n=0;for(int i=0;i<64;i++)if(blueT[i]>ms()-atof(a))n++;printf("%9.1f  LIGHT blue %d in %s ms\n",ms(),n,a);}
    else if(!strcmp(k,"vcc")){A->vcc=A->avcc=A->aref=atoi(a);printf("%9.1f  VCC %s mV\n",ms(),a);} // supply of the processor in mV
    else if(!strcmp(k,"flip")){unsigned q;sscanf(a,"%x",&q);A->flash[q]^=4;printf("%9.1f  FLASH DAMAGED at %x\n",ms(),q);} // one bit of the firmware
+   else if(!strcmp(k,"chip")){memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;for(int q=0;q<8;q++)if(bfd[q]>=0){close(bfd[q]);bfd[q]=-1;}httpsock=-1;printf("%9.1f  NETWORK CHIP LOST ITS SETTINGS\n",ms());} // the module itself runs on
    else if(!strcmp(k,"net0"))lan=ping=0,printf("%9.1f  NETWORK DOWN\n",ms()); // router and all clients are gone
    else if(!strcmp(k,"net1"))lan=ping=1,printf("%9.1f  NETWORK UP\n",ms());
    else if(!strcmp(k,"poke")){unsigned q,w;sscanf(a,"%x %x",&q,&w);for(int z=0;z<4;z++)A->data[(q&0xffff)+z]=w>>(8*z);printf("%9.1f  POKE %x = %x\n",ms(),q,w);} // 32-bit variable in RAM
