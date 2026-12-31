@@ -77,6 +77,7 @@ static uint8_t ADCSRA,ADCSRB,ADMUX;static uint16_t ADC=225;
 static uint8_t OCR0B,TIMSK0;
 #define OCIE0B 2
 #define ISR(v) void v()
+#define snprintf_P snprintf
 #endif
 #define ADSC 6
 #define MUX5 3
