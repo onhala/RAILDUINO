@@ -119,7 +119,7 @@ Stejný test s otevřeným a zavřeným webem: žádné hlášení o routeru, ž
 
 ## Rozsah
 
-`.5` se týká LED desky. Reléová má ve flash volných jen asi 5 kB, stejný web dostane později po samostatném rozboru.
+`.5` se týká LED desky. Reléová má ve flash volných jen asi 5 kB, stejný web dostane později po samostatném rozboru. Postup je v části [Reléová deska](#reléová-deska-převzít-vše-z-led-verze).
 
 ## Rozpracovaná verze (22122026.8)
 
@@ -205,6 +205,13 @@ Zatím jen záměr, nic z toho není naprogramované.
   2. Nové rozdělení do záložek a pořadí částí. Žádná funkce nesmí zmizet.
   3. U každé změny odhad, kolik místa přidá nebo ubere.
 
+- **Stavová zpráva pro nadřízený systém** (rozhodnuto 1. 1. 2027). Porucha uvnitř běžící desky je dnes vidět jen na webu a na kontrolce. Vadné čidlo se na UDP jen odmlčí, takže v řídicím systému zůstane jeho poslední hodnota.
+  - **Podoba (návrh):** `railN st <porucha> <vadná čidla> <5 V v mV> <doba běhu v s> <restarty>`, například `rail15 st 0 0 5140 86400 0`. Porucha je součet bitů: čidlo, sběrnice 1-Wire, chybí 24 V, nízké napětí 5 V, poškozený firmware, nečekaný restart, pozastavené příkazy. 0 = v pořádku.
+  - **Kdy:** každých 60 s, po startu a hned při změně poruchy, na stejný port jako čidla. Dosavadní zprávy ani Modbus registry se nemění.
+  - **Příjemce:** hlásí poruchu, když není 0 nebo když zpráva 3 minuty nepřijde.
+  - **Dořešit:** jak dlouho po startu držet bit nečekaného restartu, nejmenší odstup zpráv při kolísající poruše, posílání na RS485.
+  - **Hotovo, když:** simulátor vyrobí každou poruchu a zpráva ji správně ohlásí i odvolá, příkazy nečekají déle než dnes a totéž projde na desce na stole.
+
 ### Vyřazeno: seznam desek v okolí
 
 Rozhodnuto 31. 12. 2026. Web měl ukázat ostatní desky ve stejné síti podle zpráv `railN …`, které samy vysílají na UDP 55555.
@@ -217,4 +224,20 @@ Rozhodnuto 31. 12. 2026. Web měl ukázat ostatní desky ve stejné síti podle 
   - Broadcast neprojde mezi VLAN.
 - **Přínos je malý.** Adresy desek ukáže router. Další příjem by navíc nesměl zdržet příkazy ani zabrat paměť. Užitečné by bylo jen odhalení dvou desek se stejným číslem.
 
-Vrátit se k tomu má smysl, jen kdyby desky začaly z jiného důvodu pravidelně vysílat, že běží.
+Vrátit se k tomu má smysl, jen kdyby desky začaly z jiného důvodu pravidelně vysílat, že běží. Stavová zpráva v `.9` tuhle podmínku splní, rozhodnutí se tím ale samo nemění.
+
+## Reléová deska: převzít vše z LED verze
+
+Rozhodnuto 1. 1. 2027. Reléová deska dostane všechno, co se osvědčilo na LED desce, včetně stavové zprávy. Samotný původní firmware 2.1 nestačí. Začne se po dokončení `.8`, `.8.1` a po ověření stavové zprávy na LED desce.
+
+1. **Místo ve flash.** Do limitu 121 856 B zbývá podle [FW/README.md](../FW/README.md) jen desítky bajtů, místo se musí uvolnit úpravami. Úspora z LED (náhrada FastLED) tu nepomůže.
+   - Dnešní stránky reléové desky mají v paměti asi 33 kB nekomprimovaného textu. Společná stránka má po gzip kompresi 32 765 B, pouhá výměna tedy skoro nic neušetří.
+   - Stránku pro reléovou desku proto sestavit bez částí jen pro LED (barvy, jas, dýchání, test LED) a dál ji zmenšit. Každý typ desky dostane jen to, co umí.
+   - Další místo: kód, který dnes skládá HTML přímo v desce, a čtení příkazů bez `String`.
+   - Výstupem je seznam rozdílů proti LED verzi a změřená velikost po každém kroku.
+2. **Převzít:** neblokující web a ping brány, měření napětí a ochranu ukládání, kontrolu firmwaru, diagnostiku 1-Wire a hledání čidel za provozu, bezpečnostní opravy, obnovu nastavení a stavovou zprávu. Žádná dnešní funkce reléové desky nesmí zmizet (PWM, čítání pulzů, analogové vstupy, brána RS485 a další).
+3. **Stejné UI jako LED deska**, žádný jiný vzhled ani ovládání. Místo LED budou na stránce části, které má reléová deska: 12 relé, 4 HSS a 4 LSS spínače (i PWM), 2 analogové výstupy, 24 digitálních vstupů s čítáním pulzů, 2 analogové vstupy a 1-Wire.
+4. **Tvar ID čidel.** Verze 2.1 doplňuje do ID úvodní nuly, starší firmware ne. Po aktualizaci by řídicí systém čidla nepoznal. Umožnit zachování původního tvaru, nebo změnu ID popsat v postupu.
+5. **Relé při startu a restartu.** Změřit, co výstupy udělají při zapnutí, po restartu hlídačem, při nahrávání a při výpadku sítě, a za jak dlouho se jejich stav obnoví.
+6. **Testy:** všechny sady v simulátoru, potom deska na stole a dlouhá zátěž jako u LED.
+7. **Nasazení:** po jedné desce, nejdřív tam, kde výpadek nejmíň vadí. Předtím záloha flash i EEPROM.
