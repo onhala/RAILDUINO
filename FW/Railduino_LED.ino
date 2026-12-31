@@ -89,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.8"
+#define fwVer "LED 1.1 22122026.8.1"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -285,6 +285,7 @@ void sensorMsg(byte bus, byte addr[], float temp);
 bool addChip(byte bus, byte* addr);
 void checkBus(byte bus);
 void measureBuses();
+void watchVcc();
 void storeValue(SensorValue& s, byte result, float temp, float vad, float vsens);
 void sendMsg();
 
@@ -296,6 +297,8 @@ void setup() {
     memset(Mb.MbData, 0, sizeof(Mb.MbData));
     update.setDebug(&debug);
     debug.begin(Mb.MbData, pausedOutputs, anaOutFirstByte + numOfAnaOuts);
+    supplyDropped(debug.checkSupply());
+    watchVcc();
     
     Serial.begin(115200);  
    
@@ -469,43 +472,97 @@ void measureDip() {
 }
 
 // 5 V of the processor in mV, measured against its internal 1.1 V reference (accuracy about 10 %, a drop is seen better).
-// One conversion takes 0.1 ms and nothing waits for it. The input 24 V and the current cannot be measured on this board.
+// The input 24 V and the current cannot be measured on this board.
 unsigned int vcc = 0;
 unsigned int vccMin = 0;
 // The processor needs 4.5 V at 16 MHz, but it is stopped only below 2.7 V. Between them it may write nonsense, so nothing is stored
-// to EEPROM or flash. The limit is lower than 4.5 V because of the accuracy, a healthy module must never be refused.
-#define vccLimit 4200            // mV
+// to EEPROM or flash. A real module was stopped by its supply already between 4.6 and 4.4 V, so a lower limit would never be reached.
+#define vccLimit 4500            // mV
 byte vccBad = 0;                 // measurements left until the voltage is considered good again, 3 s
-void measureVcc() {
-  static unsigned long next = 0;
-  static byte skip = 10; // the reference needs time to settle
-  static byte rounds = 55;
-  if ((long)(millis() - next) < 0 || bit_is_set(ADCSRA, ADSC)) return;
-  next = millis() + 50;
-  if (skip == 10) {
-    ADCSRB &= ~_BV(MUX5);
-    ADMUX = _BV(REFS0) | 0x1E;
-  } else {
-    unsigned int value = ADC;
-    if (skip == 0 && value > 0) {
-      vcc = 1126400UL / value;
-      if (vccMin == 0 || vcc < vccMin) vccMin = vcc;
-      if (vcc < vccLimit) {
-        if (!vccBad) debug.event(F("5 V supply is too low, nothing is stored"));
-        vccBad = 60;
-        debug.forgetPresses(); // RAM survives a short failure, five of them must not look like the button
-      } else if (vccBad) vccBad--;
-      if (++rounds >= 60) { // every 3 s
-        rounds = 0;
-        measureDip();
-        measureBuses();
-        skip = 10;
-        return;
-      }
+#define vccRaw(mv) (1126400UL / (mv)) // the reference measured against the supply: a lower supply = a higher number
+volatile bool vccWatch = false;  // false = the converter is used by analogRead()
+volatile byte vccSettle = 10;    // the reference needs time to settle
+volatile word vccNow = 0;        // the last measurement
+volatile word vccDrop = vccRaw(vccLimit); // a higher number = the supply is failing, set to about 6 % below the usual voltage
+volatile word vccWorst = 0;      // the lowest supply since the last measureVcc(), two measurements in a row
+
+// The supply falls to the reset within milliseconds, so it is measured every millisecond, also in setup() and while
+// the sensors are read. Takes the result of the conversion started a millisecond ago, about 5 us. Writing to flash switches it off.
+ISR(TIMER0_COMPB_vect) {
+  static word last = 0;
+  if (!vccWatch || bit_is_set(ADCSRA, ADSC)) return;
+  word value = ADC;
+  if (vccSettle) { vccSettle--; last = 0; }
+  else {
+    word both = value < last ? value : last;
+    last = vccNow = value;
+    if (both > vccWorst) {
+      vccWorst = both;
+      if (both > vccDrop) debug.lowSupply(both);
     }
   }
-  if (skip) skip--;
   ADCSRA |= _BV(ADSC);
+}
+
+void watchVcc() {
+  ADCSRB &= ~_BV(MUX5);
+  ADMUX = _BV(REFS0) | 0x1E;
+  vccSettle = 10;
+  vccWatch = true;
+  OCR0B = 128; // between two ticks of millis()
+  TIMSK0 |= _BV(OCIE0B);
+}
+
+// The time and the lowest voltage of a failure stay in the log and in diagnostics, also after a restart (not after a longer power off)
+void supplyDropped(word raw) {
+  if (!raw) return;
+  unsigned int mv = vccRaw(raw);
+  if (vccMin == 0 || mv < vccMin) vccMin = mv;
+  char text[40];
+  snprintf_P(text, sizeof(text), PSTR("5 V supply dropped to %u.%02u V"), mv / 1000, mv % 1000 / 10);
+  debug.log(LOG_EVENT, IPAddress(0, 0, 0, 0), text, strlen(text));
+}
+
+void measureVcc() {
+  static unsigned long next = 0;
+  static word usual = 0;    // the usual supply, follows a higher voltage slowly, so one wrong measurement means nothing
+  static byte dropping = 0; // measurements left until the failure is over, 3 s
+  static word quiet = 0;    // measurements left until another failure is written to the log, 1 minute
+  static byte rounds = 55;
+  if ((long)(millis() - next) < 0) return;
+  next = millis() + 50;
+  noInterrupts();
+  word now = vccNow, worst = vccWorst;
+  vccWorst = 0;
+  interrupts();
+  if (!now) return;
+  vcc = vccRaw(now);
+  unsigned int low = worst ? vccRaw(worst) : vcc;
+  if (vccMin == 0 || low < vccMin) vccMin = low;
+  if (low < vccLimit) {
+    if (!vccBad) debug.event(F("5 V supply is too low, nothing is stored"));
+    vccBad = 60;
+  } else if (vccBad) vccBad--;
+  if (!usual) usual = now;
+  else if (now < usual) usual--;
+  word limit = min(usual + usual / 16, (word)vccRaw(vccLimit));
+  if (worst > vccDrop) dropping = 60;
+  else if (dropping && --dropping == 0) {
+    if (!quiet) { supplyDropped(debug.lowestSupply()); quiet = 1200; }
+    debug.lowSupply(0);
+  }
+  if (quiet) quiet--;
+  noInterrupts();
+  vccDrop = limit;
+  interrupts();
+  if (++rounds >= 60) { // every 3 s
+    rounds = 0;
+    vccWatch = false;
+    while (bit_is_set(ADCSRA, ADSC)) ; // 0.1 ms at most
+    measureDip();
+    measureBuses();
+    watchVcc();
+  }
 }
 
 // Pins 64 and 63 of the 1-Wire buses are also analog inputs. Called only when the converter is idle, takes 0.2 ms

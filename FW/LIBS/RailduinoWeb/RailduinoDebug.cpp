@@ -13,6 +13,7 @@ struct Trace {
   byte stage;
   byte wanted;
   byte presses;   // resets by the button in a row
+  volatile word low; // the lowest supply of the processor in a failure, a raw measurement (higher = lower supply), 0 = none
   unsigned long looped; // millis() of the last pass of loop(), 0 = still in setup(), the watchdog is off there
 };
 static Trace trace __attribute__((section(".noinit")));
@@ -103,7 +104,22 @@ bool ModuleDebug::pressed(byte count) {
   return true;
 }
 
-void ModuleDebug::forgetPresses() { trace.presses = 0; }
+void ModuleDebug::lowSupply(word raw) { if (!raw || raw > trace.low) trace.low = raw; }
+
+// RAM survives a short failure of the supply and the start then looks like the reset button. Call right after begin()
+word ModuleDebug::checkSupply() {
+  word low = lastKnown && trace.low < 1024 ? trace.low : 0;
+  if (low && lastButton) {
+    lastKnown = lastButton = false; // reported as power on
+    restarts = trace.restarts = 0;
+    trace.presses = 0;
+    event(F("it was a short power failure, not the button"));
+  }
+  trace.low = 0;
+  return low;
+}
+
+word ModuleDebug::lowestSupply() { noInterrupts(); word low = trace.low; interrupts(); return low; }
 
 void ModuleDebug::restart() {
   cli(); // the sketch jumps to address 0, a running interrupt must not touch variables which are being initialized

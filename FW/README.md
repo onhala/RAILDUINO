@@ -82,9 +82,10 @@ LED deska od 22122026.8.
   - **Deska běží dál.** Poškozený může být jen text stránky a kvůli tomu nemají zhasnout světla.
   - Součet zapisuje `tests/sim/run.py build` za značku `RAILDUINO-CRC:`. Firmware z Arduino IDE ho nemá, web pak hlásí, že kontrola není možná.
   - Pozná jen náhodné poškození, ne podvržený firmware. Nepomůže ani při poškozené nulté stránce, protože se program vůbec nespustí.
-- **Podpětí:** procesor potřebuje při 16 MHz aspoň 4,5 V, zastaví se ale až pod 2,7 V. Když naměří méně než 4,2 V, nic neukládá do EEPROM a odmítne aktualizaci. Výstupy ovládá dál. Omezení skončí 3 s po návratu napětí.
-  - Měření má přesnost asi 10 %, proto je hranice níž než 4,5 V.
-  - Naměřené podpětí vynuluje počítání stisků resetu. Krátký výpadek, který RAM přežije, totiž vypadá stejně jako tlačítko.
+- **Podpětí:** procesor potřebuje při 16 MHz aspoň 4,5 V, zastaví se ale až pod 2,7 V. Když naměří méně než 4,5 V, nic neukládá do EEPROM a odmítne aktualizaci. Výstupy ovládá dál. Omezení skončí 3 s po návratu napětí.
+  - Napětí se měří každou milisekundu v přerušení, jen při zápisu do flash ne. Přesnost je asi 10 %, u desky s nepřesnou referencí se proto omezení může zapnout dřív nebo později.
+  - Pokles asi o 6 % pod obvyklé napětí deska zapíše do záznamu událostí s časem a nejnižší hodnotou, nejvýš jednou za minutu. Záznam vznikne 3 s po návratu napětí, nebo hned po startu, když RAM výpadek přežila.
+  - Start po takovém poklesu se nepočítá jako stisk resetu. Krátký výpadek, který RAM přežije, totiž jinak vypadá stejně jako tlačítko.
 
 - **Výpadek při ukládání hesla** (zápis trvá asi 0,14 s): neplatí staré ani nové heslo, web je jen pro čtení a nahoře píše, že se heslo nestihlo uložit a má se nastavit znovu. Pozná se podle značky `SEC_WRITING` v EEPROM. Do nastavení nového hesla ho může nastavit kdokoli v síti, stejně jako u nové desky. Ostatní nastavení zůstane. Reléová deska ukáže jen obecné upozornění, že heslo není nastavené.
 
@@ -133,7 +134,7 @@ Do flash ATmega2560 smí zapisovat jen kód v zavaděči. Původní zavaděč Ar
 - **Zamčený zavaděč z roku 2013** (`Compiled on Mar 7 2013`, zámek `0xCF`, běžný u továrních desek) nedovolí přerušení. Podporuje ho verze od 22122026.8, viz `boot2013.h`: zavaděč po zápisu sám skočí na adresu 0 a začátek firmwaru pozná návrat podle `GPIOR2`. Jedna stránka zdrží desku o 61 ms. Ověřeno v simulátoru, **na skutečné desce zatím ne**. Starší firmware to neumí, na takové desce v něm `/update` nespouštěj.
 - Zamčený zavaděč firmware přečíst nemůže, předpokládá verzi z roku 2013 a pozná omyl podle zkušebního zápisu na volnou stránku. Čitelný zavaděč ověří předem, zná dvě verze `stk500boot_v2_mega2560`.
 - Výpadek proudu ve špatné chvíli desku zastaví, viz tabulka níž.
-- Při nízkém napětí procesoru (pod 4,2 V) deska aktualizaci odmítne. Náhlému výpadku během instalace to nezabrání.
+- Při nízkém napětí procesoru (pod 4,5 V) deska aktualizaci odmítne. Náhlému výpadku během instalace to nezabrání.
 - Firmware, který se nerozběhne, opraví jen USB. Návrat ke starému není.
 - Během zápisu se můžou ztratit pulzy na DI10–12.
 

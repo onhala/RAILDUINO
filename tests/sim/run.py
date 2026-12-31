@@ -129,9 +129,12 @@ def faults(only=()):
     # Podpětí: výstupy jedou dál, do paměti se nezapisuje. Potom krátké výpadky, které RAM přežije, nesmějí vypadat jako stisky resetu
     H = f'{AU}|X-Railduino: 1'; NP = 'X-New: Tm92ZS1IZXNsbzI='  # nové heslo Nove-Heslo2
     T['f_vcc'] = ([f'2500 {PW}', f'3000 req /command?desc=Dobre{H}', '4000 vcc 3800', f'4300 req /command?desc=Zle{H}', f'4600 req /command?modbus=1{H}', f'4900 req /password{H}|X-Old: YWRtaW46VGFqbmUtSGVzbG8gMQ==|{NP}', f'5300 req /security?masterIP=192.168.50.99{H}',
-                   '5500 udp rail3 ao1 55', f'5700 req /live{AU}', f'5900 req /status{AU}', '6000 vcc 4500', f'10000 req /command?desc=Zase{H}', f'10500 req /status{AU}', f'10900 req /live{AU}', f'11200 req /log?since=0{AU}'], 11600)
+                   '5500 udp rail3 ao1 55', f'5700 req /live{AU}', f'5900 req /status{AU}', '6000 vcc 5000', f'10000 req /command?desc=Zase{H}', f'10500 req /status{AU}', f'10900 req /live{AU}', f'11200 req /log?since=0{AU}'], 11600)
     # Pět výpadků a potom klid: další reset by obnovení výchozího nastavení zrušil a test by nic nepoznal
+    # f_flick má napětí nízké 120 ms, f_dip jen 5 ms a 4,6 V, protože skutečná deska se zastavila už mezi 4,6 a 4,4 V. f_push je opravdové tlačítko při dobrém napětí
     T['f_flick'] = ([f'2500 {PW}', f'3000 req /command?desc=Test{H}'] + [e for t in range(6000, 21000, 3000) for e in (f'{t - 120} vcc 3900', f'{t} reset 2', f'{t + 40} vcc 5000')] + [f'33000 req /status{AU}'], 33500)
+    for n, ms in (('f_dip', 5), ('f_push', 0)):
+        T[n] = ([f'2500 {PW}', f'3000 req /command?desc=Test{H}'] + [e for t in range(6000, 21000, 3000) for e in ([f'{t - ms} vcc 4600'] if ms else []) + [f'{t} reset 2', f'{t + 40} vcc 5000']] + [f'33000 req /status{AU}', f'34500 req /log?since=0{AU}'], 35000)
     # Výpadek uprostřed ukládání hesla: simulátor zapisuje do EEPROM hned, proto se rozepsaný záznam připraví předem
     # f_save0 = značka rozepsaného hesla, f_save1 = značka je, ale obsah nesedí s kontrolním součtem
     for i in (0, 1): ee[3000:3042] = bytes([0x5A if i else 0xA5]) + bytes(range(1, 42)); open(out(f'tmp/save{i}.eep'), 'wb').write(ee); T[f'f_save{i}'] = (['3000 req /status', '4000 req /command?desc=Zle|X-Railduino: 1', f'5000 {PW}', '7000 req /status', f'8500 req /status{AU}'], 9500)
@@ -163,9 +166,12 @@ def faults(only=()):
     if 'f_vcc' in T:
         c = re.findall(r'HTTP/1\.1 (\d+)', o['f_vcc']); lo, st, s2, hi = (js('f_vcc', i) for i in (6, 7, 9, 10)); lg = open(out('run', 'f_vcc', 'http11.out'), 'rb').read()
         check(f'podpětí: nastavení se odmítne, výstupy jedou dál {c}', c == ['200', '200', '503', '503', '503', '503'] + ['200'] * 6 and lo['lowV'] == 1 and st['light'] == 5 and lo['ao'][0] == 55 and st['desc'] == 'Dobre' and st['modbus'] == 0 and st['masterIP'] == '0.0.0.0')
-        check('po návratu napětí se zase ukládá', 'lowV' not in hi and s2['desc'] == 'Zase' and s2['light'] != 5 and b'too low' in lg)
+        check('po návratu napětí se zase ukládá', 'lowV' not in hi and s2['desc'] == 'Zase' and s2['light'] != 5 and b'too low' in lg and b'dropped to 3.8' in lg)
         q = open(out('run', 'f_flick', 'http02.out'), 'rb').read(); check('5 krátkých výpadků nesmaže heslo ani nastavení', o['f_flick'].count('RESET BY') == 5 and q.startswith(b'HTTP/1.1 200') and b'"desc":"Test"' in q and b'"passwordSet":1' in q)
-        for i in (0, 1):
+        q, g, u = (open(out('run', n, f'http{i:02d}.out'), 'rb').read() for n, i in (('f_dip', 2), ('f_dip', 3), ('f_push', 2)))
+        check('5 výpadků po 5 ms nesmaže heslo ani nastavení a záznam je odliší od tlačítka', o['f_dip'].count('RESET BY') == 5 and b'"desc":"Test"' in q and b'"passwordSet":1' in q and b'short power failure' in g and b'dropped to 4.6' in g)
+        check('5 stisků tlačítka při dobrém napětí výchozí nastavení obnoví', b'"desc":""' in u and b'"passwordSet":0' in u)
+        for i in (0, 1) if 'f_save0' in o else ():
             c = re.findall(r'HTTP/1\.1 (\d+)', o[f'f_save{i}']); check(f'rozepsané heslo po výpadku: web to řekne a je jen pro čtení, nové heslo platí {c}', c == ['200', '403', '200', '401', '200'] and js(f'f_save{i}', 0)['passwordSet'] == 0 and js(f'f_save{i}', 0)['passLost'] == 1 and 'passLost' not in js(f'f_save{i}', 4) and js(f'f_save{i}', 4)['passwordSet'] == 1)
         h, s2, v = js('f_49d', 0), js('f_49d', 1), js('f_49d', 2); check(f"přetečení hodin po 49 dnech: {h['commands']}/200 příkazů", h['commands'] == 200 and s2['up'] < 60 and v['ao'] == [i % 200 + 1 for i in (192, 193, 194, 195, 196, 197, 198, 199, 188, 189, 190, 191)] and all(x['ok'] for x in s2['sensors']))
         v, h = js('f_net0', 0), js('f_net0', 1); check(f"výpadek sítě na 57 s: potom se příkaz i web povedou, nejdelší průchod {h['maxLoop']} ms", v['ao'][0] == 55 and h['restarts'] == 0 and h['maxLoop'] < 200)

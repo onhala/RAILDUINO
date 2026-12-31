@@ -272,7 +272,7 @@ async function oldNames(){
 
 // ---------------------------------------------------------------- debug
 // Row = [type, time, source, length, text, number]
-const text=r=>r[0]==6?has('ev:'+r[4])??r[4]:r[4];
+const text=r=>r[0]==6?r[4].replace(/^(.*?)( [\d.]+ V)?$/,(_,a,v='')=>(has('ev:'+a)??a)+v):r[4];
 const shown=r=>{const k=$('fk').value,f=$('ft').value.toLowerCase();return(k==''||(k=='r'?r[0]<5||r[0]==7:k=='p'?[1,2,4].includes(r[0]):r[0]==k))&&(!f||(text(r)+' '+r[2]).toLowerCase().includes(f))};
 function mean(r){
   const p=r[4].replace(/^rail\d+ /,'');let m,s='';

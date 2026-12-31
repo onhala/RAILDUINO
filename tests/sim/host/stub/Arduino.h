@@ -73,6 +73,11 @@ template<class A,class B>inline auto max(A a,B b)->decltype(a+b){return a>b?a:b;
 
 // A/D converter
 static uint8_t ADCSRA,ADCSRB,ADMUX;static uint16_t ADC=225;
+#ifndef ISR
+static uint8_t OCR0B,TIMSK0;
+#define OCIE0B 2
+#define ISR(v) void v()
+#endif
 #define ADSC 6
 #define MUX5 3
 #define REFS0 6
