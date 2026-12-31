@@ -41,6 +41,12 @@ await mode('quiet');ok('bez příkazu',await until(()=>q('msl').className=='er')
 await mode('many');ok('20 čidel',await until(()=>document.querySelectorAll('#sens .s').length==20));wide('20 čidel');raw('20 čidel');
 await mode('usb');ok('bez 24 V',await until(()=>vis(q('noPwr'))));
 await mode('nopw');ok('bez hesla zamčené',await until(()=>vis(q('noPass'))&&q('acy').disabled&&q('ax').disabled&&q('swb').disabled));
+ok('obecný text bez hesla',q('nph').textContent==t('npH'));
+await mode('lost');ok('neuložené heslo',await until(()=>vis(q('noPass'))&&q('nph').textContent==t('nlH')&&q('npp').textContent==t('nlP')));wide('neuložené heslo');raw('neuložené heslo');
+document.querySelector('#noPass [data-a=setPw]').click();ok('tlačítko vede na nastavení hesla',await until(()=>vis(q('p1'))));tab('home');
+await mode('damaged');ok('poškozený firmware',await until(()=>vis(q('fwBad'))&&!vis(q('noPass'))));wide('poškozený firmware');raw('poškozený firmware');
+await mode('lowv');ok('podpětí',await until(()=>vis(q('lowV'))&&!vis(q('fwBad'))));wide('podpětí');
+await mode('ok');ok('varování po odeznění zmizí',await until(()=>!vis(q('lowV'))&&!vis(q('fwBad'))&&!vis(q('noPass'))));
 await mode('ok');await until(()=>!q('ax').disabled);
 tab('dbg');ok('ladění: první je záznam zpráv',document.querySelector('#dbg h2').textContent==t('log'));ok('záznam se načte',await until(()=>q('lb').children.length>1));ok('konec pauzy jen při pauze',!vis(q('pzr')));ok('popis jen v Přehledu',!vis(q('noDesc')));wide('Ladění');raw('Ladění');
 document.querySelector('[data-a=pause]').click();q('dy').click();ok('pauza',await until(()=>vis(q('pzr'))));q('pzr').click();ok('konec pauzy',await until(()=>!vis(q('pzr'))));

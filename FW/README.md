@@ -34,11 +34,14 @@ Od 22122026.6. Stejný přehled je na webu v Nastavení, zvýrazněný je řáde
 | Modrá kontrolka | Význam |
 |---|---|
 | svítí | deska startuje a čeká na IP adresu, nejdéle asi 15 s |
-| 1 bliknutí za sekundu | deska běží a síť funguje |
+| 1 bliknutí za sekundu | všechno v pořádku (síť vypnutá přepínačem se nekontroluje) |
 | 2 bliknutí | router nepřidělil adresu, deska to zkouší dál |
 | 3 bliknutí | router neodpovídá |
+| 4 bliknutí | síť funguje, ale od startu nepřišel žádný příkaz (od 22122026.8) |
+| 5 bliknutí | závada čidla, sběrnice 1-Wire nebo 24 V, podrobnosti na webu (od 22122026.8) |
 | pomalu svítí a zhasíná | Miniserver je pozastavený |
-| střídá se se zelenou | Najít desku |
+| střídá se se zelenou | Najít desku 30 s, po 5 stiscích resetu rychleji 3 s |
+| nesvítí, bliká jen zelená | instaluje se nová verze přes web, nevypínat |
 
 Zelená krátce blikne při každém příkazu a odeslané zprávě.
 
@@ -70,12 +73,28 @@ Od 22122026.7 web vysvětluje i čekání: během pomalého prvního načtení u
 
 Stránku komprimuje `build.py` programem 7-Zip, když je nainstalovaný. Bez něj je asi o 1 kB větší a firmware se nemusí vejít do limitu pro aktualizaci přes web.
 
+## Ochrana paměti
+
+LED deska od 22122026.8.
+
+- **Kontrola firmwaru:** po startu a pak jednou za 24 hodin deska spočítá CRC32 celého firmwaru, po 32 bajtech v průchodu, a porovná ho s hodnotou uloženou při sestavení. Diagnostika ukazuje stav i součet.
+  - Neshoda se jednou ověří. Potom kontrolka hlásí závadu (5 bliknutí), web ukáže varování a zapíše se událost.
+  - **Deska běží dál.** Poškozený může být jen text stránky a kvůli tomu nemají zhasnout světla.
+  - Součet zapisuje `tests/sim/run.py build` za značku `RAILDUINO-CRC:`. Firmware z Arduino IDE ho nemá, web pak hlásí, že kontrola není možná.
+  - Pozná jen náhodné poškození, ne podvržený firmware. Nepomůže ani při poškozené nulté stránce, protože se program vůbec nespustí.
+- **Podpětí:** procesor potřebuje při 16 MHz aspoň 4,5 V, zastaví se ale až pod 2,7 V. Když naměří méně než 4,2 V, nic neukládá do EEPROM a odmítne aktualizaci. Výstupy ovládá dál. Omezení skončí 3 s po návratu napětí.
+  - Měření má přesnost asi 10 %, proto je hranice níž než 4,5 V.
+  - Naměřené podpětí vynuluje počítání stisků resetu. Krátký výpadek, který RAM přežije, totiž vypadá stejně jako tlačítko.
+
+- **Výpadek při ukládání hesla** (zápis trvá asi 0,14 s): neplatí staré ani nové heslo, web je jen pro čtení a nahoře píše, že se heslo nestihlo uložit a má se nastavit znovu. Pozná se podle značky `SEC_WRITING` v EEPROM. Do nastavení nového hesla ho může nastavit kdokoli v síti, stejně jako u nové desky. Ostatní nastavení zůstane. Reléová deska ukáže jen obecné upozornění, že heslo není nastavené.
+
 ## Než změníš firmware
 
 - **Zvedni verzi** (`FW_VERSION`, u LED `fwVer`). Podle ní stránka `/update` pozná, že nový firmware běží. Verze nesmí obsahovat středník.
-- **Velikost:** firmware smí mít nejvýš 121 856 B, jinak nepůjde nahrát přes web. Reléová verze má rezervu asi 5 kB.
+- **Velikost:** firmware smí mít nejvýš 121 856 B, jinak nepůjde nahrát přes web. LED verzi zbývá asi 18 kB, reléové už jen desítky bajtů.
 - **Texty stránek** (`PROGMEM`) musí ležet v prvních 64 kB flash.
 - **Obsluha `WDT_vect`** v `RailduinoUpdate.cpp` a soubor `layout.h` se nesmí změnit. Používá je i kopírka ze staršího firmwaru.
+- **Odpověď po síti nikdy neposílej přes `EthernetClient::write()`** v hlavní smyčce. U klienta, který data nečte, čeká bez konce a desku restartuje hlídač. Vzor je `sendReply()` v `MgsModbus.cpp`. Výsledek bezpečnostní kontroly je v [../design/bezpecnostni-kontrola.md](../design/bezpecnostni-kontrola.md).
 - Příkaz se vykonává na jednom místě, ve funkci `executeCommand`. Mění jen registry `Mb.MbData`, výstupy se nastaví v dalším průchodu `loop()`.
 - LED deska ověřuje heslo po krocích asi 3 ms, přihlášení k webu proto nezdrží příkazy a samo trvá asi 0,4 s. Jen uložení nového hesla ji zdrží asi o 0,25 s.
 - RAM je málo. Zprávy čidel se skládají rovnou do odesílacího bufferu, skládání přes `String` bralo přes 400 B.
@@ -104,18 +123,32 @@ Do flash ATmega2560 smí zapisovat jen kód v zavaděči. Původní zavaděč Ar
 
 1. Prohlížeč posílá firmware po 2 kB. Deska mezitím normálně pracuje, každá stránka ji zdrží o 32 ms.
 2. Deska ověří kontrolní součet a značku `RAILDUINO-FW:1:relay:` nebo `led:`.
-3. Uloží kopírku a záznam, kopírka přepíše firmware. Pořadí zápisů je v `copier.c`: v každém okamžiku vede start desky zpět do kopírky.
+3. Uloží kopírku a záznam, kopírka přepíše firmware. Pro zamčený zavaděč je to `copier13.c`. Pořadí zápisů je v `copier.c`: v každém okamžiku vede start desky zpět do kopírky.
 4. Kopírka smaže záznam a desku restartuje.
 
 **Pojistka na `0x20000`:** původní zavaděč má chybu. Po restartu watchdogem skočí na `0x20000` místo na `0`. S prázdnou pamětí to nevadí, program doběhne zpět do zavaděče. S uloženým firmwarem by se spustil nesmysl, proto tam je stránka plná `jmp 0`.
 
 **Podmínky a omezení**
 
-- **Zamčený zavaděč** (zámek `0xCF`, běžný u továrních desek) aktualizaci přes web znemožňuje. LED firmware od 22122026.5 a reléový se stejnou knihovnou to poznají ze zámku a řeknou předem, bez zkušebního zápisu. Se staršími `/update` na takové desce nespouštěj.
-- Zavaděč musí být `stk500boot_v2_mega2560.hex` z jádra Arduino AVR. Firmware to ověří, když ho může přečíst, a vždy zkusí zápis na volnou stránku.
-- Výpadek proudu přesně při mazání nebo zápisu nulté stránky (asi 18 ms z celé instalace) desku zastaví. Pomůže nahrání přes USB.
+- **Zamčený zavaděč z roku 2013** (`Compiled on Mar 7 2013`, zámek `0xCF`, běžný u továrních desek) nedovolí přerušení. Podporuje ho verze od 22122026.8, viz `boot2013.h`: zavaděč po zápisu sám skočí na adresu 0 a začátek firmwaru pozná návrat podle `GPIOR2`. Jedna stránka zdrží desku o 61 ms. Ověřeno v simulátoru, **na skutečné desce zatím ne**. Starší firmware to neumí, na takové desce v něm `/update` nespouštěj.
+- Zamčený zavaděč firmware přečíst nemůže, předpokládá verzi z roku 2013 a pozná omyl podle zkušebního zápisu na volnou stránku. Čitelný zavaděč ověří předem, zná dvě verze `stk500boot_v2_mega2560`.
+- Výpadek proudu ve špatné chvíli desku zastaví, viz tabulka níž.
+- Při nízkém napětí procesoru (pod 4,2 V) deska aktualizaci odmítne. Náhlému výpadku během instalace to nezabrání.
 - Firmware, který se nerozběhne, opraví jen USB. Návrat ke starému není.
 - Během zápisu se můžou ztratit pulzy na DI10–12.
+
+**Výpadek napájení během aktualizace**
+
+| Fáze | Co se stane |
+| :--- | :--- |
+| Přenos souboru | nic, běží dál původní firmware. Výpadek sítě také nevadí |
+| Instalace, asi 26 s | po zapnutí sama pokračuje a dokončí se |
+| Přepis nulté stránky, během instalace dvakrát asi 9 ms | **deska po zapnutí nenaběhne**, pomůže jen nahrání přes USB |
+
+- **Proč to nejde odstranit:** procesor po zapnutí začíná v nulté stránce a ta se při aktualizaci musí přepsat. Pomohl by jen jiný zavaděč, ten přes web vyměnit nejde a neměníme ho.
+- **Jak je to pravděpodobné:** náhodný výpadek během instalace se trefí asi v 1 případě z 1 400. V simulátoru na to míří 4 z 59 výpadků schválně.
+- **Oprava:** nahrát firmware přes USB. Zavaděč zůstává v pořádku, deska není zničená.
+- **Jak riziko snížit:** neaktualizovat za bouřky ani při práci na rozvaděči, zdroj mít na UPS, desky aktualizovat po jedné a mít po ruce USB kabel.
 
 Po změně `copier.c` nebo `layout.h` spusť `LIBS/RailduinoUpdate/copier/build.sh`, vytvoří `copier.h`.
 

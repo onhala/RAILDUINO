@@ -162,6 +162,7 @@ unsigned long oneWireCycle = 60000; // cycle of 1-Wire sensors (ms)
 #define oneWireSubCycle 2000     // one step of the measurement (ms), same as in FW 2.1
 #define heartBeatCycle 60000
 #define lightCycle 1500          // ms, one group of flashes of the status light
+#define lightLong 2200           // ms, the same for 4 and 5 flashes
 #define lightFlash 60            // ms, length of a flash
 #define lightStep 260            // ms, from a flash to the next one in the group
 #define trafficFlash 40          // ms, the second light after every message
@@ -377,6 +378,7 @@ void setup() {
       server.begin();
       security.setPageTag(panelTag);
       panel.begin(&server, 80, &security, handleWebRequest);
+      panel.guard = refuseLowVoltage;
 
       dbg("IP: ");
       printIPAddress();
@@ -417,6 +419,7 @@ void loop() {
 
     statusLed();
     measureVcc();
+    checkFlash();
 
     debug.stage(ST_OUTPUTS);
     setLedsShow();
@@ -469,6 +472,10 @@ void measureDip() {
 // One conversion takes 0.1 ms and nothing waits for it. The input 24 V and the current cannot be measured on this board.
 unsigned int vcc = 0;
 unsigned int vccMin = 0;
+// The processor needs 4.5 V at 16 MHz, but it is stopped only below 2.7 V. Between them it may write nonsense, so nothing is stored
+// to EEPROM or flash. The limit is lower than 4.5 V because of the accuracy, a healthy module must never be refused.
+#define vccLimit 4200            // mV
+byte vccBad = 0;                 // measurements left until the voltage is considered good again, 3 s
 void measureVcc() {
   static unsigned long next = 0;
   static byte skip = 10; // the reference needs time to settle
@@ -483,6 +490,11 @@ void measureVcc() {
     if (skip == 0 && value > 0) {
       vcc = 1126400UL / value;
       if (vccMin == 0 || vcc < vccMin) vccMin = vcc;
+      if (vcc < vccLimit) {
+        if (!vccBad) debug.event(F("5 V supply is too low, nothing is stored"));
+        vccBad = 60;
+        debug.forgetPresses(); // RAM survives a short failure, five of them must not look like the button
+      } else if (vccBad) vccBad--;
       if (++rounds >= 60) { // every 3 s
         rounds = 0;
         measureDip();
@@ -502,6 +514,49 @@ void measureBuses() {
     byte pin = 64 - i;
     if (*portModeRegister(digitalPinToPort(pin)) & digitalPinToBitMask(pin)) continue; // powers sensors during a conversion
     busLevel[i] = analogRead(pin);
+  }
+}
+
+// ---------------------------------------------------------------- is the firmware in flash undamaged?
+// tests/sim/run.py writes the CRC32 of the whole firmware into the last 4 bytes (they count as 0xFF). A firmware built by
+// Arduino IDE has none, then nothing is checked. A small part is read in every pass, the whole check runs after the start and then once a day.
+const char flashCheck[] PROGMEM __attribute__((used)) = "RAILDUINO-CRC:\xFF\xFF\xFF\xFF";
+#define flashCheckAt 14
+#define flashCheckStep 32        // bytes, about 0.2 ms
+#define flashCheckCycle 86400000UL // ms, 24 hours
+extern const char __data_load_end; // end of the firmware in flash
+byte flashState = 0;             // 0 = the first check is running, 1 = good, 2 = damaged, 3 = CRC is not known
+uint32_t flashWant = 0;
+
+uint32_t crcNibbles(uint32_t c, byte b) {
+  static const uint32_t table[16] PROGMEM = {0x00000000,0x1DB71064,0x3B6E20C8,0x26D930AC,0x76DC4190,0x6B6B51F4,0x4DB26158,0x5005713C,
+    0xEDB88320,0xF00F9344,0xD6D6A3E8,0xCB61B38C,0x9B64C2B0,0x86D3D2D4,0xA00AE278,0xBDBDF21C};
+  c ^= b;
+  c = (c >> 4) ^ pgm_read_dword(&table[c & 15]);
+  return (c >> 4) ^ pgm_read_dword(&table[c & 15]);
+}
+
+void checkFlash() {
+  static uint32_t at = 0, crc = 0xFFFFFFFFUL;
+  static unsigned long finished;
+  static bool again = false;     // one bad result is checked once more
+  if (flashState == 3 || (at == 0 && flashState && !again && millis() - finished < flashCheckCycle)) return;
+  uint32_t place = pgm_get_far_address(flashCheck) + flashCheckAt, end = pgm_get_far_address(__data_load_end);
+  if (at == 0) {
+    flashWant = pgm_read_dword_far(place);
+    if (flashWant == 0xFFFFFFFFUL) { flashState = 3; return; }
+    crc = 0xFFFFFFFFUL;
+  }
+  for (byte i = 0; i < flashCheckStep && at < end; i++, at++) crc = crcNibbles(crc, at - place < 4 ? 0xFF : pgm_read_byte_far(at));
+  if (at < end) return;
+  at = 0;
+  finished = millis();
+  if (~crc == flashWant) { flashState = 1; again = false; }
+  else if (!again) again = true;
+  else {
+    if (flashState != 2) debug.event(F("firmware in memory is damaged"));
+    flashState = 2;
+    again = false;
   }
 }
 
@@ -841,13 +896,25 @@ void heartBeat() {
 }
 
 // Flashes of the first light, also shown on the web page:
-// 1 = all right, 2 = no address from the router, 3 = the router does not answer, 0 = commands paused (slow blinking).
+// 1 = all right, 2 = no address from the router, 3 = the router does not answer, 0 = commands paused (slow blinking),
+// 4 = no command from the Miniserver since the start, 5 = a fault to be seen on the web page (sensor, 1-Wire bus, 24 V).
 // It is lit while the module starts, see setup(). Similar to the relay module and to the Loxone Miniserver.
+bool moduleFault() {
+  if (supply == 0 || vccBad || flashState == 2) return true;
+  for (byte b = 0; b < 2; b++) {
+    if (busLevel[b] < busLowLevel) return true;
+    for (byte i = 0; i < DS2438count[b]; i++) if (values2438[b][i].errors > 1) return true; // one bad reading is not a fault yet
+    for (byte i = 0; i < DS18B20count[b]; i++) if (values18B20[b][i].errors > 1) return true;
+  }
+  return false;
+}
+
 byte lightState() {
   if (debug.paused()) return 0;
-  if (!ethOn) return 1;
-  if (!dhcpSuccess) return 2;
-  return pingFailCount > 0 ? 3 : 1;
+  if (ethOn && !dhcpSuccess) return 2;
+  if (ethOn && pingFailCount > 0) return 3;
+  if (moduleFault()) return 5;
+  return ethOn && !commandCount ? 4 : 1;
 }
 
 unsigned long trafficStart = 0;
@@ -876,7 +943,7 @@ void statusLed() {
     unsigned long t = millis();
     if (flashes == 0) digitalWrite(ledPins[0], t % 2000 < 1000);
     else {
-      if (flashes == 1) t %= 1000; else t %= lightCycle;
+      if (flashes == 1) t %= 1000; else t %= flashes > 3 ? lightLong : lightCycle;
       digitalWrite(ledPins[0], t / lightStep < flashes && t % lightStep < lightFlash);
     }
 }
@@ -1222,7 +1289,7 @@ void setAnaOut() {
     static byte refresh = 0;
     if (++refresh >= numOfAnaOuts) refresh = 0;
     for (byte i = 0; i < numOfAnaOuts; i++) {
-       word value = anaOutValue(i);
+       word value = min(anaOutValue(i), (word)255); // Modbus can write more
        if (value == last[i] && i != refresh) continue;
        last[i] = value;
        analogWrite(anaOutPins[i], value);
@@ -1293,7 +1360,7 @@ int nameAddr(byte n) { return n < numOfLEDControllers ? EEPROM_LED_NAMES + n * 4
 bool nameStored(byte n) { byte c = EEPROM.read(nameAddr(n)); return c != 0 && c != 0xFF; }
 
 void saveNextByte() {
-  if (!eeprom_is_ready()) return;
+  if (!eeprom_is_ready() || vccBad) return; // saveText() is not called with a low voltage
   if (savePos < 41) {
     EEPROM.update(saveAddr + savePos, savedText[savePos]);
     savePos++;
@@ -1390,6 +1457,9 @@ bool liveSteps(Panel& out, unsigned int n) {
   out.print(F(",\"cmdAge\":")); // seconds since the last command, -1 = none since the start
   if (commandCount) out.print((millis() - lastCommandTime) / 1000); else out.print(-1);
   out.print(F(",\"supply\":")); out.print(supply);
+  if (vccBad) out.print(F(",\"lowV\":1"));
+  if (security.passwordLost()) out.print(F(",\"passLost\":1"));
+  if (flashState == 2) out.print(F(",\"fwBad\":1"));
   out.print(F(",\"light\":")); out.print(lightState());
   out.print(F(",\"find\":")); out.print(finding ? (findTime - (millis() - findStart)) / 1000 + 1 : 0);
   out.print(F(",\"testLed\":")); out.print(testLed);
@@ -1464,7 +1534,8 @@ bool sendHealth(Panel& out, unsigned int n) {
   out.print(F(",\"commandsPerSecond\":")); out.print(commandsPerSecond);
   out.print(F(",\"vcc\":")); out.print(vcc);
   out.print(F(",\"vccMin\":")); out.print(vccMin);
-  out.print(F(",\"dipLevel\":["));
+  out.print(F(",\"flash\":[")); out.print(flashState); out.print(F(",\"")); out.print(flashWant, HEX);
+  out.print(F("\"],\"dipLevel\":["));
   for (byte i = 0; i < numOfDipSwitchPins; i++) { if (i) out.print(','); out.print(dipLevel[i]); }
   out.print(']');
   out.print(F(",\"web\":{\"ok\":")); out.print(panel.served);
@@ -1573,6 +1644,15 @@ void factoryReset() {
 }
 void installUpdate() { update.install(updateId); }
 
+// Requests which store something are refused when the supply is failing
+bool refuseLowVoltage(Panel& out, const String& request) {
+  if (!vccBad || !(request.startsWith(F("GET /password")) || request.startsWith(F("GET /security?")) || request.indexOf(F("desc=")) > 0
+      || request.indexOf(F("deleteNames=")) > 0 || request.indexOf(F("modbus=")) > 0 || request.indexOf(F("oneWireCycle=")) > 0)) return false;
+  textReply(out, F("503 Service Unavailable"), F("lowV"), F("The 5 V supply is too low, nothing can be stored."));
+  return true;
+}
+const __FlashStringHelper* lowVoltage() { return vccBad ? F("The supply voltage is too low.") : NULL; }
+
 bool updateReply(Print& out) {
   if (updateError) textReply(out, F("409 Conflict"), F("update"), updateError);
   else textReply(out, F("200 OK"), F("ok"), F("OK"));
@@ -1598,6 +1678,7 @@ bool updateCheckStep(Panel& out, unsigned int n) {
   if (n == 0) updateError = update.checkBegin();
   out.extend();
   if (!updateError && !update.checkDone()) { update.checkPage(); return true; }
+  if (!updateError) updateError = lowVoltage();
   if (!updateError) updateError = update.checkEnd(&updateId);
   if (!updateError) out.after(installUpdate);
   return updateReply(out);
@@ -1608,10 +1689,12 @@ void handleUpdateRequest(Panel& out, const String& request) {
   if (request.startsWith(F("GET /update/info "))) {
     update.printInfo(out);
   } else if (request.startsWith(F("POST /update?begin="))) {
-    updateError = update.begin(updateNumber(request, F("begin="), 10), updateNumber(request, F("crc="), 16), request.indexOf(F("force=1")) != -1);
+    updateError = lowVoltage();
+    if (!updateError) updateError = update.begin(updateNumber(request, F("begin="), 10), updateNumber(request, F("crc="), 16), request.indexOf(F("force=1")) != -1);
     updateReply(out);
   } else if (request.startsWith(F("POST /update?part="))) {
-    updateError = update.partBegin(updateNumber(request, F("part="), 10));
+    updateError = lowVoltage();
+    if (!updateError) updateError = update.partBegin(updateNumber(request, F("part="), 10));
     out.steps(updatePartStep);
   } else if (request.startsWith(F("POST /update?finish="))) {
     out.steps(updateCheckStep);

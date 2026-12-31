@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.pat
 HW = os.environ.get('ARDUINO_HW', '/usr/share/arduino/hardware')
 SKETCH = {'relay': 'FW/Railduino_2_1/Railduino_2_1.ino', 'led': 'FW/Railduino_LED.ino'}
 DIP = {'relay': 1, 'led': 3}
+OLD = os.environ.get('BOOT', '').endswith('boot2013.bin')  # zamčený zavaděč z roku 2013: BOOT=…/boot2013.bin LOCK=0xCF
 COPIER, RECORD, TRAMPOLINE = 0x3BB00, 0x3BF00, 0x200
 
 
@@ -37,6 +38,13 @@ def firmware(name, src):
     open(out(name + '.log'), 'w').write(r.stdout + r.stderr)
     if r.returncode: sys.exit(f'Překlad {name} selhal:\n' + '\n'.join(l for l in r.stderr.splitlines() if 'error' in l)[:3000])
     sh(['avr-objcopy', '-O', 'binary', '-R', '.eeprom', elf(name), out(name + '.bin')])
+    # Kontrolní součet celého firmwaru, deska si podle něj hlídá paměť. Jeho 4 bajty se počítají jako 0xFF
+    mark, b, e = b'RAILDUINO-CRC:\xff\xff\xff\xff', open(out(name + '.bin'), 'rb').read(), open(elf(name), 'rb').read()
+    if mark in b:
+        assert b.count(mark) == e.count(mark) == 1
+        open(elf(name), 'wb').write(e.replace(mark, mark[:-4] + struct.pack('<I', zlib.crc32(b))))
+        sh(['avr-objcopy', '-O', 'binary', '-R', '.eeprom', elf(name), out(name + '.bin')])
+        sh(['avr-objcopy', '-O', 'ihex', '-R', '.eeprom', elf(name), elf(name)[:-3] + 'hex'])
     nm = {l.split()[-1]: int(l.split()[0], 16) for l in sh(['avr-nm', elf(name)], capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
     size, limit = nm['__data_load_end'], (COPIER // 512 - 1) * 256
     print(f'{name}: {size} B, do limitu aktualizace přes web zbývá {limit - size} B')
@@ -70,7 +78,7 @@ def first_boot():
 def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500):
     d = out('run', name); os.makedirs(d, exist_ok=True)
     # LED deska má síťový čip W5100 se 4 spojeními, potvrzení odeslaných dat a odpověď routeru chvíli trvá
-    e = dict(os.environ, BOOT=out('boot.bin'), **(dict(W5100='1', TXLAG='0.4', PINGLAG='0.6') if k == 'led' else {}), **(env or {}))
+    e = dict(os.environ, BOOT=os.environ.get('BOOT') or out('boot.bin'), **(dict(W5100='1', TXLAG='0.4', PINGLAG='0.6') if k == 'led' else {}), **(env or {}))
     ee = ee or (out('relay.eeprom') if k == 'relay' else '-')
     r = subprocess.run([os.environ.get('BOARD') or out('board'), elf(fw or k), str(DIP[k]), str(ms), ee, '0', script], cwd=d, env=e, capture_output=True, text=True, errors='replace', timeout=timeout)
     open(os.path.join(d, 'log'), 'w').write(r.stdout + r.stderr); return r.stdout
@@ -100,30 +108,74 @@ def scenarios():
 
 def faults(only=()):
     """Poruchy, které na stole jde vyrobit jen těžko. Deska nesmí spadnout, musí dál plnit příkazy a po odstranění poruchy se vzpamatovat"""
-    os.makedirs(out('tmp'), exist_ok=True); ee = bytearray(b'\xff' * 4096); ee[10:14] = (5000).to_bytes(4, 'little'); open(out('tmp/faults.eep'), 'wb').write(ee); bad = 0
+    os.makedirs(out('tmp'), exist_ok=True); ee = bytearray(b'\xff' * 4096); ee[10:14] = (5000).to_bytes(4, 'little'); open(out('tmp/faults.eep'), 'wb').write(ee); ee[1] = 1; open(out('tmp/modbus.eep'), 'wb').write(ee); bad = 0
     AU = '|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ=='; PW = 'req /password|X-Railduino: 1|X-New: VGFqbmUtSGVzbG8gMQ=='
     T = {  # název: (příkazy simulátoru, konec v ms)
-        'f_bus': (['9000 owbus 1 short', '9000 owbus 2 open', '30000 udp rail3 ao1 55', '30200 req /live', '30300 req /status', '30500 owbus 1 ok', '30500 owbus 2 ok', '58000 req /status'], 58500),
+        'f_bus': (['9000 owbus 1 short', '9000 owbus 2 open', '29900 light 4400', '30000 udp rail3 ao1 55', '30200 req /live', '30300 req /status', '30500 owbus 1 ok', '30500 owbus 2 ok', '57900 light 3000', '58000 req /status'], 58500),
         'f_noise': (['4000 owbus 1 noise 31', '4000 owbus 2 noise 31', '29000 req /status'], 29500),
         'f_cut': (['4000 owcut 1', '27000 req /status'], 27500),
         'f_chips': (['0 owadd 1 101122334455 23.5', '0 owadd 2 3a1122334455 0', '0 owadd 2 28aabbccdd01 85', '34000 req /status', '34200 req /log?since=0'], 34700),
-        'f_scan': (['0 ow 1 0', f'2500 {PW}', f'4000 req /status{AU}', '4600 ow 1 1', f'4700 req /command?scan=1{AU}|X-Railduino: 1', f'7000 req /status{AU}', f'17000 req /status{AU}'], 17500),
+        'f_scan': (['0 ow 1 0', f'2500 {PW}', f'4000 req /status{AU}', '4600 ow 1 1', f'4700 req /command?scan=1{AU}|X-Railduino: 1', f'7000 req /status{AU}', '16900 light 4400', f'17000 req /status{AU}'], 17500),
         'f_slow': (['3000 lag 100 700', '3100 req /'] + [f'{3200 + i * 50} udp rail3 ao{i % 12 + 1} {i % 200 + 1}' for i in range(120)] + ['3400 udp rail3 led3 dim 9'] * 2 + ['30000 lag 0 0', '33000 req /health', '33300 req /live'], 33800),
         'f_net': (['4000 net empty', '4050 net junk 40', '4100 net junk 300', '4200 net long 300', '4300 net long 1400', '4500 net zero 60', '4700 udp rail3 ao2 99', '5000 req /live'], 5500)}
+    mb = lambda f, r, v, d='': f'mb 00 01 00 00 00 {6 + len(d.split()):02x} 03 {f:02x} {r >> 8:02x} {r & 255:02x} {v >> 8:02x} {v & 255:02x} {d}'
+    # Zámek hesla: technik se přihlásí, potom někdo z jiné adresy hádá. Během zámku nesmí projít ani správné heslo z cizí adresy
+    BAD = '|Authorization: Basic YWRtaW46c3BhdG5lMTIz'
+    T['f_lock'] = ([f'2500 {PW}', f'4000 req /live{AU}', '4400 from 192.168.50.66'] + [f'{4500 + i * 600} req /live{BAD}' for i in range(5)] + [f'7600 req /live{AU}', '7900 from 192.168.50.10', f'8000 req /live{AU}', '8400 from 192.168.50.66', f'38000 req /live{AU}'], 38500)
+    # Modbus TCP: všechny funkce, vadné dotazy a klient, který nečte odpovědi
+    MB = [(3, 0, 2), (4, 0, 125), (1, 0, 9), (2, 0, 2000), (6, 3, 0x1234), (5, 64, 0xFF00), (16, 6, 2, '04 00 11 00 22'), (15, 128, 9, '02 ff 01'), (3, 0, 0), (3, 0xFFFF, 9), (16, 6, 123, '04 00 11'), (9, 0, 1), (3, 3, 6)]
+    T['f_modbus'] = ([f'{4000 + i * 200} {mb(*x)}' for i, x in enumerate(MB)] + ['7000 lag 900000 900000'] + [f'{7100 + i * 100} {mb(4, 0, 125)}' for i in range(150)] + [f'{7120 + i * 100} udp rail3 ao{i % 12 + 1} {i % 200 + 1}' for i in range(150)] + ['23000 lag 0 0', '25500 req /live', '26000 ' + mb(3, 3, 6), '26500 req /health'], 27000)
     for i in range(1, 6): T[f'f_dhcp{i}'] = ([f'0 dhcpbad {i}', '14000 req /status'], 14500)
+    # Podpětí: výstupy jedou dál, do paměti se nezapisuje. Potom krátké výpadky, které RAM přežije, nesmějí vypadat jako stisky resetu
+    H = f'{AU}|X-Railduino: 1'; NP = 'X-New: Tm92ZS1IZXNsbzI='  # nové heslo Nove-Heslo2
+    T['f_vcc'] = ([f'2500 {PW}', f'3000 req /command?desc=Dobre{H}', '4000 vcc 3800', f'4300 req /command?desc=Zle{H}', f'4600 req /command?modbus=1{H}', f'4900 req /password{H}|X-Old: YWRtaW46VGFqbmUtSGVzbG8gMQ==|{NP}', f'5300 req /security?masterIP=192.168.50.99{H}',
+                   '5500 udp rail3 ao1 55', f'5700 req /live{AU}', f'5900 req /status{AU}', '6000 vcc 4500', f'10000 req /command?desc=Zase{H}', f'10500 req /status{AU}', f'10900 req /live{AU}', f'11200 req /log?since=0{AU}'], 11600)
+    # Pět výpadků a potom klid: další reset by obnovení výchozího nastavení zrušil a test by nic nepoznal
+    T['f_flick'] = ([f'2500 {PW}', f'3000 req /command?desc=Test{H}'] + [e for t in range(6000, 21000, 3000) for e in (f'{t - 120} vcc 3900', f'{t} reset 2', f'{t + 40} vcc 5000')] + [f'33000 req /status{AU}'], 33500)
+    # Výpadek uprostřed ukládání hesla: simulátor zapisuje do EEPROM hned, proto se rozepsaný záznam připraví předem
+    # f_save0 = značka rozepsaného hesla, f_save1 = značka je, ale obsah nesedí s kontrolním součtem
+    for i in (0, 1): ee[3000:3042] = bytes([0x5A if i else 0xA5]) + bytes(range(1, 42)); open(out(f'tmp/save{i}.eep'), 'wb').write(ee); T[f'f_save{i}'] = (['3000 req /status', '4000 req /command?desc=Zle|X-Railduino: 1', f'5000 {PW}', '7000 req /status', f'8500 req /status{AU}'], 9500)
+    # Přetečení millis() po 49 dnech a výpadek sítě s rozečtenou stránkou
+    nm = {l.split()[-1]: l.split()[0][-4:] for l in sh(['avr-nm', elf('led')], capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
+    T['f_49d'] = ([f'3000 poke {nm["timer0_millis"]} ffffe000'] + [f'{4000 + i * 100} udp rail3 ao{i % 12 + 1} {i % 200 + 1}' for i in range(200)] + ['25000 req /health', '25300 req /status', '25600 req /live'], 26000)
+    # Poškozený firmware v paměti: jeden bit v textu stránky, který se nespouští
+    place = int(next(l.split()[0] for l in sh(['avr-nm', elf('led')], capture_output=True, text=True).stdout.splitlines() if 'panelPage' in l), 16) + 3000
+    T['f_flash'] = (['20000 req /health', f'20300 flip {place:x}', '20400 udp rail3 ao1 55', '20600 req /live'], 21000)
+    T['f_flash2'] = ([f'10 flip {place:x}', '25000 req /health', '25300 udp rail3 ao1 55', '25500 req /live', '25800 req /log?since=0'], 26200)
+    T['f_net0'] = (['3000 req /', '3030 vanish x', '3040 net0 x', '60000 net1 x', '61000 udp rail3 ao1 55', '75000 req /live', '75300 req /health'], 75700)
+    T['f_dhcp6'] = (['0 dhcpbad 6', '30000 dhcpbad 0', '79000 req /status'], 79500) # náhodné volby v odpovědi, potom zase v pořádku
     if only: T = {k: v for k, v in T.items() if k in only}  # jen vybrané běhy, ostatní výsledky zůstanou z minula
     def one(n):
-        f = out('tmp', n + '.txt'); open(f, 'w').write('\n'.join(T[n][0]) + '\n')
+        f = out('tmp', n + '.txt'); open(f, 'w').write('\n'.join(sorted(T[n][0], key=lambda x: int(x.split()[0]))) + '\n')
         for x in os.listdir(out('run', n)) if os.path.isdir(out('run', n)) else []: os.remove(out('run', n, x))
-        return n, simulate('led', n, f, T[n][1], out('tmp/faults.eep'), env=dict(OWD='led'))
+        return n, simulate('led', n, f, T[n][1], out('tmp/modbus.eep' if n == 'f_modbus' else f'tmp/{n[2:]}.eep' if n[:6] == 'f_save' else 'tmp/faults.eep'), env=dict(OWD='led'))
     def js(n, i): return json.loads(open(out('run', n, f'http{i:02d}.out'), 'rb').read().split(b'\r\n\r\n', 1)[1])
     def check(text, ok):
         nonlocal bad
         bad += not ok; print('OK   ' if ok else 'CHYBA', 'poruchy:', text, flush=True)
     with ThreadPoolExecutor(2) as ex: o = dict(ex.map(one, T)) # jeden průchod všemi čidly trvá asi 25 s
-    check('bez pádů a restartů', all('CRASH' not in x and 'RESET' not in x and '!!!' not in x and 'END' in x for x in o.values()))
+    check('bez pádů a restartů', all('CRASH' not in x and ' CHIP RESET' not in x and '!!!' not in x and 'END' in x for x in o.values()))
     real = {'28': (21.5, 19.25, 85), '26': (22.75,), '10': (23.5,)}
     def sane(q): return all(x['temp'] in real[x['sn'][:2]] for x in q['sensors'] if x['ok'])
+    if only and set(only) <= {'f_dhcp6'}: return bad
+    if 'f_vcc' in T:
+        c = re.findall(r'HTTP/1\.1 (\d+)', o['f_vcc']); lo, st, s2, hi = (js('f_vcc', i) for i in (6, 7, 9, 10)); lg = open(out('run', 'f_vcc', 'http11.out'), 'rb').read()
+        check(f'podpětí: nastavení se odmítne, výstupy jedou dál {c}', c == ['200', '200', '503', '503', '503', '503'] + ['200'] * 6 and lo['lowV'] == 1 and st['light'] == 5 and lo['ao'][0] == 55 and st['desc'] == 'Dobre' and st['modbus'] == 0 and st['masterIP'] == '0.0.0.0')
+        check('po návratu napětí se zase ukládá', 'lowV' not in hi and s2['desc'] == 'Zase' and s2['light'] != 5 and b'too low' in lg)
+        q = open(out('run', 'f_flick', 'http02.out'), 'rb').read(); check('5 krátkých výpadků nesmaže heslo ani nastavení', o['f_flick'].count('RESET BY') == 5 and q.startswith(b'HTTP/1.1 200') and b'"desc":"Test"' in q and b'"passwordSet":1' in q)
+        for i in (0, 1):
+            c = re.findall(r'HTTP/1\.1 (\d+)', o[f'f_save{i}']); check(f'rozepsané heslo po výpadku: web to řekne a je jen pro čtení, nové heslo platí {c}', c == ['200', '403', '200', '401', '200'] and js(f'f_save{i}', 0)['passwordSet'] == 0 and js(f'f_save{i}', 0)['passLost'] == 1 and 'passLost' not in js(f'f_save{i}', 4) and js(f'f_save{i}', 4)['passwordSet'] == 1)
+        h, s2, v = js('f_49d', 0), js('f_49d', 1), js('f_49d', 2); check(f"přetečení hodin po 49 dnech: {h['commands']}/200 příkazů", h['commands'] == 200 and s2['up'] < 60 and v['ao'] == [i % 200 + 1 for i in (192, 193, 194, 195, 196, 197, 198, 199, 188, 189, 190, 191)] and all(x['ok'] for x in s2['sensors']))
+        v, h = js('f_net0', 0), js('f_net0', 1); check(f"výpadek sítě na 57 s: potom se příkaz i web povedou, nejdelší průchod {h['maxLoop']} ms", v['ao'][0] == 55 and h['restarts'] == 0 and h['maxLoop'] < 200)
+        h, a, b = js('f_flash', 0), js('f_flash2', 0), js('f_flash2', 1); check(f"kontrola firmwaru v paměti: v pořádku {h['flash']}, změněný bit pozná {a['flash']}", h['flash'][0] == 1 and a['flash'][0] == 2 and b['fwBad'] == 1 and b['ao'][0] == 55 and 'fwBad' not in js('f_flash', 1) and b'firmware in memory is damaged' in open(out('run', 'f_flash2', 'http02.out'), 'rb').read())
+        if only and 'f_lock' not in only: return bad
+    if 'f_modbus' in T:
+        c = re.findall(r'HTTP/1\.1 (\d+)', o['f_lock']) if 'f_lock' in o else []
+        if c: check(f'zámek hesla: cizí adresa neprojde ani se správným heslem, technik ano {c}', c == ['200', '200'] + ['401'] * 4 + ['429', '429', '200', '200'])
+        r = [x.split() for x in re.findall(r'TCP TX ((?:[0-9a-f]{2} )+)', o['f_modbus'])]; h = js('f_modbus', 1)
+        check(f'Modbus TCP: zápis a čtení registrů, vadné dotazy bez odpovědi ({len(r)} krátkých odpovědí)', r[-1][7:9] == ['03', '0c'] and r[-1] == r[-2] and r[-1][9:11] == ['12', '34'] and r[-1][15:19] == ['00', '11', '00', '22'])
+        check(f"Modbus klient, který nečte odpovědi: {h['commands']}/150 příkazů, nejdelší průchod {h['maxLoop']} ms, potom Modbus jede dál", h['commands'] == 150 and h['maxLoop'] < 200)
+        if only and 'f_bus' not in only: return bad
     a, b = js('f_bus', 1), js('f_bus', 2)
     check('zkrat a odpojení sběrnice: příkazy se plní', js('f_bus', 0)['ao'][0] == 55)
     check(f"zkrat a odpojení: čidla hlásí chybu {[x['err'] for x in a['sensors']]}", sum(x['err'] for x in a['sensors']) > 0 and sane(a))
@@ -142,9 +194,12 @@ def faults(only=()):
     h, v = js('f_slow', 1), js('f_slow', 2); z = open(out('run', 'f_slow', 'http00.out'), 'rb').read().split(b'\r\n\r\n', 1)
     n = int(re.search(rb'Content-Length: (\d+)', z[0], re.I)[1]) if b'ength' in z[0] else len(z[1])
     check(f"pomalá síť (potvrzení 100 až 700 ms): všech 122 příkazů hned, stránka celá, nejdelší průchod {h['maxLoop']} ms", h['commands'] == 122 and h['maxLoop'] < 200 and len(z[1]) == n > 20000 and v['ao'] == [i % 200 + 1 for i in range(108, 120)] and v['led'][2][3] == 9)
+    n = [int(x) for k in ('f_bus', 'f_scan') for x in re.findall(r'LIGHT blue (\d+)', o[k])]; k = [a['light'], b['light'], q[2]['light']]
+    check(f'kontrolka: závada 5 bliknutí, v pořádku 1, bez příkazu 4: {k}, napočítáno {n}', k == [5, 1, 4] and n == [10, 3, 8])
     if only: return bad
     for i, w in enumerate(('uříznutá', 'pro jiný dotaz', 's vadnou délkou', 'odmítnutá', 'poslaná dvakrát'), 1):
         q = js(f'f_dhcp{i}', 0); k = o[f'f_dhcp{i}'].count('DHCP msg'); check(f'DHCP odpověď {w}: web běží, IP {q["ip"]}, dotazů {k}', k < 60 and q['ip'].startswith('192.168.'))
+    q = js('f_dhcp6', 0); check(f'DHCP odpověď s náhodným obsahem: po nápravě se deska vzpamatuje sama, IP {q["ip"]}', q['ip'].startswith('192.168.'))
     return bad
 
 
@@ -264,7 +319,7 @@ def led_web(only=()):
         check('4 stisky resetu ani stisk během blikání nic nesmažou', kept('web_button4', 2) == (1, 'Test') and kept('web_button6', 2) == (1, 'Test') and js('web_button4', 3)['last'] == 'reset button', (kept('web_button4', 2), kept('web_button6', 2), js('web_button4', 3)['last']))
         check('5 stisků resetu obnoví základní nastavení', kept('web_button5', 2) == (0, '') and 'default settings by the button' in body('web_button5', 3)[1].decode(), kept('web_button5', 2))
         check('5 zaseknutí programu za sebou není stisk tlačítka', kept('web_hang', 2) == (1, 'Test') and js('web_hang', 3)['last'].startswith('unexpected restart') and js('web_hang', 3)['restarts'] == 5, (kept('web_hang', 2), js('web_hang', 3)['last'], js('web_hang', 3)['restarts']))
-        n = 'web_supply'; check('chybějící 24 V se pozná a příkazy fungují dál', [js(n, i)['supply'] for i in (1, 2, 4)] == [1, 0, 0] and js(n, 1)['light'] == 1 and '24 V supply' in body(n, 3)[1].decode() and js(n, 4)['ao'][0] == 9 and js(n, 4)['dipNow'] == 19, [(js(n, i)['supply'], js(n, i)['light'], js(n, i)['dipNow']) for i in (0, 1, 2, 4)])
+        n = 'web_supply'; check('chybějící 24 V se pozná a příkazy fungují dál', [js(n, i)['supply'] for i in (1, 2, 4)] == [1, 0, 0] and js(n, 1)['light'] == 4 and js(n, 4)['light'] == 5 and '24 V supply' in body(n, 3)[1].decode() and js(n, 4)['ao'][0] == 9 and js(n, 4)['dipNow'] == 19, [(js(n, i)['supply'], js(n, i)['light'], js(n, i)['dipNow']) for i in (0, 1, 2, 4)])
         check('kontrolka hlásí mlčící router', js('web_router_down', 3)['light'] == 3, js('web_router_down', 3)['light'])
         n = 'web_router_down'; h = js(n, 2); check('výpadek routeru: příkazy i web fungují dál', codes(n) == ['200'] * 4 and js(n, 3)['ao'][:2] == [5, 6], codes(n)); print('       ', h['ping'], dict(maxLoop=h['maxLoop'], longStage=h['longStage']))
     except (OSError, KeyError, ValueError, IndexError) as e: check(f'{n}: {type(e).__name__} {e}', False, codes(n))
@@ -277,7 +332,7 @@ def snapshot(k):
     """Flash v okamžiku, kdy je nový firmware přijatý a začíná kopírování"""
     mid = lambda b: zlib.crc32(re.search(rb'(RAILDUINO-FW:1:\w+:[^;]{1,60});', b)[1]) ^ 0xffffffff
     h = open(os.path.join(ROOT, 'FW/LIBS/RailduinoUpdate/copier.h')).read()
-    cop = bytes(int(x) for x in re.search(r'\{(.*)\}', h, re.S)[1].replace('\n', '').split(',') if x.strip())
+    cop = bytes(int(x) for x in re.search((r'copierCode13' if OLD else r'copierCode\b') + r'\[\] PROGMEM = \{(.*?)\}', h, re.S)[1].replace('\n', '').split(',') if x.strip())
     a, b = (open(out(n + '.bin'), 'rb').read() for n in (k, k + '_test'))
     f = bytearray(b'\xff' * 0x3E000); f[:len(a)] = a; n = (len(b) + 255) >> 8; st = (COPIER >> 8) - n; st -= st <= TRAMPOLINE
     f[TRAMPOLINE << 8:(TRAMPOLINE + 1) << 8] = bytes([0x0C, 0x94, 0, 0]) * 64
@@ -290,7 +345,7 @@ def snapshot(k):
 def cut(a):
     k, c, seed = a
     o = simulate(k, f'cut_{k}_{c}_{seed}'.replace(',', '_'), '/dev/null', 200000, env=dict(FAST='1', NEWFW=out(k + '_test.bin'), IMG=out(k + '.img'), STOPOK='1', CUT=c, SEED=str(seed)))
-    w = re.search(r'WEB RUNS: firmware (\w+)', o); return a, bool(w) and w[1] == 'NEW' and '!!!' not in o, re.findall(r'POWER CUT.*', o)
+    w = re.search(r'WEB RUNS: firmware (\w+)', o); return a, bool(w) and w[1] == 'NEW' and '!!!' not in o and (not OLD or int(re.search(r'green light (\d+)', o)[1]) > 5), re.findall(r'POWER CUT.*', o)
 
 
 def cuts():

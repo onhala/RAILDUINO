@@ -1791,7 +1791,7 @@ void setup() {
 
     // Initialize MODBUS and RS485
     memset(Mb.MbData, 0, sizeof(Mb.MbData));
-    modbus_configure(&Serial3, baudRate, SERIAL_8N1, boardAddress, serial3TxControl, sizeof(Mb.MbData), Mb.MbData);
+    modbus_configure(&Serial3, baudRate, SERIAL_8N1, boardAddress, serial3TxControl, MbDataLen, Mb.MbData);
     Serial3.begin(baudRate);
     Serial3.setTimeout(serial3TimeOut);
     pinMode(serial3TxControl, OUTPUT);

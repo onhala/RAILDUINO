@@ -35,6 +35,7 @@ class ModuleDebug {
   public:
     // regs = output registers saved during the pause, shadow = buffer of the same size
     void begin(word* regs, word* shadow, byte count);
+    void forgetPresses();         // the supply is failing, the next resets are not a button
     bool pressed(byte count);     // the reset button was pressed this many times in a row, then counts from 0
     void loop();                  // once per loop()
     void stage(byte s);           // marks the running part of the program

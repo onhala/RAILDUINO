@@ -53,11 +53,20 @@ Sady spuštěné s `-e PROF=0,1e9` nechají `prof.out` ve složce každého běh
 - `owcut N`: čidlo N se odpojí uprostřed čtení
 - `owadd 1 101122334455 23.5`: další čip, i jiného typu (`10` = DS18S20, `3a` = DS2413)
 - `net empty | junk N | long N | zero N`: prázdný, náhodný, dlouhý a nulový paket na port příkazů
+- `light MS`: kolikrát modrá kontrolka blikla za posledních MS ms
 - `lag A B`: každý TCP paket se potvrdí až za A až B ms, jako v pomalé síti se ztrátami
-- `dhcpbad 1..5`: odpověď DHCP uříznutá, pro jiný dotaz, s vadnou délkou, odmítnutá, poslaná dvakrát
+- `dhcpbad 1..5`: odpověď DHCP uříznutá, pro jiný dotaz, s vadnou délkou, odmítnutá, poslaná dvakrát, `6` náhodný obsah, `0` zase v pořádku
+- `from 192.168.50.66`: další požadavky a příkazy přijdou z této adresy
+- `mb 00 01 …`: dotaz Modbus TCP po bajtech. S `lag 900000 900000` se chová jako klient, který nečte odpovědi
+- `vcc 3800`: napětí procesoru v mV, `flip ADRESA`: poškozený bit firmwaru
+- `net0 x`, `net1 x`: výpadek a návrat sítě, `poke ADRESA HODNOTA`: 32bitová proměnná v RAM (test přetečení `millis()`)
+
+`run.py faults f_lock f_modbus` spustí jen vybrané běhy, `fuzz` posílá náhodné zprávy i do Modbus RTU na RS485.
 
 ## Co simulátor neumí
 
 - Zamykací bity a skutečné chování flash při výpadku. Napůl smazaná stránka se napodobuje náhodnými bity.
 - Přesné chování TCP při ztrátách (napodobuje se jen pozdní potvrzení) a elektrické zapojení desky. Rušení na 1-Wire je jen zjednodušené (vadné bity).
 - Přesný čas. Reléová deska běží asi 2,5× pomaleji než ve skutečnosti, LED deska 5×. Testy ve složce `../bench` proto v simulaci počítají čas zpomaleně (proměnná `K`). Na pomalém počítači ji zvyš.
+
+**Zamčený zavaděč z roku 2013:** `boot2013.bin` je kód přečtený z tovární desky. Aktualizaci s ním vyzkouší `BOOT=/repo/tests/sim/boot2013.bin LOCK=0xCF python3 run.py cuts` a `… run.py bench led aktualizace`. `LOCK` napodobí zámek: zavaděč nejde z firmwaru přečíst a zapnutá přerušení v něm ohlásí chybu.

@@ -29,6 +29,7 @@ class Panel : public Print {
 
     void begin(EthernetServer* server, uint16_t port, WebSecurity* security, Handler handler);
     void loop();                       // once per loop() of the sketch
+    bool (*guard)(Panel& out, const String& request) = NULL; // called before the login is checked, returns true if it has replied
     void reset();                      // after a reset of the network chip
     bool single = false;               // only one socket for the web, the other one belongs to another server
     bool busy() { return sock != MAX_SOCK_NUM; }

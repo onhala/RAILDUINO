@@ -107,6 +107,8 @@ private:
   word MbmPos;
   word MbmBitCount;
   //modbus slave
+  static void sendReply(EthernetClient& client, const uint8_t* data, int length);
+  static bool replyWaiting();
   uint8_t MbsByteArray[260]; // send and recieve buffer
   MB_FC MbsFC;
 };

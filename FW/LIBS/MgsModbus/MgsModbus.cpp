@@ -1,4 +1,5 @@
 #include "MgsModbus.h"
+#include <SPI.h>
 #include <utility/w5100.h>
 
 #define MB_IDLE_MAX 300000UL // ms without a request, then the only connection is closed so that another client can connect
@@ -214,22 +215,50 @@ static EthernetClient singleClient() {
   return EthernetClient();
 }
 
+// The reply is given to the chip without waiting. EthernetClient::write() would wait for a client which does not read its
+// data for ever, the watchdog would restart the module and switch the outputs off.
+static uint8_t replySocket = MAX_SOCK_NUM; // the chip is still sending the last reply to this one
+static uint16_t replySince;
+
+void MgsModbus::sendReply(EthernetClient& client, const uint8_t* data, int length)
+{
+  replySocket = client.getSocketNumber();
+  replySince = millis();
+  Ethernet.socketBufferData(replySocket, 0, data, length);
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  W5100.writeSnIR(replySocket, SnIR::SEND_OK);
+  W5100.execCmdSn(replySocket, Sock_SEND);
+  SPI.endTransaction();
+}
+
+// Nothing else is read before the last reply is gone, a client which has not taken it in a second is disconnected
+bool MgsModbus::replyWaiting()
+{
+  if (replySocket == MAX_SOCK_NUM) return false;
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  bool sent = W5100.readSnIR(replySocket) & SnIR::SEND_OK;
+  SPI.endTransaction();
+  uint8_t s = Ethernet.socketStatus(replySocket);
+  if (!sent && (s == SnSR::ESTABLISHED || s == SnSR::CLOSE_WAIT)) {
+    if ((uint16_t)millis() - replySince < 1000) return true;
+    Ethernet.socketClose(replySocket);
+  }
+  replySocket = MAX_SOCK_NUM;
+  return false;
+}
+
 void MgsModbus::MbsRun()
 {  
+  if (replyWaiting()) return;
   //****************** Read from socket ****************
   EthernetClient client = MbsSingle ? singleClient() : MbServer.available();
   if(client.available())
   {
     if (MbsFilter && !MbsFilter(client.remoteIP())) {client.stop(); return;}
     delay(10);
-    int i = 0;
-    while(client.available())
-    {
-      int c = client.read();
-      if (i < (int)sizeof(MbsByteArray)) MbsByteArray[i++] = c;  // longer request must not overwrite memory
-    }
-    // Incomplete request or registers outside of MbData - close the connection
-    if (i < 12 || !MbsRequestValid(i)) {client.stop(); return;}
+    int i = client.read(MbsByteArray, sizeof(MbsByteArray));
+    // Incomplete or too long request or registers outside of MbData - close the connection
+    if (i < 12 || client.available() || !MbsRequestValid(i)) {client.stop(); return;}
     MbsFC = SetFC(MbsByteArray[7]);  //Byte 7 of request is FC
     if (MbsWriteFilter && !MbsWriteFilter() && (MbsFC == MB_FC_WRITE_COIL || MbsFC == MB_FC_WRITE_REGISTER
         || MbsFC == MB_FC_WRITE_MULTIPLE_COILS || MbsFC == MB_FC_WRITE_MULTIPLE_REGISTERS)) {
@@ -237,7 +266,7 @@ void MgsModbus::MbsRun()
       MbsByteArray[5] = 3;
       MbsByteArray[7] |= 0x80;
       MbsByteArray[8] = 6;
-      client.write(MbsByteArray, 9);
+      sendReply(client, MbsByteArray, 9);
       MbsFC = MB_FC_NONE;
     }
   } else if (!MbsSingle) client.stop();
@@ -260,8 +289,6 @@ void MgsModbus::MbsRun()
       }
     }
     MessageLength = ByteDataLength + 9;
-    client.write(MbsByteArray, MessageLength);
-    MbsFC = MB_FC_NONE;
   }
   //****************** Read Registers (3 & 4) ******************
   if(MbsFC == MB_FC_READ_REGISTERS || MbsFC == MB_FC_READ_INPUT_REGISTER) {
@@ -276,18 +303,14 @@ void MgsModbus::MbsRun()
       MbsByteArray[10 + i * 2] =  lowByte(MbData[Start + i]);
     }
     MessageLength = ByteDataLength + 9;
-    client.write(MbsByteArray, MessageLength);
-    MbsFC = MB_FC_NONE;
   }
   //****************** Write Coil (5) **********************
   if(MbsFC == MB_FC_WRITE_COIL) {
     Start = word(MbsByteArray[8],MbsByteArray[9]);
     if (word(MbsByteArray[10],MbsByteArray[11]) == 0xFF00){SetBit(Start,true);}
     if (word(MbsByteArray[10],MbsByteArray[11]) == 0x0000){SetBit(Start,false);}
-    MbsByteArray[5] = 2; //Number of bytes after this one.
-    MessageLength = 8;
-    client.write(MbsByteArray, MessageLength);
-    MbsFC = MB_FC_NONE;
+    MbsByteArray[5] = 6; //Number of bytes after this one.
+    MessageLength = 12;
   } 
   //****************** Write Register (6) ******************
   if(MbsFC == MB_FC_WRITE_REGISTER) {
@@ -295,8 +318,6 @@ void MgsModbus::MbsRun()
     MbData[Start] = word(MbsByteArray[10],MbsByteArray[11]);
     MbsByteArray[5] = 6; //Number of bytes after this one.
     MessageLength = 12;
-    client.write(MbsByteArray, MessageLength);
-    MbsFC = MB_FC_NONE;
   }
   //****************** Write Multiple Coils (15) **********************
   if(MbsFC == MB_FC_WRITE_MULTIPLE_COILS) {
@@ -308,8 +329,6 @@ void MgsModbus::MbsRun()
       SetBit(Start + i,bitRead(MbsByteArray[13 + (i/8)],i-((i/8)*8)));
     }
     MessageLength = 12;
-    client.write(MbsByteArray, MessageLength);
-    MbsFC = MB_FC_NONE;
   }  
   //****************** Write Multiple Registers (16) ******************
   if(MbsFC == MB_FC_WRITE_MULTIPLE_REGISTERS) {
@@ -322,9 +341,9 @@ void MgsModbus::MbsRun()
       MbData[Start + i] =  word(MbsByteArray[ 13 + i * 2],MbsByteArray[14 + i * 2]);
     }
     MessageLength = 12;
-    client.write(MbsByteArray, MessageLength);
-    MbsFC = MB_FC_NONE;
   }
+  if (MbsFC != MB_FC_NONE) sendReply(client, MbsByteArray, MessageLength);
+  MbsFC = MB_FC_NONE;
 }
 
 

@@ -31,6 +31,7 @@ void Panel::take(uint8_t s) {
   outLen = inPos = inLen = 0;
   line.limit = 180; // the longest one is /command?desc= with 40 encoded characters
   security->beginRequest(line, request);
+  security->setPeer(EthernetClient(s).remoteIP());
 }
 
 // The connection does not work any more
@@ -158,7 +159,7 @@ void Panel::loop() {
   if (state == LOGIN) { // the headers are stored, the memory of the last line is free
     if (security->loginStep(line.sha, loginNo)) return;
     state = REPLYING;
-    if (security->authorize(*this, request)) handler(*this, request);
+    if (!(guard && guard(*this, request)) && security->authorize(*this, request)) handler(*this, request);
     request = (const char*)NULL;
     flushOut();
     return;

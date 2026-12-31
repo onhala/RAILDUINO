@@ -35,7 +35,7 @@ class FirmwareUpdate {
 
     // Parts for a webserver which must not wait. Functions with a text return NULL or the reason of the failure.
     static byte lockBits();
-    static bool possible();     // false = locked bootloader, use USB
+    static bool possible();     // false = unknown bootloader, use USB
     void printInfo(Print& client);
     const __FlashStringHelper* begin(uint32_t newSize, uint32_t newCrc, bool force);
     void cancel() { size = 0; }

@@ -108,7 +108,7 @@ Příkazy zadané bez odpovědi se samy neopakují a web řekne, že neví, jest
 
 - **Zamčený zavaděč.** Zámek `0xCF` (běžné tovární nastavení Arduina, přečteno na jedné desce) zakazuje aplikaci zavaděč číst a podle datasheetu vypíná přerušení, dokud zavaděč běží. Otisk ani dnešní návrat přes přerušení watchdogu proto nemohou fungovat. Na skutečné desce nevyzkoušeno, simulátor zámek nenapodobuje.
 - **Chyba v instalaci.** `copier.c` nastaví adresu mazání jen před prvním pokusem, zavaděč ji po zápisu zvýší. Opakovaný pokus by smazal sousední stránku. Opravit i v reléovém firmwaru.
-- **Možná cesta bez přerušení:** nechat zavaděč dokončit příkaz a odejít jeho vlastním skokem do aplikace, kde by řízení převzala stránka se skoky na `0x20000`. Je to jen nápad, nejdřív ověřit v rozboru, simulátoru se zámkem a pak na stole.
+- **Cesta bez přerušení nalezena 31. 12. 2026:** když je `r7` nenulové, zavaděč po zápisu skočí na adresu 0 a RAM nechá být. Celá instalace prošla v simulátoru na zavaděči přečteném z desky. Podrobnosti jsou v `boot2013.h`, postup na stole v [zkouska-aktualizace-pres-web.md](zkouska-aktualizace-pres-web.md).
 - Starý zavaděč z roku 2013: zápis stránky od `0x3F89E`, data `Y+11`, adresa zápisu `Y+0x120`, mazání `Y+0x132`, rámec aspoň `0x13A` bajtů.
 - **Výměna zavaděče se dělat nebude** (rozhodnuto 29. 12. 2026): vyžadovala by ISP programátor a fyzický zásah do každé desky. Když se nepotvrdí cesta bez přerušení, zůstane nahrávání přes USB.
 - **Když to deska neumí,** web to řekne hned, bez zkušebního zápisu: „Tahle deska neumí aktualizaci přes web, použij USB.“
@@ -187,7 +187,7 @@ Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se
   - **Web ve skutečném prohlížeči automaticky:** klikání a rozložení na telefonu i počítači. `browser.py` se dnes pouští ručně.
   - **Přehled pokrytí:** které funkce a větve firmwaru testy vůbec nespustí. Podle něj doplnit scénáře.
   - **Chyby z desky jako testy:** každou chybu ze zkoušky na stole nejdřív napodobit tady, potom opravit.
-- **Zbývá: bezpečnostní kontrola a zkouška odolnosti.** Až po úspoře místa, aby se kontroloval výsledný kód. Zkoušet jen v simulátoru a na desce na stole (adresa 14 nebo 15).
+- **Bezpečnostní kontrola a zkouška odolnosti** jsou v simulátoru hotové, výsledek je v [bezpecnostni-kontrola.md](bezpecnostni-kontrola.md). Původní zadání: až po úspoře místa, aby se kontroloval výsledný kód. Zkoušet jen v simulátoru a na desce na stole (adresa 14 nebo 15).
   1. **Čtení kódu:** všechny vstupy ze sítě, tedy web, UDP, Modbus TCP, RS485, DHCP a odpovědi na ping. Hranice bufferů, přetečení čísel, neúplná a příliš dlouhá data.
   2. **Přihlášení:** obejití hesla, zámek po 5 pokusech, změna hesla, požadavky z cizích stránek (`X-Railduino`), vložení skriptu přes popis desky, čidla nebo ladicí výpis.
   3. **Aktualizace přes web:** podvržený, poškozený a přerušený firmware. Kontrolní součet chrání před chybou přenosu, ne před útočníkem.
@@ -199,17 +199,21 @@ Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se
 
 Zatím jen záměr, nic z toho není naprogramované.
 
-- **Seznam desek v okolí.** Desky samy vysílají zprávy `railN …` na UDP 55555, web je může ukázat a zrychlit tak hledání chyb při oživování.
-  - Ze zprávy jde poznat číslo desky, IP adresa odesílatele a čas poslední zprávy. Popis, verze ani typ v ní nejsou.
-  - Hodně pomůže u dvou desek se stejným číslem a u desky, která mlčí.
-  - `hb` posílá LED deska jen se zapnutým Modbus RTU (DIP 6 ON). Jinak vysílá jen hodnoty čidel. Deska bez čidel tedy mlčí a pro seznam bude potřeba pravidelná zpráva vždy.
-  - Broadcast neprojde mezi VLAN, seznam tedy ukáže jen desky ve stejné síti. Web to musí říct.
-- **Co je potřeba vyřešit předem:**
-  - Místo ve flash: `.7` má do limitu pro aktualizaci přes web asi 1,9 kB.
-  - Příjem: síťový čip má 4 spojení a všechna jsou rozdělená. Nabízí se přijímat stejným spojením, kterým deska vysílá. To si ale půjčuje i ping na router.
-  - Zprávy cizích desek nesmějí zdržet příkazy ani zabrat paměť. Počet řádků musí být pevně omezený.
-- **Posouzení UX celého webu** (odloženo 29. 12. 2026, začít jím `.9`). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
+- **Posouzení UX celého webu** (odloženo 29. 12. 2026). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
   1. Co je v dnešním webu moc dlouhé, zdvojené nebo na špatném místě, i na mobilu u rozvaděče.
   2. Nové rozdělení do záložek a pořadí částí. Žádná funkce nesmí zmizet.
-  3. Kam dát seznam okolních desek, co má být v řádku a jak ukázat stavy: nic neslyším, deska mlčí, stejné číslo, jiná VLAN.
-  4. U každé změny odhad, kolik místa přidá nebo ubere.
+  3. U každé změny odhad, kolik místa přidá nebo ubere.
+
+### Vyřazeno: seznam desek v okolí
+
+Rozhodnuto 31. 12. 2026. Web měl ukázat ostatní desky ve stejné síti podle zpráv `railN …`, které samy vysílají na UDP 55555.
+
+- **Podmínka zadání:** nepřidávat kvůli tomu nové zprávy a vystačit s dnešním provozem a spojeními.
+- **Spojení by nechybělo.** W5100 má 4 a všechna jsou obsazená, ale zprávy by šlo přijímat na spojení, kterým deska vysílá. Muselo by používat port 55555 místo 55554, změnil by se tedy port odesílatele.
+- **Seznam by ale nebyl úplný:**
+  - LED deska bez čidel nic nevysílá, `hb` posílá jen se zapnutým Modbus RTU. Bez nové zprávy by chyběla právě deska, kterou člověk hledá.
+  - Ze zprávy se pozná jen číslo desky, IP adresa a čas. Popis, verze ani typ v ní nejsou.
+  - Broadcast neprojde mezi VLAN.
+- **Přínos je malý.** Adresy desek ukáže router. Další příjem by navíc nesměl zdržet příkazy ani zabrat paměť. Užitečné by bylo jen odhalení dvou desek se stejným číslem.
+
+Vrátit se k tomu má smysl, jen kdyby desky začaly z jiného důvodu pravidelně vysílat, že běží.

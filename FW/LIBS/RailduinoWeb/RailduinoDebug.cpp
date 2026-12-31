@@ -103,6 +103,8 @@ bool ModuleDebug::pressed(byte count) {
   return true;
 }
 
+void ModuleDebug::forgetPresses() { trace.presses = 0; }
+
 void ModuleDebug::restart() {
   cli(); // the sketch jumps to address 0, a running interrupt must not touch variables which are being initialized
   trace.wanted = 1;

@@ -6,6 +6,7 @@
 // EEPROM layout: 0 password mark, 1-8 salt, 9-40 hash, 41 CRC of 1-40, 42 filter mark, 43-46 IP address, 47 CRC of 43-46
 #define SEC_MARK 0x5A
 #define SEC_PASS 0
+#define SEC_WRITING 0xA5         // password mark while a new password is being written
 #define SEC_FILTER 42
 #define SEC_HASH_ROUNDS 20
 #define SEC_MAX_WRONG 5
@@ -188,6 +189,12 @@ bool WebSecurity::hashStep(Sha& x, byte& n) {
   return true;
 }
 
+// The power failed while the password was being saved, or the record is damaged. 0 and 0xFF = it has never been set or was deleted.
+bool WebSecurity::passwordLost() {
+  byte mark = EEPROM.read(addr + SEC_PASS);
+  return !passSet && mark != 0 && mark != 0xFF;
+}
+
 void WebSecurity::savePassword(const char* password) {
   // New salt from the previous one and the time of the change
   Sha x;
@@ -201,7 +208,7 @@ void WebSecurity::savePassword(const char* password) {
   byte rec[40];
   memcpy(rec, salt, 8);
   memcpy(rec + 8, hash, 32);
-  EEPROM.update(addr + SEC_PASS, 0); // not valid until everything is written
+  EEPROM.update(addr + SEC_PASS, SEC_WRITING); // not valid until everything is written
   for (byte i = 0; i < 40; i++) EEPROM.update(addr + 1 + i, rec[i]);
   EEPROM.update(addr + 41, crc8(rec, 40));
   EEPROM.update(addr + SEC_PASS, SEC_MARK);
@@ -250,7 +257,8 @@ bool WebSecurity::locked() {
 bool WebSecurity::verifyStep(char* b64, Sha& x, byte& n) {
   if (n == 0) {
     if (!b64[0]) return false; // no password was sent (first request of a browser, monitoring) - not an attempt to guess it
-    if (strcmp(b64, acceptedAuth) == 0) return false;
+    // Without the address anybody could go on guessing during the lock, the right password would pass
+    if (strcmp(b64, acceptedAuth) == 0 && (peer == acceptedIP || !locked())) { acceptedIP = peer; return false; }
     if (locked()) { b64[0] = 0; return false; }
     char plain[6 + WEB_PASS_MAX + 1];
     bool ok = b64Decode(b64, plain, sizeof(plain)) && strncmp_P(plain, PSTR("admin:"), 6) == 0;
@@ -263,6 +271,7 @@ bool WebSecurity::verifyStep(char* b64, Sha& x, byte& n) {
     for (byte i = 0; i < 32; i++) diff |= shaByte(x, i) ^ hash[i];
     if (diff == 0) {
       strcpy(acceptedAuth, b64);
+      acceptedIP = peer;
       wrongPasswords = 0;
       return false;
     }
@@ -347,6 +356,7 @@ bool WebSecurity::readRequest(BufferedClient& client, String& request) {
   RequestLine line;
   line.limit = 400;
   beginRequest(line, request);
+  setPeer(client.remoteIP());
   unsigned long start = millis();
   while (client.connected() && millis() - start < 500) {
     if (client.available() && feed(client.read(), line, request)) return true;

@@ -40,7 +40,8 @@ static int dhcpBad=0; // 1 cut in the middle, 2 other transaction, 3 option long
 static void dhcp(int s,u8*d,int n){u8 r[300]={2,1,6,0};memcpy(r+4,d+4,4);memcpy(r+16,ME,4);memcpy(r+20,GW,4);memcpy(r+28,d+28,16);
  r[236]=0x63;r[237]=0x82;r[238]=0x53;r[239]=0x63;int t=0;for(int i=240;i<n&&d[i]!=255;){if(d[i]==0){i++;continue;}if(d[i]==53)t=d[i+2];i+=2+d[i+1];}
  u8 o[]={53,1,t==1?2:5,54,4,192,168,50,1,51,4,0,0,14,16,1,4,255,255,255,0,3,4,192,168,50,1,6,4,192,168,50,1,255};memcpy(r+240,o,sizeof o);
- printf("%9.1f  DHCP msg %d %s\n",ms(),t,ms()>=dhcpfrom?"answered":"ignored");if(ms()>=dhcpfrom){int l=240+sizeof o;if(dhcpBad==1)l=250;if(dhcpBad==2)r[4]^=0x55;if(dhcpBad==3)r[244]=250;if(dhcpBad==4&&t!=1)r[242]=6;udpin(s,GW,67,r,l);if(dhcpBad==5)udpin(s,GW,67,r,l);}}
+ printf("%9.1f  DHCP msg %d %s\n",ms(),t,(lan&&ms()>=dhcpfrom)?"answered":"ignored");if((lan&&ms()>=dhcpfrom)){int l=240+sizeof o;if(dhcpBad==1)l=250;if(dhcpBad==2)r[4]^=0x55;if(dhcpBad==3)r[244]=250;if(dhcpBad==6)for(int z=240;z<l;z++)r[z]=rand();if(dhcpBad==4&&t!=1)r[242]=6;udpin(s,GW,67,r,l);if(dhcpBad==5)udpin(s,GW,67,r,l);}}
+static double blueT[64]={0};static unsigned blueN=0,greenN=0;
 static double lagA=0,lagB=0; // lag A B: every TCP packet is confirmed after A to B ms, as in a slow network with lost packets
 static double txlag=0,pinglag=0,okT[8],pgT=0;static int pgS=-1,pgN,txn[8];static u8 pgB[64];static u8 rt[2];static int vanish=-1;static double vanT[8];static int bridge=0,bfd[8]={-1,-1,-1,-1,-1,-1,-1,-1},lfd=-1;static int quiet=0;static long httpDone=0;static char httpLast[64];static u8 sh[8][2];static void cmd(int s,u8 c){u8*r=sr[s];
  if(c==1){okT[s]=0;txn[s]=0;r[3]=(r[0]&15)==1?0x13:(r[0]&15)==2?0x22:0x32;rxw[s]=rxc[s]=txc[s]=0;s16(sh[s],0);s16(r+0x24,0);s16(r+0x28,0);}
@@ -115,7 +116,7 @@ static void owStep(void){static int prev[8],lev[8];static double fall[8];static 
 static void owAdd(const char*hex,int bus,double t,double vad,double vs){OW*o=ow+now_++;memset(o,0,sizeof*o);for(int i=0;i<7;i++){unsigned x;sscanf(hex+2*i,"%2x",&x);o->rom[i]=x;}o->rom[7]=crc8(o->rom,7);o->bus=bus;o->on=1;o->t=t;o->vad=vad;o->vs=vs;}
 // ---------------- wires on the desk
 static int wire[24][3],ext24[24],loop_=0;static double inV[2]={0,0};
-static double anaV[16];static u8 adH;static uint8_t adch(struct avr_t*a,avr_io_addr_t ad,void*p){return a->data[0x79]=adH;}
+static int lockb=-1;static double anaV[16];static u8 adH;static uint8_t adch(struct avr_t*a,avr_io_addr_t ad,void*p){return a->data[0x79]=adH;}
 static uint8_t adcl(struct avr_t*a,avr_io_addr_t ad,void*p){int ch=(a->data[0x7c]&7)|(a->data[0x7b]&8);int v=(int)(anaV[ch]/5.0*1023+.5);if(v>1023)v=1023;adH=v>>8;a->data[0x78]=v;a->data[0x79]=v>>8;return v;}
 // LED board: the 1-Wire buses are on the analog inputs 9 and 10. simavr converts them, but keeps voltages only for the channels 0-7
 static avr_io_read_t lowR,highR;static void*lowP,*highP;
@@ -143,6 +144,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
  elf_firmware_t f={0};if(strstr(v[1],".bin")){FILE*q=fopen(v[1],"r");fread(A->flash,1,262144,q);A->codeend=A->flashend;A->pc=A->reset_pc=0x3e000;}else if(strstr(v[1],".hex")){uint32_t dz,st;u8*d=read_ihex_file(v[1],&dz,&st);memcpy(A->flash+st,d,dz);A->codeend=A->flashend;A->pc=0;}else{elf_read_firmware(v[1],&f);avr_load_firmware(A,&f);A->frequency=16000000;}
  A->avcc=A->aref=A->vcc=5000;
+ if(getenv("LOCK"))lockb=strtol(getenv("LOCK"),0,0);
  {FILE*q=fopen(getenv("BOOT"),"r");memset(A->flash+0x3e000,255,0x2000);fread(A->flash+0x3e000,1,0x2000,q);fclose(q);A->codeend=A->flashend;A->reset_pc=0x3e000;A->pc=0x3e000;}
  u8*newfw=0;int newn=0;if(getenv("NEWFW")){newfw=malloc(262144);FILE*q=fopen(getenv("NEWFW"),"r");newn=fread(newfw,1,262144,q);fclose(q);}
  if(getenv("IMG")){FILE*q=fopen(getenv("IMG"),"r");fread(A->flash,1,0x3e000,q);fclose(q);}
@@ -162,7 +164,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  int di[24];for(int i=0;i<24;i++)di[i]=1;
  struct{double t;char k[8];char a[420];}ev[400];int ne=0,ie=0;FILE*s=fopen(v[6],"r");char ln[500];
  while(s&&fgets(ln,500,s)){ln[strcspn(ln,"\n")]=0;if(sscanf(ln,"%lf %7s %419[^\n]",&ev[ne].t,ev[ne].k,ev[ne].a)>=2)ne++;}
- for(int i=0;i<ne;i++){if(!strcmp(ev[i].k,"dhcp"))dhcpfrom=atof(ev[i].a);if(!strcmp(ev[i].k,"noping"))ping=0;if(!strcmp(ev[i].k,"dhcpbad"))dhcpBad=atoi(ev[i].a);}
+ for(int i=0;i<ne;i++){if(!strcmp(ev[i].k,"dhcp"))dhcpfrom=atof(ev[i].a);if(!strcmp(ev[i].k,"noping"))ping=0;if(!strcmp(ev[i].k,"dhcpbad")&&ev[i].t==0)dhcpBad=atoi(ev[i].a);}
  if(w51){anaV[9]=anaV[10]=4.95;lowR=A->io[0x78-0x20].r.c;lowP=A->io[0x78-0x20].r.param;highR=A->io[0x79-0x20].r.c;highP=A->io[0x79-0x20].r.param;if(lowR)A->io[0x78-0x20].r.c=adclLed;if(highR)A->io[0x79-0x20].r.c=adchLed;}
  for(int i=0;i<24;i++)EXT(inm[i],1);EXT("F3",!(addr&1));EXT("F2",!(addr>>1&1));EXT("F1",!(addr>>2&1));EXT("F0",!(addr>>3&1));EXT("F4",0);EXT("F5",1);EXT("K0",1);
  /* DIP přepínače drží svou úroveň i proti vnitřnímu odporu procesoru */
@@ -191,6 +193,13 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"ow")){sscanf(a,"%d %d",&n,&x);ow[n].on=x;}
    else if(!strcmp(k,"owbus")){char w[12];x=1;sscanf(a,"%d %11s %d",&n,w,&x);n=n==1?2:1;busSt[n]=!strcmp(w,"short")?1:!strcmp(w,"open")?2:!strcmp(w,"noise")?3:0;busN[n]=x;printf("%9.1f  1-Wire bus %s\n",ms(),a);
     anaV[8+n]=busSt[n]==1?0:4.95;} // the same pins are A9 and A10
+   else if(!strcmp(k,"light")){int n=0;for(int i=0;i<64;i++)if(blueT[i]>ms()-atof(a))n++;printf("%9.1f  LIGHT blue %d in %s ms\n",ms(),n,a);}
+   else if(!strcmp(k,"vcc")){A->vcc=A->avcc=A->aref=atoi(a);printf("%9.1f  VCC %s mV\n",ms(),a);} // supply of the processor in mV
+   else if(!strcmp(k,"flip")){unsigned q;sscanf(a,"%x",&q);A->flash[q]^=4;printf("%9.1f  FLASH DAMAGED at %x\n",ms(),q);} // one bit of the firmware
+   else if(!strcmp(k,"net0"))lan=ping=0,printf("%9.1f  NETWORK DOWN\n",ms()); // router and all clients are gone
+   else if(!strcmp(k,"net1"))lan=ping=1,printf("%9.1f  NETWORK UP\n",ms());
+   else if(!strcmp(k,"poke")){unsigned q,w;sscanf(a,"%x %x",&q,&w);for(int z=0;z<4;z++)A->data[(q&0xffff)+z]=w>>(8*z);printf("%9.1f  POKE %x = %x\n",ms(),q,w);} // 32-bit variable in RAM
+   else if(!strcmp(k,"dhcpbad"))dhcpBad=atoi(a);
    else if(!strcmp(k,"lag")){sscanf(a,"%lf %lf",&lagA,&lagB);printf("%9.1f  LAG %s\n",ms(),a);}
    else if(!strcmp(k,"owcut")){owCut=atoi(a);}
    else if(!strcmp(k,"owadd")){char w[20];double q;sscanf(a,"%d %19s %lf",&n,w,&q);owAdd(w,n==1?2:1,q,0,0);printf("%9.1f  1-Wire new chip %s\n",ms(),a);}
@@ -228,6 +237,11 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    if(pc==0x3bb00&&!inCopy){inCopy=1;printf("%9.1f  COPIER starts\n",ms());if(!copierSeen++&&E_SNAP){FILE*q=fopen(E_SNAP,"w");fwrite(A->flash,1,0x3e000,q);fclose(q);if(E_SNAPEND)break;}}
    if(rww&&pc<0x3e000&&viol++<5)printf("%9.1f  !!! code at %x runs while flash is being written\n",ms(),pc);
    if(busy){if(A->cycle>=busy){busy=0;A->data[0x57]&=~1;}else A->data[0x57]|=1;}
+   if(lockb>=0){unsigned op=A->flash[pc]|A->flash[pc+1]<<8,zz=A->data[30]|A->data[31]<<8; // locked bootloader: LOCK=0xCF
+     if(pc<0x3e000&&(op&0xfe0f)==0x9004&&(A->data[0x57]&9)==9){avr_run(A);A->data[op>>4&31]=zz==1?lockb:255;A->data[0x57]&=~9;continue;}
+     if(pc<0x3e000&&(op&0xfe0e)==0x9006&&(zz|A->data[0x5b]<<16)>=0x3e000){avr_run(A);A->data[op>>4&31]=0;continue;}
+     if(pc>=0x3e000&&pp<0x3e000&&pp>0x100&&A->sreg[7])printf("%9.1f  !!! interrupts are on in the locked bootloader\n",ms());
+     if(fast&&pc==0x3fc24&&!busy){A->cycle+=800000;A->pc=0x3fc3a;continue;}}
    if(A->flash[pc]==0xe8&&A->flash[pc+1]==0x95){int m=A->data[0x57]&0x3f;unsigned z=A->data[30]|A->data[31]<<8|A->data[0x5b]<<16;
      if(pc<0x3e000){printf("%9.1f  !!! SPM from application %x\n",ms(),pc);break;}
      if(busy)printf("%9.1f  !!! SPM while busy\n",ms());
@@ -247,13 +261,14 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    if(pc==0&&inCopy)inCopy=0;
    if(pc==0x3e000&&pp<0x3e000&&pp)printf("%9.1f  CHIP RESET (from %x)\n",ms(),pp);
    if(newfw&&!done&&(bt&1023)==0){for(int q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80&&pc<0x3b000){static double t0=0;if(!t0)t0=ms();if(ms()-t0>200){done=1;}break;}
-     if(done){int d=memcmp(A->flash,newfw,newn);unsigned mg=A->flash[0x3bf00]|A->flash[0x3bf01];printf("%9.1f  WEB RUNS: firmware %s, record %s, cuts %d\n",ms(),d?"DIFFERENT":"NEW",mg==0x5244||mg?"PENDING":"cleared",ci);if(E_STOPOK)break;}}
+     if(done){int d=memcmp(A->flash,newfw,newn);unsigned mg=A->flash[0x3bf00]|A->flash[0x3bf01];printf("%9.1f  WEB RUNS: firmware %s, record %s, cuts %d, green light %d\n",ms(),d?"DIFFERENT":"NEW",mg==0x5244||mg?"PENDING":"cleared",ci,greenN);if(E_STOPOK)break;}}
    bt+=bridge?0:1;}
   if(E_PCS&&(bt&0x7ffff)==0)printf("%9.1f pc %x cyc %llu\n",ms(),A->pc,(unsigned long long)A->cycle);
   {static unsigned q1;if(E_VEC&&A->pc>0&&A->pc<0xe4&&(A->pc&3)==0&&A->pc!=0x5c&&A->pc!=0x30)printf("%9.1f vector %d from %x\n",ms(),A->pc/4,q1);if(E_VEC&&A->pc>=0x3e000&&q1<0x3e000)printf("%9.1f boot from %x\n",ms(),q1);q1=A->pc;}
   {static unsigned rg[256];static int ri,dn;rg[ri++&255]=A->pc;if(E_VEC&&!dn&&A->pc>=0x1d000&&A->pc<0x3bb00){dn=1;for(int i=0;i<256;i++)printf("%x ",rg[(ri+i)&255]);printf("\nsp %x\n",A->data[0x5d]|A->data[0x5e]<<8);}}
   unsigned p0=A->pc;uint64_t c0=A->cycle;
   if(stop_)break;int st=avr_run(A);if(prof&&ms()>=pf&&ms()<pt)prof[p0>>1]+=A->cycle-c0;if(st==cpu_Done||st==cpu_Crashed){printf("%9.1f CRASH state %d pc=%x\n",ms(),st,A->pc);break;}
+  {static u8 pb,pg;u8 b=A->data[0x25]>>7,g=A->data[0x102]&1;if(b&&!pb)blueT[blueN++&63]=ms();if(g&&!pg)greenN++;pb=b;pg=g;} // lights of the module
   if(A->pc==0&&pp&&pp<0x3bb00){printf("%9.1f  RESET (pc=0 from %x)\n",ms(),pp);}
   if(A->pc==0x3e000&&pp&&pp<0x3e000){printf("%9.1f  CHIP RESET\n",ms());pins(addr);}
   pp=A->pc;

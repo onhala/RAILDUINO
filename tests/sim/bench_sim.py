@@ -49,7 +49,7 @@ class Op(R.Operator):
         v={'pwm':12.1,'vcc':24.0}.get(key,5.02 if key.startswith('lao') else 24.0); print('❓',t,'->',v,flush=True); return v
 if __name__=='__main__':
     n='led' if led else 'relay'; d=os.path.join(HERE,'out','run','bench_'+n); os.makedirs(d,exist_ok=True); os.chdir(d)
-    env=dict(os.environ,OWD=n,UDPIN=str(UI),UDPOUT=str(UL),BOOT=os.path.join(HERE,'out','boot.bin'))
+    env=dict(os.environ,OWD=n,UDPIN=str(UI),UDPOUT=str(UL),BOOT=os.environ.get('BOOT') or os.path.join(HERE,'out','boot.bin'))
     if 'rychly' not in ARGS: env['LOOP']='1'
     log=open('log','w'); p=subprocess.Popen([os.path.join(HERE,'out','board'),os.path.join(HERE,'out',n,n+'.ino.elf'),'3' if led else '15','90000000','-','0','/dev/null','0',str(HT)],stdout=log,stderr=subprocess.STDOUT,env=env)
     T.sleep(4*K)

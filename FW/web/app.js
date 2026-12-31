@@ -53,7 +53,7 @@ function fail(r){
 }
 function good(d){
   const back=bad>0;
-  Object.assign(D,d);
+  Object.assign(D,{lowV:0,passLost:0,fwBad:0},d); // the module sends these only while they are true
   connected();
   D.at=Date.now();
   last=Date.now();bad=tries=0;why='';rebootAt=0;
@@ -218,7 +218,7 @@ function heard(){
 }
 function values(full){
   leds();editor();aos();sensors();heard();
-  $('noPwr').hidden=D.supply!==0;
+  $('noPwr').hidden=D.supply!==0;$('lowV').hidden=!D.lowV;$('fwBad').hidden=!D.fwBad;$('nph').textContent=t(D.passLost?'nlH':'npH');$('npp').textContent=t(D.passLost?'nlP':'npP');
   if(full){
     set('de',D.desc);set('cy',D.cycle/1000);$('mb').checked=D.modbus==1;set('mi',D.masterIP=='0.0.0.0'?'':D.masterIP);
     title();about();dips();lights();oldNames();
@@ -258,7 +258,7 @@ function dips(){
 function lights(){
   const g=$('lights');
   g.textContent='';
-  [['','lt9'],['f1','lt1'],['f2','lt2'],['f3','lt3'],['f0','lt0'],['fx','ltx'],['g f1','ltg']].forEach(([c,k])=>{
+  [['','lt9'],['f1','lt1'],['f2','lt2'],['f3','lt3'],['f4','lt4'],['f5','lt5'],['f0','lt0'],['fx','ltx'],['g f1','ltg'],['fa','ltf'],['fa','ltr'],['g f0','ltu']].forEach(([c,k])=>{
     const d=E(g,'div',null,'lt');E(d,'i',null,c);E(d,'span',t(k));
     if(k=='lt'+D.light)d.setAttribute('aria-current','true');
   });
@@ -318,7 +318,7 @@ function health(){
   $('hs').textContent=t(m||slow||low||lostPing>p.ok?'hBad':'hOk');
   dl($('hd'),[[t('hUp'),dur(H.up)],[t('hLast'),m?t('hUnexp',m[1],m[2]):t(H.last=='power on'?'hPower':H.last=='reset button'?'hButton':'hWanted'),m],[t('hRest'),H.restarts],[t('hLoops'),num(H.loops)],
     [t('hMax'),num(H.maxLoop)+' ms',slow],[t('hPart'),H.longStage+', '+num(H.longStageMs)+' ms',slow],[t('hWeb'),H.stages.web+' ms'],[t('hRam'),num(H.free)+' B, '+num(H.minFree)+' B',low],
-    [t('hHeap'),H.heapFree+' B / '+H.heapBlocks],...(H.vcc?[[t('hVcc'),t('hVccV',num(H.vcc/1e3,2),num(H.vccMin/1e3,2)),H.vcc-H.vccMin>400]]:[]),[t('hCmd'),num(H.commands)],[t('hPing'),t('hPingV',p.ok,lostPing,p.ms),lostPing>p.ok]]);
+    [t('hHeap'),H.heapFree+' B / '+H.heapBlocks],...(H.vcc?[[t('hVcc'),t('hVccV',num(H.vcc/1e3,2),num(H.vccMin/1e3,2)),H.vcc-H.vccMin>400]]:[]),...(H.flash?[[t('hFw'),t('hFw'+H.flash[0],H.flash[1]),H.flash[0]==2]]:[]),[t('hCmd'),num(H.commands)],[t('hPing'),t('hPingV',p.ok,lostPing,p.ms),lostPing>p.ok]]);
 }
 
 // ---------------------------------------------------------------- update of the firmware
@@ -357,7 +357,7 @@ async function load(){
     $('un').textContent=t('uNew',m[1],num(d.length));
   }catch(e){um(e&&e.code?says(e):t('uBad'),'er')}
 }
-const why2=s=>/locked|bootloader|Test write/.test(s)?t('uNo'):/another module/.test(s)?t('uOther','?'):/checksum|not complete/.test(s)?t('uBad'):t('uFail',s.trim());
+const why2=s=>/voltage/.test(s)?t('c_lowV'):/locked|bootloader|Test write/.test(s)?t('uNo'):/another module/.test(s)?t('uOther','?'):/checksum|not complete/.test(s)?t('uBad'):t('uFail',s.trim());
 async function post(q,body){
   for(let n=0;;n++){
     const r=await send('/update?'+q,{method:'POST',body},2e4);

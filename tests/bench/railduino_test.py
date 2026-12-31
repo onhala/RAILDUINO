@@ -180,7 +180,7 @@ def usb_check_loader(port, op):
     op.say('Čtu paměť desky přes USB, asi půl minuty...')
     with tempfile.TemporaryDirectory() as t:
         f = os.path.join(t, 'flash.bin'); avrdude(port, '-U', f'flash:r:{f}:r'); d = open(f, 'rb').read()
-    ok = zlib.crc32(d[BOOT_ADDR:BOOT_ADDR + BOOT_LEN].ljust(BOOT_LEN, b'\xff')) == BOOT_CRC
+    ok = any(zlib.crc32(d[BOOT_ADDR:BOOT_ADDR + n].ljust(n, b'\xff')) == c for n, c in ((BOOT_LEN, BOOT_CRC), (7454, 0x14A27E35)))  # druhý je z roku 2013
     op.say('✅ Zavaděč je známý, aktualizace přes web bude fungovat.' if ok else
            '⚠️ Zavaděč je jiný, než čekám. Aktualizaci přes web na téhle desce nepoužívej a dej mi vědět.')
     return ok
@@ -320,14 +320,21 @@ class Suite:
         except FileNotFoundError as e: return None, f'chybí soubor {e.filename}'
         cur = marker(b.info()['fw'])[1]
         first, second = (c, a) if marker(a)[1] == cur else (a, c) if marker(c)[1] == cur else (c, a)
-        bar = lambda p: print(f'\r   odesláno {p * 100:3.0f} %', end='', flush=True)
+        sent = [0]
+        def bar(p): # příkazy musí fungovat i během přenosu
+            print(f'\r   odesláno {p * 100:3.0f} %', end='', flush=True)
+            for _ in range(5): b.cmd(f'ao1 {sent[0] % 50}'); sent[0] += 1
+            if p >= 1 and b.kind == 'led':
+                time.sleep(1); got = b.health()['commands'] - before
+                if got != sent[0]: raise Fail(f'Během přenosu deska provedla {got} příkazů z {sent[0]}.')
+                op.say(f'\n   Během přenosu prošlo všech {got} příkazů.')
         e = update(b, wrong[:65536]); print()
         if not e or 'another module' not in e: raise Fail(f'Deska neodmítla firmware pro jinou desku ({e}).')
         e = update(b, first[:20480], crc=1); print()
         if not e or 'checksum' not in e: raise Fail(f'Deska neodmítla poškozený firmware ({e}).')
         op.say('   Cizí i poškozený firmware odmítla. Teď skutečná aktualizace.')
         for n, img in enumerate((first, second)):
-            want = marker(img)[1]; e = update(b, img, bar); print()
+            want = marker(img)[1]; sent[0] = 0; before = b.health().get('commands', 0); e = update(b, img, bar); print()
             if e: raise Fail(e)
             if n: op.hint('Teď desku VYPNI ze zásuvky, po 5 sekundách zapni. Aktualizace má pokračovat sama.', 'cut')
             t = time.time(); op.say('   Deska přepisuje firmware, asi 20 až 60 s...'); time.sleep(3)

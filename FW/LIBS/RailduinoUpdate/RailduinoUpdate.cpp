@@ -1,6 +1,8 @@
 #include "RailduinoUpdate.h"
 #include <EEPROM.h>
 #include <avr/boot.h>
+#include <avr/eeprom.h>
+#include "boot2013.h"
 #include "copier.h"
 
 extern const char __data_load_end;           // end of the running firmware in flash
@@ -18,7 +20,68 @@ ISR(WDT_vect, ISR_NAKED) {
 
 static void __attribute__((naked, noinline)) callBoot() { UPD_CALL_BOOT("updSavedSP", "updPageAddr", "updFrameArea", "updReturn"); }
 
-byte updFrameArea[UPD_FRAME] __attribute__((used)); // also a buffer for the received data
+byte updFrameArea[UPD13_FRAME] __attribute__((used)); // also a buffer for the received data
+
+// The same for the locked bootloader. It never comes back by itself, it starts the firmware again and updBack() continues here.
+static void __attribute__((naked, noinline)) callBoot13() {
+  asm volatile(
+    "push r2\n push r3\n push r4\n push r5\n push r6\n push r7\n push r8\n push r9\n push r10\n push r11\n"
+    "push r12\n push r13\n push r14\n push r15\n push r16\n push r17\n push r28\n push r29\n"
+    "in r24,__RAMPZ__\n push r24\n in r24,0x3c\n push r24\n"
+    "in r24,__SP_L__\n in r25,__SP_H__\n sts updSavedSP,r24\n sts updSavedSP+1,r25\n"
+    "clr r12\n ldi r24,1\n mov r13,r24\n mov r7,r24\n clr r1\n"
+    "ldi r28,lo8(updFrameArea)\n ldi r29,hi8(updFrameArea)\n jmp " UPD13_ENTRY "\n"
+    ".global updReturn13\nupdReturn13:\n cli\n wdr\n clr r1\n out 0x2b,r1\n out 0x2a,r1\n"
+    "lds r24,updSavedSP\n lds r25,updSavedSP+1\n out __SP_H__,r25\n out __SP_L__,r24\n"
+    "pop r24\n out 0x3c,r24\n pop r24\n out __RAMPZ__,r24\n"
+    "pop r29\n pop r28\n pop r17\n pop r16\n pop r15\n pop r14\n pop r13\n pop r12\n"
+    "pop r11\n pop r10\n pop r9\n pop r8\n pop r7\n pop r6\n pop r5\n pop r4\n pop r3\n pop r2\n ret\n");
+}
+
+// The very first code of the firmware, before RAM and the stack are set. After a reset GPIOR2 is 0 and it does nothing.
+void __attribute__((naked, used, section(".init1"))) updBack() {
+  asm volatile(
+    "in r24,0x2b\n cpi r24,0x5a\n brne 1f\n in r24,0x2a\n cpi r24,0xc3\n brne 2f\n jmp updReturn13\n"
+    "1: andi r24,0xfc\n cpi r24,0xb4\n brne 2f\n jmp 0x3bb00\n2:\n");
+}
+
+// ---------------------------------------------------------------- bootloader
+static uint32_t crcByte(uint32_t c, byte b) {
+  c ^= b;
+  for (byte i = 0; i < 8; i++) c = (c & 1) ? (c >> 1) ^ 0xEDB88320UL : c >> 1;
+  return c;
+}
+
+#define BOOT_CHECK_LEN 228
+enum {BOOT_UNKNOWN, BOOT_NEW, BOOT_2013};
+
+byte FirmwareUpdate::lockBits() {
+  byte sreg = SREG;
+  cli();
+  byte b = boot_lock_fuse_bits_get(GET_LOCK_BITS);
+  SREG = sreg;
+  return b;
+}
+
+static uint32_t bootCrc(uint32_t from) {
+  uint32_t c = 0xFFFFFFFFUL;
+  for (byte i = 0; i < BOOT_CHECK_LEN; i++) c = crcByte(c, pgm_read_byte_far(from + i));
+  return c;
+}
+
+// A locked bootloader (BLB12 programmed, usual lock bits 0xCF of Arduino) cannot be read, so it is expected to be the one from 2013.
+// The first test write shows whether it is true: other known ones have no code at that place and the page stays unchanged.
+static byte bootType() {
+  static byte type = 255;
+  if (type == 255) {
+    if (!(FirmwareUpdate::lockBits() & _BV(BLB12))) type = BOOT_2013;
+    else if (bootCrc(0x3F3C0UL) == 0xFF4E07ACUL) type = BOOT_NEW;
+    else type = bootCrc(0x3F89EUL) == 0x074AC45AUL ? BOOT_2013 : BOOT_UNKNOWN;
+  }
+  return type;
+}
+
+bool FirmwareUpdate::possible() { return bootType() != BOOT_UNKNOWN; }
 
 // ---------------------------------------------------------------- flash
 static bool pageOK(uint32_t addr) {
@@ -26,34 +89,44 @@ static bool pageOK(uint32_t addr) {
   return true;
 }
 
-// Writes updFrameArea + UPD_DATA. Interrupts are off for about 32 ms, millis() is corrected.
+// Writes updFrameArea + UPD_DATA. Interrupts are off for about 32 ms (61 ms with the locked bootloader), millis() is corrected.
 static bool writePage(uint32_t addr) {
   if (addr < firmwareEnd() || addr > UPD_RECORD) return false; // never into the running firmware
   for (byte attempt = 0; attempt < 3; attempt++) {
     if (pageOK(addr)) return true;
     Serial.flush();
+    eeprom_busy_wait();
+    bool old = bootType() == BOOT_2013;
     byte sreg = SREG;
     cli();
     byte t[6] = {TIMSK0, TIMSK1, TIMSK2, TIMSK3, TIMSK4, TIMSK5}, ei = EIMSK, pc = PCICR;
     byte u0 = UCSR0B, u1 = UCSR1B, u2 = UCSR2B, u3 = UCSR3B, sp = SPCR, ad = ADCSRA, tw = TWCR, ee = EECR, ac = ACSR;
     UPD_MASK_INTERRUPTS();
     updPageAddr = addr;
-    memcpy(updFrameArea + UPD_ERASE_ADDR, &addr, 4);
-    UPD_INTERRUPT_ON();
-    callBoot();
+    if (old) {
+      byte a = UCSR0A & _BV(U2X0), port = PORTB & _BV(7), ddr = DDRB & _BV(7);
+      memcpy(updFrameArea + UPD13_ERASE_ADDR, &addr, 4);
+      memcpy(updFrameArea + UPD13_WRITE_ADDR, &addr, 4);
+      UPD13_UART_ON();
+      wdt_enable(WDTO_8S); wdt_reset();
+      GPIOR1 = (byte)UPD13_FIRMWARE;
+      GPIOR2 = UPD13_FIRMWARE >> 8;
+      callBoot13();
+      UCSR0A = a;
+      PORTB = (PORTB & ~_BV(7)) | port;
+      DDRB = (DDRB & ~_BV(7)) | ddr;
+    } else {
+      memcpy(updFrameArea + UPD_ERASE_ADDR, &addr, 4);
+      UPD_INTERRUPT_ON();
+      callBoot();
+    }
     wdt_enable(WDTO_8S); wdt_reset();
     TIMSK0 = t[0]; TIMSK1 = t[1]; TIMSK2 = t[2]; TIMSK3 = t[3]; TIMSK4 = t[4]; TIMSK5 = t[5]; EIMSK = ei; PCICR = pc;
     UCSR0B = u0; UCSR1B = u1; UCSR2B = u2; UCSR3B = u3; SPCR = sp; ADCSRA = ad; TWCR = tw; EECR = ee & ~_BV(EEPE); ACSR = ac;
-    timer0_millis += 32;
+    timer0_millis += old ? UPD13_MS : 32;
     SREG = sreg;
   }
   return pageOK(addr);
-}
-
-static uint32_t crcByte(uint32_t c, byte b) {
-  c ^= b;
-  for (byte i = 0; i < 8; i++) c = (c & 1) ? (c >> 1) ^ 0xEDB88320UL : c >> 1;
-  return c;
 }
 
 // Identification of a firmware = CRC of its marker
@@ -82,42 +155,16 @@ extern "C" void __attribute__((used, noinline)) updContinue() {
 void __attribute__((naked, used, section(".init5"))) updStart() { asm volatile("call updContinue"); }
 
 // ---------------------------------------------------------------- update
-#define BOOT_CHECK_FROM 0x3F3C0UL
-#define BOOT_CHECK_LEN  228
-#define BOOT_CHECK_CRC  0xFF4E07ACUL
-
 static const uint8_t jumpToStart[] PROGMEM = {0x0C, 0x94, 0x00, 0x00}; // jmp 0
-
-byte FirmwareUpdate::lockBits() {
-  byte sreg = SREG;
-  cli();
-  byte b = boot_lock_fuse_bits_get(GET_LOCK_BITS);
-  SREG = sreg;
-  return b;
-}
-
-// With BLB12 programmed (usual setting of Arduino, lock bits 0xCF) the application cannot read the bootloader and interrupts
-// are disabled while the bootloader runs, so the control would never come back from it.
-bool FirmwareUpdate::possible() { return lockBits() & _BV(BLB12); }
 
 const __FlashStringHelper* FirmwareUpdate::begin(uint32_t newSize, uint32_t newCrc, bool force) {
   size = 0;
-  if (!possible()) return F("The bootloader of this module is locked. The update over the web is not possible, use USB.");
+  if (!possible() && !force) { loader = 2; return F("Unknown bootloader. The update over the web is not possible, use USB."); }
   if (newSize < 10000 || newSize > UPD_COPIER / 2) return F("The size of the firmware is wrong.");
   uint16_t pages = (newSize + 255) >> 8;
   stage = updStage(pages);
   if (pages > stage || ((uint32_t)stage << 8) < firmwareEnd()) return F("Not enough free flash.");
   if (loader != 1) {
-    // Code of the bootloader may be readable, then it has to be the known one. A locked one is tested by the first write only.
-    uint32_t c = 0xFFFFFFFFUL;
-    byte first = pgm_read_byte_far(BOOT_CHECK_FROM);
-    bool locked = true;
-    for (byte i = 0; i < BOOT_CHECK_LEN; i++) {
-      byte b = pgm_read_byte_far(BOOT_CHECK_FROM + i);
-      if (b != first) locked = false;
-      c = crcByte(c, b);
-    }
-    if (c != BOOT_CHECK_CRC && !locked && !force) { loader = 2; return F("Unknown bootloader. The update over the web is not possible, use USB."); }
     // Test on an unused page, the content differs from the present one
     for (uint16_t i = 0; i < 256; i++) updFrameArea[UPD_DATA + i] = ~pgm_read_byte_far(((uint32_t)stage << 8) + i) ^ (byte)(i >> 4);
     if (!writePage((uint32_t)stage << 8)) { loader = 2; return F("Test write to flash has failed. The update over the web is not possible, use USB."); }
@@ -211,9 +258,12 @@ const __FlashStringHelper* FirmwareUpdate::check(uint32_t* id) {
 // Stores the copier and the record, then starts the copier. It returns only if the write to flash has failed.
 void FirmwareUpdate::install(uint32_t id) {
   bool ok = true;
-  for (uint16_t p = 0; ok && p < sizeof(copierCode); p += 256) {
+  bool old = bootType() == BOOT_2013;
+  const uint8_t* code = old ? copierCode13 : copierCode;
+  uint16_t length = old ? sizeof(copierCode13) : sizeof(copierCode);
+  for (uint16_t p = 0; ok && p < length; p += 256) {
     memset(updFrameArea, 0, sizeof(updFrameArea));
-    for (uint16_t i = 0; i < 256 && p + i < sizeof(copierCode); i++) updFrameArea[UPD_DATA + i] = pgm_read_byte(copierCode + p + i);
+    for (uint16_t i = 0; i < 256 && p + i < length; i++) updFrameArea[UPD_DATA + i] = pgm_read_byte(code + p + i);
     ok = writePage(UPD_COPIER + p);
   }
   UpdateRecord r = {UPD_MAGIC, ownId(), id, stage, (uint16_t)((size + 255) >> 8)};

@@ -8,7 +8,7 @@ uint16_t EthernetServer::server_port[MAX_SOCK_NUM];static std::string g_buf;
 uint8_t Eth::socketStatus(uint8_t s){return s<2||s>3?0:g_open[s-2]?SnSR::ESTABLISHED:SnSR::LISTEN;}
 int Eth::socketRecvAvailable(uint8_t s){return s<2||s>3?0:g_tcp[s-2].size();}
 int Eth::socketRecv(uint8_t s,uint8_t*b,int16_t n){return EthernetClient(s).read(b,n);}
-uint16_t Eth::socketBufferData(uint8_t s,uint16_t o,const uint8_t*b,uint16_t n){if(s!=2||o!=g_buf.size()||o+n>2048){printf("BAD WRITE TO THE CHIP: socket %d offset %d length %d have %zu\n",s,o,n,g_buf.size());abort();}g_buf.append((const char*)b,n);return n;}
+uint16_t Eth::socketBufferData(uint8_t s,uint16_t o,const uint8_t*b,uint16_t n){if(s==3&&o==0&&n<=260)return n;if(s!=2||o!=g_buf.size()||o+n>2048){printf("BAD WRITE TO THE CHIP: socket %d offset %d length %d have %zu\n",s,o,n,g_buf.size());abort();}g_buf.append((const char*)b,n);return n;}
 void Eth::socketDisconnect(uint8_t s){if(s==2||s==3){g_open[s-2]=0;g_tcp[s-2].clear();if(s==2)g_buf.clear();}}
 void W51::execCmdSn(int s,int c){if(s==2&&c==Sock_SEND){g_out80+=g_buf;g_buf.clear();}}
 struct FreeBlockX;FreeBlockX*__flp;
@@ -36,7 +36,7 @@ static S cmd(){S u="rail"+std::to_string(R(8)?ADDR:R(17));int n=R(4)?1+R(17):R(7
 static S path(){if(!R(12))return R(3)?S("/update?")+ch({"begin","part","finish","cancel","x"})+"="+num()+"&crc="+num()+(R(4)?"":"&force=1"):S(ch({"/update","/update/info"}));switch(R(16)){case 0:return "/";case 1:return "/status";case 2:return "/log?since="+num();case 3:return "/health";case 4:return "/debug";case 5:return "/pause?min="+num();case 6:return "/test?c="+cmd();case 7:return "/security?masterIP="+(R(2)?S("192.168.50.10"):num()+"."+num()+"."+num()+".1");case 8:return "/password";case 9:return "/reboot";case 10:return "/?lock="+num();
  default:{S p="/command?";int k=1+R(4);while(k--)p+=KEYS[R(sizeof KEYS/sizeof*KEYS)]+S(R(3)?std::to_string(R(18)):"")+"="+(R(3)?num():rnd(R(60),1))+(k?"&":"");return p;}}}
 unsigned char g_flash[0x40000];volatile unsigned long timer0_millis;
-static S pw="Tajne-Heslo1";static int nInst;static long nUpd,nReq,nOk,nReset,nChanged;
+static S pw="Tajne-Heslo1";static int nInst;static long nRtu,nUpd,nReq,nOk,nReset,nChanged;
 static S state();static S state(){S s((char*)g_ee,4096);s.append((char*)Mb.MbData,2*OUTREGS);return s;}
 static void go(int n){while(n--){g_ms+=1;try{loop();}catch(int e){if(e==2)nInst++;nReset++;RST;setup();}}}
 static std::deque<S> hist;static uint64_t HASHV=1469598103934665603ull;static void hv(const S&x){for(unsigned char c:x)HASHV=(HASHV^c)*1099511628211ull;}static S http(const S&r){hist.push_back(r);if(hist.size()>9)hist.pop_front();g_out80.clear();g_tcp[0]=r;g_open[0]=1;
@@ -54,6 +54,10 @@ int main(int c,char**v){long N=atol(v[1]);rs+=atol(v[2])*7919;memset(g_ee,0xff,4
  if(http("GET /status HTTP/1.1\r\n\r\n").substr(9,3)!="401"){puts("password not set");return 1;}
  for(long i=0;i<N;i++){int k=R(10);
   if(!R(20)){S l=R(3)?cmd():R(2)?mut(cmd()):rnd(R(200),R(2));for(char&c:l)if(c=='\n'||c=='\r')c=' ';g_ser3=l+(R(4)?"\n":"");hist.push_back("RS485 "+l);go(40);g_ser3.clear();} // whole message is processed before the next step
+  if(!R(12)){ // Modbus RTU on RS485: mostly a valid checksum, addresses and counts also outside of the registers
+   S m;m+=(char)(R(9)?ADDR:0);m+=(char)(R(9)?(R(2)?3:R(2)?6:16):R(256));uint16_t a=R(3)?R(OUTREGS+4):R(65536),q=R(3)?R(40):R(3)?R(300):R(65536);m+=(char)(a>>8);m+=(char)a;m+=(char)(q>>8);m+=(char)q;if(m[1]==16){int l=R(4)?q*2&255:R(60);m+=(char)l;m+=rnd(l,0);}
+   uint16_t c=0xFFFF;for(unsigned char b:m){c^=b;for(int j=0;j<8;j++)c=c&1?c>>1^0xA001:c>>1;}m+=(char)c;m+=(char)(c>>8);if(!R(6))m=mut(m);
+   g_ser3=m;modbus_configure(&Serial3,19200,0,ADDR,60,RTU_SIZE,Mb.MbData);modbus_update();g_ser3.clear();nRtu++;hv(state());}
   if(k<3){g_in.push_back(R(3)?cmd():R(2)?mut(cmd()):rnd(R(1400),R(2)));hist.push_back("UDP "+g_in.back());g_udpfrom=IPAddress(192,168,50,R(3)?10:R(255));go(1);}
   else if(k==3){S m;m+=(char)R(256);m+=(char)R(256);m+=S(2,0);int l=R(2)?6:R(300);m+=(char)(l>>8);m+=(char)l;m+=(char)R(2);m+=(char)(R(6)?ch({"\1","\2","\3","\4","\5","\6","\x0f","\x10"})[0]:R(256));m+=(char)(R(5)?0:R(256));m+=(char)R(256);m+=(char)(R(5)?0:R(256));m+=(char)R(256);m+=rnd(R(280),0);g_tcp[1]=m;g_open[1]=1;go(1);g_open[1]=0;g_tcp[1].clear();}
   else{ // HTTP
@@ -79,4 +83,4 @@ int main(int c,char**v){long N=atol(v[1]);rs+=atol(v[2])*7919;memset(g_ee,0xff,4
   }
   if(!R(400))g_ms+=R(4000000);if(!R(500))g_ser=R(2)?rnd(R(100),1)+"\n":"x\n";
  }
- printf("hash %016llx\n",(unsigned long long)HASHV);printf("OK steps=%ld http=%ld ok=%ld changes=%ld restarts=%ld updates=%ld\n",N,nReq,nOk,nChanged,nReset,nUpd);}
+ printf("hash %016llx\n",(unsigned long long)HASHV);printf("OK rtu=%ld steps=%ld http=%ld ok=%ld changes=%ld restarts=%ld updates=%ld\n",nRtu,N,nReq,nOk,nChanged,nReset,nUpd);}

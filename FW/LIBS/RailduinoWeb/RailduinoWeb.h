@@ -27,6 +27,7 @@ class BufferedClient : public Print {
     bool connected() { return eth.connected(); }
     int available() { return eth.available(); }
     int read() { return eth.read(); }
+    IPAddress remoteIP() { return eth.remoteIP(); }
     void stop() { flush(); eth.stop(); }
   private:
     EthernetClient& eth;
@@ -62,6 +63,8 @@ class WebSecurity {
     // Loads the settings, eepromAddr = start of WEB_SEC_EEPROM_SIZE free bytes
     void begin(int eepromAddr);
     bool passwordSet() { return passSet; }
+    bool passwordLost();
+    void setPeer(IPAddress ip) { peer = ip; } // where the request came from
 
     // Returns true if commands from this address are accepted
     bool commandAllowed(IPAddress ip);
@@ -107,6 +110,7 @@ class WebSecurity {
     byte wrongPasswords;
     unsigned long lockedSince;
     char acceptedAuth[WEB_B64_MAX]; // last verified login, so that the slow hash is not computed for every request
+    IPAddress peer, acceptedIP;     // the login above works during the lock only from its own address
     char authHeader[WEB_B64_MAX];
     char oldHeader[WEB_B64_MAX];
     char newHeader[WEB_B64_MAX];

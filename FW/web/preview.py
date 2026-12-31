@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Page of the LED module without a module: python3 preview.py [port], then http://127.0.0.1:8099
-State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors) | usb (without 24 V) | wire (faults of 1-Wire) | open (nobody on 1-Wire) | quiet (no command yet) | nopw (no password)"""
+State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors) | usb (without 24 V) | wire (faults of 1-Wire) | open (nobody on 1-Wire) | quiet (no command yet) | nopw (no password) | lost (password was not saved) | damaged (firmware) | lowv (5 V too low)"""
 import http.server, json, os, runpy, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 mode, start, find, pause, sweep = 'ok', time.time() - 4000, 0, 0, None
@@ -18,7 +18,7 @@ def live():
     if sweep and n < sweep[5]:
         i, f, t, way, t0, end = sweep; pos = (n - t0) % (2 * way); ao[i - 1] = round(f + (t - f) * (pos if pos <= way else 2 * way - pos) / way); sw = [i, f, t, int(end - n)]
     return dict(led=LED, ao=ao, sweep=sw, sensors=many or (WIRE if mode == 'wire' else None) or [dict(bus=1, sn='26aaaa000001', ok=1, err=0, age=a, n=140, temp=23.44, vad=2.31, vsens=0.021), dict(bus=2, sn='28bbbb000002', ok=1, err=0, age=a, n=140, temp=21.5)],
-                bus=BUS.get(mode, BUS['ok']), cmdAge=-1 if mode == 'quiet' else int(n % 40), up=int(n - start), supply=0 if mode == 'usb' else 1, light=0 if pause > n else 1, find=max(0, int(find - n)), testLed=0, passwordSet=int(mode != 'nopw'), masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
+                bus=BUS.get(mode, BUS['ok']), cmdAge=-1 if mode == 'quiet' else int(n % 40), up=int(n - start), supply=0 if mode == 'usb' else 1, light=0 if pause > n else 1, find=max(0, int(find - n)), testLed=0, passwordSet=int(mode not in ('nopw', 'lost')), **({'passLost': 1} if mode == 'lost' else {'fwBad': 1} if mode == 'damaged' else {'lowV': 1} if mode == 'lowv' else {}), masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -43,7 +43,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == '/live': self.out(200, json.dumps(live()))
         elif p == '/status': self.out(200, json.dumps({**S, **live()}))
         elif p == '/log': self.out(200, json.dumps(dict(now=9000, first=0, next=3, rows=[] if q != 'since=0' else [[0, 1000, '192.0.2.10', 24, 'rail15 led1 rgb 255', 0], [5, 2000, '', 40, 'rail15 1w1 26aaaa000001 23.44 2.31 0.021', 1], [6, 3000, '', 0, 'gateway does not answer ping', 2]])))
-        elif p == '/health': self.out(200, json.dumps(dict(up=4000, last='power on', restarts=0, loops=1992, maxLoop=93, longStage='onewire', longStageMs=90, free=1900, minFree=1500, heapFree=40, heapBlocks=2, stages=dict(web=4), commands=1200, commandsPerSecond=1, vcc=5020, vccMin=4950, ping=dict(ok=40, ms=1, noArp=0, noReply=1))))
+        elif p == '/health': self.out(200, json.dumps(dict(flash=[2 if mode == 'damaged' else 1, '7DCD69EA'], up=4000, last='power on', restarts=0, loops=1992, maxLoop=93, longStage='onewire', longStageMs=90, free=1900, minFree=1500, heapFree=40, heapBlocks=2, stages=dict(web=4), commands=1200, commandsPerSecond=1, vcc=5020, vccMin=4950, ping=dict(ok=40, ms=1, noArp=0, noReply=1))))
         elif p == '/command':
             k = dict(x.split('=') for x in q.split('&'))
             if 'ao' in k: AO[int(k['ao']) - 1] = int(k['val'])
