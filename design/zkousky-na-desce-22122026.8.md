@@ -22,13 +22,16 @@ LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, US
 | Modbus RTU přes RS485 | ✅ 12/12 |
 | Textové příkazy přes RS485 | ✅ 8/8 |
 | Čtení DIP přepínačů po zapnutí napájení | ✅ 5/5 |
-| LED moduly, multimetr, osmihodinový běh | zatím neproběhlo |
+| LED moduly na výstupech 1 a 16 | ✅ |
+| Multimetr: 5 V a analogové výstupy 1, 2, 6, 11, 12 | ✅ |
+| Osmihodinový běh | zatím neproběhlo |
 
 ## Naměřené hodnoty
 
 | Veličina | Hodnota |
 | :--- | :--- |
-| Napětí procesoru podle desky | 5,14 V, multimetrem neověřeno |
+| Napětí 5 V | multimetr na svorkách čidel 4,98 V, deska hlásí 5,14 V, tedy asi o 3 % víc |
+| Analogový výstup 0 / 128 / 255 | 0,01 / 4,95 / 9,84–9,86 V, výpočtem 0 / 5,02 / 10 V |
 | Odpověď webu | medián 28 ms, nejvíc 156 ms (69 dotazů za 70 s) |
 | Odpověď webu během příkazů | nejvíc 71 ms |
 | Nejdelší průchod programem | 172 ms, čtení čidel 1-Wire |
@@ -63,7 +66,7 @@ Během 10 vypnutí proběhlo 28 zápisů a pokaždé platilo poslední potvrzen�
 
 ### 4. Podpětí: ochrana v `.8` má hranici moc nízko
 
-Laboratorní zdroj místo 24 V, bez LED modulů a bez zátěže na AO. Napětí procesoru měří deska sama, multimetrem neověřeno.
+Laboratorní zdroj místo 24 V, bez LED modulů a bez zátěže na AO. Napětí procesoru měří deska sama. Podle multimetru hlásí asi o 3 % víc, skutečné hodnoty jsou tedy o tolik nižší.
 
 | Vstup | Procesor | Nejméně | Stav |
 | :--- | :--- | :--- | :--- |
@@ -82,7 +85,7 @@ Laboratorní zdroj místo 24 V, bez LED modulů a bez zátěže na AO. Napětí 
 
 **Řešení ve `.8.1`:**
 
-- nic se neukládá už pod 4,5 V,
+- nic se neukládá, když deska naměří méně než 4,5 V, na téhle desce je to ve skutečnosti asi 4,36 V,
 - pokles asi o 6 % pod obvyklé napětí se zapíše do záznamu událostí s časem a nejnižší hodnotou, například „napětí procesoru kleslo na 4,38 V“,
 - záznam i nejnižší napětí v diagnostice přežijí restart při krátkém poklesu. Po delším vypnutí zůstane jen „start po zapnutí napájení“,
 - start po poklesu se nepočítá jako stisk tlačítka.
@@ -109,6 +112,12 @@ DIP6 = OFF, stejný převodník a rychlost.
 ### 7. DIP přepínače se po zapnutí čtou správně
 
 První pokus o textové příkazy selhal, protože deska běžela dál v Modbus RTU. Podezření bylo na chybné čtení DIP6 při startu. Podle doby běhu (659 s) a počtu restartů (0) se ale deska od přepnutí nerestartovala. Potom při 5 vypnutích na 1 až 10 s přečetla všech sedm přepínačů pokaždé správně. **Změna přepínače platí až po restartu.**
+
+### 8. LED moduly a analogové výstupy v pořádku
+
+- **LED 1 a LED 16:** správné barvy, stmívání až do zhasnutí i plynulé dýchání, také při 100 příkazech během 8 s. Hodnotil člověk okem. Ostatních 14 výstupů se nezkoušelo.
+- **AO 1, 2, 6, 11 a 12:** všechny stejné, plný rozsah je asi o 1,5 % pod 10 V. Měřeno naprázdno. Ostatních 7 výstupů se nezkoušelo.
+- `dim 0` znamená zhasnuto, plný jas je `dim 255`.
 
 ## Jak se zkoušelo
 
