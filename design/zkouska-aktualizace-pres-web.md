@@ -23,6 +23,21 @@ Pro desku se zamčeným zavaděčem z roku 2013 (`Compiled on Mar 7 2013`, záme
 
 Kroky 1 a 6 dělá člověk u desky (kabel, vypínač), ostatní jde ovládat z počítače.
 
+## Výsledek 31. 12. 2026
+
+**Všech sedm kroků prošlo** na desce se zavaděčem z roku 2013 a zámkem `0xCF`.
+
+| Krok | Naměřeno |
+| :--- | :--- |
+| Jedna stránka | odpověď za 145 ms, bez restartu, 21/21 příkazů |
+| Cizí a poškozený soubor | odmítnuté |
+| Přenos | 260/260 příkazů pro AO, oběma směry |
+| Instalace `TEST` | deska zpět za 27 s |
+| Zpět na `.8` s vypnutím 24 V asi po 10 s | po zapnutí se instalace sama dokončila, za 27 s od výzvy k vypnutí |
+| Potom | kontrolní součet firmwaru sedí, heslo zůstalo, nejdelší průchod 169 ms |
+
+Výpadek byl jen jeden. Další místa přerušení jsou ověřená jen v simulátoru (2× 59 výpadků).
+
 ## Kdy přestat
 
 - Krok 2 se nepovede nebo se deska restartuje: dál nepokračovat, `.8` vyjde s aktualizací jen přes USB.
