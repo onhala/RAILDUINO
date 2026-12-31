@@ -199,6 +199,7 @@ Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se
 
 Zatím jen záměr, nic z toho není naprogramované.
 
+- **Změněné DIP přepínače nejsou dost vidět** (postřeh ze zkoušky na desce 1. 1. 2027). Hláška je jen v části DIP přepínače. Má být i nahoře na stránce mezi ostatními varováními, s konkrétní změnou (například „DIP6: při startu ON, teď OFF“) a tlačítkem Restartovat. Stránka má do limitu 32 767 B jen asi 20 B, místo se musí nejdřív uvolnit.
 - **Posouzení UX celého webu** (odloženo 29. 12. 2026). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
   1. Co je v dnešním webu moc dlouhé, zdvojené nebo na špatném místě, i na mobilu u rozvaděče.
   2. Nové rozdělení do záložek a pořadí částí. Žádná funkce nesmí zmizet.
