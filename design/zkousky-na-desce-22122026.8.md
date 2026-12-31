@@ -1,6 +1,6 @@
 # Zkoušky verze 22122026.8 na desce
 
-LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, USB odpojené. Proběhly 31. 12. 2026.
+LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, USB odpojené. Proběhly 31. 12. 2026 a po půlnoci 1. 1. 2027.
 
 ## Souhrn
 
@@ -20,7 +20,9 @@ LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, US
 | Podpětí z laboratorního zdroje, nastavení a firmware | ✅ nic se nepoškodilo |
 | Ochrana proti podpětí a záznam o něm | ❌ hranice 4,2 V je moc nízko, opraveno ve `.8.1` |
 | Modbus RTU přes RS485 | ✅ 12/12 |
-| LED moduly, multimetr, textové příkazy přes RS485, osmihodinový běh | zatím neproběhlo |
+| Textové příkazy přes RS485 | ✅ 8/8 |
+| Čtení DIP přepínačů po zapnutí napájení | ✅ 5/5 |
+| LED moduly, multimetr, osmihodinový běh | zatím neproběhlo |
 
 ## Naměřené hodnoty
 
@@ -95,6 +97,18 @@ Převodník USB–RS485 s čipem CH340, 115200 Bd, 8N1, adresa 15.
 - Zprávu s vadným kontrolním součtem deska zahodí, na adresu 14 mlčí, neexistující registr a neznámou funkci odmítne správnou chybou.
 - Po 40 náhodných zprávách dál odpovídá.
 - **Zátěž 40 s:** Modbus, příkazy ze sítě a web najednou. Z 960 dotazů zůstal jeden bez odpovědi, žádná hodnota nebyla špatná, web 139/139. Příčina jedné chybějící odpovědi není zjištěná. Master musí dotaz zopakovat, jako u každého Modbusu.
+
+### 6. Textové příkazy přes RS485 v pořádku
+
+DIP6 = OFF, stejný převodník a rychlost.
+
+- 20/20 příkazů ze sběrnice, 30/30 při současných příkazech ze sítě.
+- Příkazy pro cizí adresy (1, 7, 14, 150), moc dlouhou zprávu a náhodná data deska ignoruje a dál poslouchá.
+- Teplota čidla přijde na sběrnici i do sítě stejně. Zprávy mezi sítí a sběrnicí LED deska nepřeposílá, to umí jen reléová.
+
+### 7. DIP přepínače se po zapnutí čtou správně
+
+První pokus o textové příkazy selhal, protože deska běžela dál v Modbus RTU. Podezření bylo na chybné čtení DIP6 při startu. Podle doby běhu (659 s) a počtu restartů (0) se ale deska od přepnutí nerestartovala. Potom při 5 vypnutích na 1 až 10 s přečetla všech sedm přepínačů pokaždé správně. **Změna přepínače platí až po restartu.**
 
 ## Jak se zkoušelo
 
