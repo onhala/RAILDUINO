@@ -365,12 +365,16 @@ bool WebSecurity::authorize(Print& client, const String& request) {
   if (passSet && !verify(authHeader)) {
     if (locked()) {
       // Shown by the browser itself when the page is not open yet, it tries again when the lock is over
-      reply(client, F("429 Too Many Requests\r\nRefresh: 31"), F("pwLocked"), F("Špatné heslo 5x po sobě. Počkej 30 s, stránka se pak načte sama a půjde se přihlásit.\r\nToo many wrong passwords. Wait 30 s, then the page loads by itself and you can log in."));
+      reply(client, F("429 Too Many Requests\r\nRefresh: 31"), F("pwLocked"), F("Špatné heslo 5x, pokusy ze všech zařízení se sčítají. Počkej 30 s, stránka se pak načte sama a půjde se přihlásit.\r\nToo many wrong passwords, attempts from all devices are counted together. Wait 30 s, then the page loads by itself and you can log in."));
     } else {
       sendHeader(client, F("401 Unauthorized"));
       client.println(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));
-      client.println(F("Log in as admin."));
+      client.println(F("Přihlas se jménem admin. / Log in as admin."));
     }
+    // The five presses work only in the LED module, which has the page with a tag
+    if (pageTag) client.println(F("\r\nZapomenuté heslo: stiskni na desce 5x reset, vždy až se kontrolka znovu rozsvítí, nejpozději do 10 s. Smaže heslo i ostatní nastavení."
+      "\r\nForgotten password: press reset on the module 5 times, each time when its light comes on again, within 10 s. It deletes the password and the other settings."));
+    client.println(F("\r\nUSB (115200 Bd): password reset"));
     return false;
   }
   if (!change) return true;

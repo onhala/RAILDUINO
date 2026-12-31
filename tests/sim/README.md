@@ -27,7 +27,7 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 
 Časy jsou ze dvou jader. Výpisy jednotlivých běhů jsou v `out/run/<název>/log`.
 
-`browser.py` ovládá stránky ve skutečném prohlížeči (Playwright). Spouští se ručně proti `out/board` s portem pro web v posledním parametru.
+`web_click.py` prokliká web LED desky ve skutečném prohlížeči: telefon i počítač, česky i anglicky, asi půl minuty. Stačí Python a prohlížeč (Playwright headless shell, Chromium nebo Chrome), běží proti ukázkovým datům. Starší `browser.py` (Playwright) platí jen pro reléovou desku a spouští se ručně proti `out/board` s portem pro web v posledním parametru.
 
 ## Soubory
 
@@ -36,8 +36,28 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 - `scenarios/`: na řádku čas v ms, událost a její parametry (`udp`, `di`, `req` s hlavičkami za `|`, `noping`, `dhcp`, `rs` = příkaz po RS485 …).
 - `host/`: firmware přeložený pro počítač.
 
+## Signál LED a měření rychlosti
+
+- LED deska: `board.c` čte signál všech 16 výstupů WS2811, vypíše změny barvy a každou odchylku časování hlásí jako `!!!`. Platí to v každém scénáři.
+- S `PROF=od,do` (ms) uloží simulátor do `prof.out`, kolik taktů procesor strávil na které adrese. `prof.py cas` ukáže nejnáročnější funkce.
+
+## Pokrytí
+
+Sady spuštěné s `-e PROF=0,1e9` nechají `prof.out` ve složce každého běhu `out/run/*/`. `prof.py pokryti firmware.elf prof.out ...` je sečte a vypíše funkce, které se nespustily vůbec nebo jen zčásti. Měří se instrukce, ne řádky zdrojového kódu. Běhy obou desek nemíchat.
+
+## Poruchy
+
+`run.py faults` (je i ve `scenarios`) zkouší LED desku s poruchami, které se na stole vyrábějí těžko. Příkazy do scénáře:
+
+- `owbus 1 short | open | noise N | ok`: zkrat, odpojená sběrnice, každý N-tý přečtený bit špatně, v pořádku
+- `owcut N`: čidlo N se odpojí uprostřed čtení
+- `owadd 1 101122334455 23.5`: další čip, i jiného typu (`10` = DS18S20, `3a` = DS2413)
+- `net empty | junk N | long N | zero N`: prázdný, náhodný, dlouhý a nulový paket na port příkazů
+- `lag A B`: každý TCP paket se potvrdí až za A až B ms, jako v pomalé síti se ztrátami
+- `dhcpbad 1..5`: odpověď DHCP uříznutá, pro jiný dotaz, s vadnou délkou, odmítnutá, poslaná dvakrát
+
 ## Co simulátor neumí
 
 - Zamykací bity a skutečné chování flash při výpadku. Napůl smazaná stránka se napodobuje náhodnými bity.
-- Zpoždění a ztráty v síti, rušení na 1-Wire, elektrické zapojení desky.
+- Přesné chování TCP při ztrátách (napodobuje se jen pozdní potvrzení) a elektrické zapojení desky. Rušení na 1-Wire je jen zjednodušené (vadné bity).
 - Přesný čas. Reléová deska běží asi 2,5× pomaleji než ve skutečnosti, LED deska 5×. Testy ve složce `../bench` proto v simulaci počítají čas zpomaleně (proměnná `K`). Na pomalém počítači ji zvyš.

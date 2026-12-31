@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Page of the LED module without a module: python3 preview.py [port], then http://127.0.0.1:8099
-State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors) | usb (without 24 V) | nopw (no password)"""
+State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors) | usb (without 24 V) | wire (faults of 1-Wire) | open (nobody on 1-Wire) | quiet (no command yet) | nopw (no password)"""
 import http.server, json, os, runpy, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 mode, start, find, pause, sweep = 'ok', time.time() - 4000, 0, 0, None
 LED = [[0, 0, 0, 0, 0] for _ in range(16)]; LED[0] = [255, 0, 0, 200, 0]; LED[1] = [0, 80, 255, 255, 1000]; LED[4] = [255, 150, 40, 90, 0]; LED[9] = [0, 200, 60, 255, 0]
 AO = [20, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 240]
+BUS = {'ok': [[0, 4990], [0, 4980]], 'wire': [[1, 40], [0, 4960, '3aaa00000001']], 'open': [[2, 4990], [2, 4990]]}
+WIRE = [dict(bus=1, sn='26aaaa000001', ok=1, err=12, age=700, n=140, none=12, temp=23.44, vad=2.31, vsens=0.021), dict(bus=2, sn='28bbbb000002', ok=1, err=0, age=20, n=140, bad=9, temp=21.5), dict(bus=2, sn='28bbbb000003', ok=1, err=0, age=22, n=140, hot=3, temp=85.0), dict(bus=2, sn='28bbbb000004', ok=1, err=0, age=24, n=140, bad=1, temp=20.94)]
 S = dict(addr=15, ip='192.0.2.15', gw='192.0.2.1', mac='02:00:00:00:00:0F', ver='LED 1.1 preview', modbus=0, modbusOn=0, dip=31, dipNow=31, cycle=60000, more=[0, 0], webUpdate=0, lock=207, oldNames=0, desc='')
 
 
@@ -15,8 +17,8 @@ def live():
     ao, sw = AO[:], [0]
     if sweep and n < sweep[5]:
         i, f, t, way, t0, end = sweep; pos = (n - t0) % (2 * way); ao[i - 1] = round(f + (t - f) * (pos if pos <= way else 2 * way - pos) / way); sw = [i, f, t, int(end - n)]
-    return dict(led=LED, ao=ao, sweep=sw, sensors=many or [dict(bus=1, sn='26aaaa000001', ok=1, err=0, age=a, temp=23.44, vad=2.31, vsens=0.021), dict(bus=2, sn='28bbbb000002', ok=1, err=3, age=400, temp=21.5)],
-                up=int(n - start), supply=0 if mode == 'usb' else 1, light=0 if pause > n else 1, find=max(0, int(find - n)), testLed=0, passwordSet=int(mode != 'nopw'), masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
+    return dict(led=LED, ao=ao, sweep=sw, sensors=many or (WIRE if mode == 'wire' else None) or [dict(bus=1, sn='26aaaa000001', ok=1, err=0, age=a, n=140, temp=23.44, vad=2.31, vsens=0.021), dict(bus=2, sn='28bbbb000002', ok=1, err=0, age=a, n=140, temp=21.5)],
+                bus=BUS.get(mode, BUS['ok']), cmdAge=-1 if mode == 'quiet' else int(n % 40), up=int(n - start), supply=0 if mode == 'usb' else 1, light=0 if pause > n else 1, find=max(0, int(find - n)), testLed=0, passwordSet=int(mode != 'nopw'), masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
 
 
 class H(http.server.BaseHTTPRequestHandler):

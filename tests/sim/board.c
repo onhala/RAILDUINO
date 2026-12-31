@@ -36,16 +36,18 @@ static uint16_t g16(u8*p){return p[0]<<8|p[1];}static void s16(u8*p,uint16_t v){
 static void push(int s,const u8*d,int n){for(int i=0;i<n;i++)rx[s][rxw[s]++&2047]=d[i];}
 static void udpin(int s,u8*ip,int port,const u8*d,int n){u8 H[8]={ip[0],ip[1],ip[2],ip[3],port>>8,port,n>>8,n};push(s,H,8);push(s,d,n);}
 static u8 CIP[4]={192,168,50,10};static u8 GW[4]={192,168,50,1},ME[4]={192,168,50,21};
+static int dhcpBad=0; // 1 cut in the middle, 2 other transaction, 3 option longer than the packet, 4 refused, 5 sent twice
 static void dhcp(int s,u8*d,int n){u8 r[300]={2,1,6,0};memcpy(r+4,d+4,4);memcpy(r+16,ME,4);memcpy(r+20,GW,4);memcpy(r+28,d+28,16);
  r[236]=0x63;r[237]=0x82;r[238]=0x53;r[239]=0x63;int t=0;for(int i=240;i<n&&d[i]!=255;){if(d[i]==0){i++;continue;}if(d[i]==53)t=d[i+2];i+=2+d[i+1];}
  u8 o[]={53,1,t==1?2:5,54,4,192,168,50,1,51,4,0,0,14,16,1,4,255,255,255,0,3,4,192,168,50,1,6,4,192,168,50,1,255};memcpy(r+240,o,sizeof o);
- printf("%9.1f  DHCP msg %d %s\n",ms(),t,ms()>=dhcpfrom?"answered":"ignored");if(ms()>=dhcpfrom)udpin(s,GW,67,r,240+sizeof o);}
+ printf("%9.1f  DHCP msg %d %s\n",ms(),t,ms()>=dhcpfrom?"answered":"ignored");if(ms()>=dhcpfrom){int l=240+sizeof o;if(dhcpBad==1)l=250;if(dhcpBad==2)r[4]^=0x55;if(dhcpBad==3)r[244]=250;if(dhcpBad==4&&t!=1)r[242]=6;udpin(s,GW,67,r,l);if(dhcpBad==5)udpin(s,GW,67,r,l);}}
+static double lagA=0,lagB=0; // lag A B: every TCP packet is confirmed after A to B ms, as in a slow network with lost packets
 static double txlag=0,pinglag=0,okT[8],pgT=0;static int pgS=-1,pgN,txn[8];static u8 pgB[64];static u8 rt[2];static int vanish=-1;static double vanT[8];static int bridge=0,bfd[8]={-1,-1,-1,-1,-1,-1,-1,-1},lfd=-1;static int quiet=0;static long httpDone=0;static char httpLast[64];static u8 sh[8][2];static void cmd(int s,u8 c){u8*r=sr[s];
  if(c==1){okT[s]=0;txn[s]=0;r[3]=(r[0]&15)==1?0x13:(r[0]&15)==2?0x22:0x32;rxw[s]=rxc[s]=txc[s]=0;s16(sh[s],0);s16(r+0x24,0);s16(r+0x28,0);}
  else if(c==2)r[3]=0x14;else if(c==8){if(bfd[s]>=0){close(bfd[s]);bfd[s]=-1;}if(s==httpsock&&quiet){httpDone++;cap[capn]=0;strncpy(httpLast,(char*)cap,40);httpsock=-1;}if(s==httpsock){printf("%9.1f  HTTP done %d bytes, %ld sends, %.0f ms\n",ms(),capn,sends,ms()-hstart);static int hn;char fnm[40];sprintf(fnm,"http%02d.out",hn++);{cap[capn]=0;char*b=strstr((char*)cap,"\r\n\r\n");printf("            <- %.40s | %.150s\n",strtok(strdup((char*)cap),"\r\n"),b?b+4:"");}FILE*f=fopen(fnm,"w");fwrite(cap,1,capn,f);fclose(f);httpsock=-1;}r[3]=0;}
  else if(c==0x10){if(bfd[s]>=0){close(bfd[s]);bfd[s]=-1;}if(s==httpsock)httpsock=-1;r[3]=0;}else if(c==0x40)rxc[s]=g16(r+0x28);
  else if(c==0x20&&s==vanish&&(r[0]&15)==1){int R_=w51?0x17:0x19,C_=w51?0x19:0x1b;double t=0,rt0=g16(com+R_)/10.0;for(int k=0;k<=com[C_];k++)t+=rt0*(1<<k)>6553.5?6553.5:rt0*(1<<k);vanT[s]=ms()+t;printf("%9.1f  lost data, RTR=%d RCR=%d, close in %.0f ms\n",ms(),g16(com+R_),com[C_],t);}
- else if(c==0x20){uint16_t w=g16(sh[s]);int n=(uint16_t)(w-txc[s]);u8 b[2048];for(int i=0;i<n;i++)b[i]=tx[s][(txc[s]+i)&2047];txc[s]=w;if(txlag){okT[s]=ms()+txlag;txn[s]=n;}else r[2]|=0x10;
+ else if(c==0x20){uint16_t w=g16(sh[s]);int n=(uint16_t)(w-txc[s]);u8 b[2048];for(int i=0;i<n;i++)b[i]=tx[s][(txc[s]+i)&2047];txc[s]=w;if(txlag){okT[s]=ms()+txlag+((r[0]&15)==1&&lagB>0?lagA+rand()%(int)(lagB-lagA+1):0);txn[s]=n;}else r[2]|=0x10;
   if((r[0]&15)==1&&bfd[s]>=0){fcntl(bfd[s],F_SETFL,0);write(bfd[s],b,n);fcntl(bfd[s],F_SETFL,O_NONBLOCK);}
   else if((r[0]&15)==1){if(n<60&&(httpsock<0||s!=httpsock)&&capn<2000){printf("%9.1f  TCP TX ",ms());for(int i=0;i<n;i++)printf("%02x ",b[i]);puts("");}memcpy(cap+capn,b,n);if(capn<190000)capn+=n;sends++;}
   else if((r[0]&15)==3){if(b[0]!=8||n!=12)printf("%9.1f  !!! wrong ping, %d bytes, type %d\n",ms(),n,b[0]);if(ping){b[0]=0;pgS=s;pgN=n;memcpy(pgB,b,n);pgT=ms()+pinglag;}else r[2]|=0;}
@@ -76,13 +78,17 @@ typedef struct{u8 rom[8];int bus,on;double t,vad,vs;int st,nb;u8 cur,sel;u8 out[
 static OW ow[16];static int now_=0;static u8 crc8(u8*p,int n){u8 c=0;while(n--){u8 b=*p++;for(int i=8;i;i--){u8 m=(c^b)&1;c>>=1;if(m)c^=0x8c;b>>=1;}}return c;}
 static void owScratch(OW*o){int v=(int)floor(o->t*16+.5);o->sp[0]=v;o->sp[1]=v>>8;o->sp[2]=0x4b;o->sp[3]=0x46;o->sp[4]=0x7f;o->sp[5]=0xff;o->sp[6]=0x0c;o->sp[7]=0x10;}
 static void owPage(OW*o,int pg){memset(o->sp,0,9);if(pg==0){int v=(int)floor(o->t*32+.5)<<3;o->sp[0]=0x0b;o->sp[1]=v;o->sp[2]=v>>8;int u=(int)((o->adsel?5.0:o->vad)*100+.5);o->sp[3]=u;o->sp[4]=u>>8;int c=(int)(o->vs/0.0002441+.5);o->sp[5]=c;o->sp[6]=c>>8;}}
+/* Faults of the bus: owbus <1|2> ok | short | open | noise N (every Nth bit read from it is wrong). owcut N = sensor N disconnects during its next answer */
+static int busSt[3],busN[3],owCut=-1;static long busBits;
 static void owSend(OW*o,u8*d,int n){memcpy(o->out,d,n);o->no=n*8;o->bo=0;o->st=9;}
 static void owByte(OW*o,u8 b){
  if(o->st==1){ // rom command
   if(b==0xf0){o->st=2;o->nb=0;o->sr=0;}else if(b==0x55){o->st=3;o->nb=0;o->sel=1;}else if(b==0xcc)o->st=4;else if(b==0x33){owSend(o,o->rom,8);}else o->st=0;}
  else if(o->st==3){if(b!=o->rom[o->nb])o->sel=0;if(++o->nb==8)o->st=o->sel?4:0;}
  else if(o->st==4){ // function
-  if(o->rom[0]==0x28){if(b==0xbe){owScratch(o);o->sp[8]=crc8(o->sp,8);owSend(o,o->sp,9);}else if(b==0x4e){o->st=5;o->nb=3;}else o->st=0;}
+  if(o->rom[0]!=0x26&&o->rom[0]!=0x28){if(o->rom[0]==0x10&&b==0xbe){int v=(int)floor(o->t*2+.5);u8 q[8]={v,v>>8,0x4b,0x46,0xff,0xff,0x0c,0x10};memcpy(o->sp,q,8);o->sp[8]=crc8(o->sp,8);owSend(o,o->sp,9);} // DS18S20: half degrees
+   else if(o->rom[0]==0x3a&&b==0xf5){u8 q=0x0f;owSend(o,&q,1);}else o->st=0;} // DS2413: a switch, has no scratchpad
+  else if(o->rom[0]==0x28){if(b==0xbe){owScratch(o);o->sp[8]=crc8(o->sp,8);owSend(o,o->sp,9);}else if(b==0x4e){o->st=5;o->nb=3;}else o->st=0;}
   else{if(b==0xb8||b==0x48)o->st=6;else if(b==0xbe)o->st=7;else if(b==0x4e)o->st=8;else o->st=0;}}
  else if(o->st==5){if(--o->nb==0)o->st=0;}
  else if(o->st==6)o->st=0;
@@ -93,29 +99,45 @@ static void owByte(OW*o,u8 b){
 static void owStep(void){static int prev[8],lev[8];static double fall[8];static u8 bitn[8];double us=A->cycle/16.0;u8 d=A->data[0x107],p=A->data[0x108];
  static u8 pd,pp_;static double nextT=0;if(d==pd&&p==pp_&&us<nextT)return;pd=d;pp_=p;nextT=us+5;
  for(int bus=0;bus<3;bus++){int m=(d>>bus&1)&&!(p>>bus&1);
-  if(m!=prev[bus]){prev[bus]=m;if(m){fall[bus]=us;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on)continue;
-     if(o->st==9){int bit=o->bo<o->no?o->out[o->bo>>3]>>(o->bo&7)&1:1;if(!bit)o->lowTill=us+30;}
+  if(m!=prev[bus]){prev[bus]=m;if(m){fall[bus]=us;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on||busSt[bus]==2)continue;
+     if(o->st==9){if(owCut==i&&o->bo>=12&&o->no>=64){o->on=0;owCut=-1;printf("%9.1f  sensor %d disconnected during reading\n",ms(),i);continue;}int bit=o->bo<o->no?o->out[o->bo>>3]>>(o->bo&7)&1:1;if(busSt[bus]==3&&++busBits%busN[bus]==0)bit=!bit;if(!bit)o->lowTill=us+30;}
      else if(o->st==2&&o->sr<2){int bit=o->rom[o->nb>>3]>>(o->nb&7)&1;if(o->sr==1)bit=!bit;if(!bit)o->lowTill=us+30;}}}
-   else{double L=us-fall[bus];for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on)continue;
+   else{double L=us-fall[bus];for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on||busSt[bus]==2)continue;
      if(L>=400){o->st=1;o->nb=0;o->cur=0;bitn[i]=0;o->lowTill=-(us+30);continue;}
      int bit=L<15;
      if(o->st==9){if(++o->bo>=o->no&&o->no<0)o->st=0;continue;}
      if(o->st==2){if(o->sr<2)o->sr++;else{int my=o->rom[o->nb>>3]>>(o->nb&7)&1;if(bit!=my)o->st=0;else if(++o->nb==64)o->st=4;o->sr=0;}continue;}
      if(o->st==0)continue;
      o->cur=o->cur>>1|(bit?0x80:0);if(++bitn[i]==8){bitn[i]=0;u8 b=o->cur;o->cur=0;owByte(o,b);}}}}
-  int low=m;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on)continue;if(o->lowTill<0&&us>-o->lowTill)o->lowTill=us+120;if(o->lowTill>us)low=1;}
+  int low=m;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on||busSt[bus]==2)continue;if(o->lowTill<0&&us>-o->lowTill)o->lowTill=us+120;if(o->lowTill>us)low=1;}
+  if(busSt[bus]==1){low=1;avr_raise_irq(pinirq(bus==0?"K0":bus==1?"K1":"K2"),1);lev[bus]=0;} // simavr forgets the level when the direction changes
   if(lev[bus]!=!low+1){lev[bus]=!low+1;avr_raise_irq(pinirq(bus==0?"K0":bus==1?"K1":"K2"),!low);}}}
 static void owAdd(const char*hex,int bus,double t,double vad,double vs){OW*o=ow+now_++;memset(o,0,sizeof*o);for(int i=0;i<7;i++){unsigned x;sscanf(hex+2*i,"%2x",&x);o->rom[i]=x;}o->rom[7]=crc8(o->rom,7);o->bus=bus;o->on=1;o->t=t;o->vad=vad;o->vs=vs;}
 // ---------------- wires on the desk
 static int wire[24][3],ext24[24],loop_=0;static double inV[2]={0,0};
 static double anaV[16];static u8 adH;static uint8_t adch(struct avr_t*a,avr_io_addr_t ad,void*p){return a->data[0x79]=adH;}
 static uint8_t adcl(struct avr_t*a,avr_io_addr_t ad,void*p){int ch=(a->data[0x7c]&7)|(a->data[0x7b]&8);int v=(int)(anaV[ch]/5.0*1023+.5);if(v>1023)v=1023;adH=v>>8;a->data[0x78]=v;a->data[0x79]=v>>8;return v;}
+// LED board: the 1-Wire buses are on the analog inputs 9 and 10. simavr converts them, but keeps voltages only for the channels 0-7
+static avr_io_read_t lowR,highR;static void*lowP,*highP;
+#define HICH (A->data[0x7b]&8&&!(A->data[0x7c]&0x18))
+static uint8_t adclLed(struct avr_t*a,avr_io_addr_t ad,void*p){uint8_t o=lowR(a,ad,lowP);return HICH?adcl(a,ad,p):o;}
+static uint8_t adchLed(struct avr_t*a,avr_io_addr_t ad,void*p){uint8_t o=highR(a,ad,highP);return HICH?adch(a,ad,p):o;}
 #define EXT(p,val) avr_raise_irq(pinirq(p),val)
 static int refresh_=0,rstby=0; // rstby = reason of the next reset: 0 power, 2 button, 8 watchdog
 // Levels from outside, needed after every reset: simavr forgets them and ignores an unchanged level
 static void lvl(const char*p,int v){EXT(p,!v);EXT(p,v);}
 static void pins(int addr){for(int i=0;i<24;i++)lvl(inm[i],1);lvl("F3",!(addr&1));lvl("F2",!(addr>>1&1));lvl("F1",!(addr>>2&1));lvl("F0",!(addr>>3&1));lvl("F4",0);lvl("F5",1);lvl("K0",1);refresh_=1;}
 #include <signal.h>
+static volatile int stop_=0;static void onterm(int x){stop_=1;} // web tests end with SIGTERM, PROF must still be written
+/* LED board: decodes the signal of all 16 WS2811 outputs, one LED on each. The simulator counts cycles exactly, so it checks timing too.
+   FastLED at 16 MHz: high for 6 cycles = 0, 14 cycles = 1, 20 cycles per bit. Prints a colour only when it changes */
+static const char ledpin[16][3]={"A7","A5","A3","A1","D0","D1","D2","D3","L2","L1","L0","K7","K6","K5","K4","K3"};
+static struct{uint64_t rise,fall;uint32_t bits,shown;int n,lev,bad;long frames;}wl[16];static int hmin[2]={99,99},hmax[2],pmin=9999,pmax;
+static void ledEnd(int i){if(wl[i].n){if(wl[i].n!=24||wl[i].bad)printf("%9.1f  !!! LED %d: %d bits, wrong timing of %d\n",ms(),i+1,wl[i].n,wl[i].bad);
+   else{wl[i].frames++;if(wl[i].bits!=wl[i].shown||wl[i].frames==1){wl[i].shown=wl[i].bits;printf("%9.1f  LED %d = %06x\n",ms(),i+1,wl[i].bits);}}}wl[i].n=wl[i].bad=0;wl[i].bits=0;}
+static void ledsig(avr_irq_t*q,uint32_t v,void*a){int i=(int)(long)a;uint64_t t=A->cycle;v=v!=0;if((int)v==wl[i].lev)return;wl[i].lev=v;
+  if(v){int p=t-wl[i].rise;if(t-wl[i].rise>800)ledEnd(i);else if(wl[i].n){if(p<pmin)pmin=p;if(p>pmax)pmax=p;if(p<19||p>22)wl[i].bad++;}wl[i].rise=t;}
+  else{uint64_t h=t-wl[i].rise;if(h>100&&!wl[i].n)return;int b=h>=10;if((int)h<hmin[b])hmin[b]=h;if((int)h>hmax[b])hmax[b]=h;if(!(h>=5&&h<=7)&&!(h>=13&&h<=15))wl[i].bad++;wl[i].bits=wl[i].bits<<1|b;wl[i].n++;}}
 int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] */
  signal(SIGPIPE,SIG_IGN);w51=getenv("W5100")!=0;if(getenv("TXLAG"))txlag=atof(getenv("TXLAG"));if(getenv("PINGLAG"))pinglag=atof(getenv("PINGLAG"));setvbuf(stdout,0,_IOLBF,0);int addr=atoi(v[2]);double end=atof(v[3]);unsigned la=strtoul(v[5],0,16);
  A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
@@ -136,10 +158,12 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  avr_irq_register_notify(pinirq("B4"),csn,0);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;
  static char nm[20][8];for(int i=0;i<12;i++){sprintf(nm[i],"ro%d",i+1);avr_irq_register_notify(pinirq(rel[i]),out,nm[i]);}
  for(int i=0;i<4;i++){sprintf(nm[12+i],"lo%d",i+1);avr_irq_register_notify(pinirq(lss[i]),out,nm[12+i]);}
+ if(w51)for(int i=0;i<16;i++)avr_irq_register_notify(pinirq(ledpin[i]),ledsig,(void*)(long)i);
  int di[24];for(int i=0;i<24;i++)di[i]=1;
  struct{double t;char k[8];char a[420];}ev[400];int ne=0,ie=0;FILE*s=fopen(v[6],"r");char ln[500];
  while(s&&fgets(ln,500,s)){ln[strcspn(ln,"\n")]=0;if(sscanf(ln,"%lf %7s %419[^\n]",&ev[ne].t,ev[ne].k,ev[ne].a)>=2)ne++;}
- for(int i=0;i<ne;i++){if(!strcmp(ev[i].k,"dhcp"))dhcpfrom=atof(ev[i].a);if(!strcmp(ev[i].k,"noping"))ping=0;}
+ for(int i=0;i<ne;i++){if(!strcmp(ev[i].k,"dhcp"))dhcpfrom=atof(ev[i].a);if(!strcmp(ev[i].k,"noping"))ping=0;if(!strcmp(ev[i].k,"dhcpbad"))dhcpBad=atoi(ev[i].a);}
+ if(w51){anaV[9]=anaV[10]=4.95;lowR=A->io[0x78-0x20].r.c;lowP=A->io[0x78-0x20].r.param;highR=A->io[0x79-0x20].r.c;highP=A->io[0x79-0x20].r.param;if(lowR)A->io[0x78-0x20].r.c=adclLed;if(highR)A->io[0x79-0x20].r.c=adchLed;}
  for(int i=0;i<24;i++)EXT(inm[i],1);EXT("F3",!(addr&1));EXT("F2",!(addr>>1&1));EXT("F1",!(addr>>2&1));EXT("F0",!(addr>>3&1));EXT("F4",0);EXT("F5",1);EXT("K0",1);
  /* DIP přepínače drží svou úroveň i proti vnitřnímu odporu procesoru */
  {avr_ioport_external_t xf={.name='F',.mask=0x3f,.value=(!(addr&1))<<3|(!(addr>>1&1))<<2|(!(addr>>2&1))<<1|!(addr>>3&1)|0x20},xk={.name='K',.mask=1,.value=1};avr_ioctl(A,AVR_IOCTL_IOPORT_SET_EXTERNAL('F'),&xf);avr_ioctl(A,AVR_IOCTL_IOPORT_SET_EXTERNAL('K'),&xk);}
@@ -151,6 +175,8 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   if(getenv("OWMANY"))for(int i=0;i<11;i++){char r[20];sprintf(r,"28%02x1122334455",i+1);owAdd(r,2,20+i,0,0);}
   if(getenv("LOOP"))loop_=1;if(getenv("OWD")){owAdd("28ff641e8216",strcmp(getenv("OWD"),"led")?0:1,21.5,0,0);owAdd("28a1b2c3d401",strcmp(getenv("OWD"),"led")?0:2,19.25,0,0);owAdd("26112233445500",strcmp(getenv("OWD"),"led")?0:2,22.75,2.51,0.01);}}
  const char*E_ADBG=getenv("ADBG");const char*E_PCS=getenv("PCS");const char*E_SNAP=getenv("SNAP");const char*E_SNAPEND=getenv("SNAPEND");const char*E_SPMLOG=getenv("SPMLOG");const char*E_STOPOK=getenv("STOPOK");const char*E_UDPIN=getenv("UDPIN");const char*E_VEC=getenv("VEC");unsigned E_BRK=getenv("BRK")?strtoul(getenv("BRK"),0,16)&0xffff:0;
+ /* PROF=from,to in ms: cycles spent at every address go to prof.out, prof.py shows them by functions */
+ static uint32_t*prof;double pf=0,pt=0;if(getenv("PROF")){signal(SIGTERM,onterm);prof=calloc(131072,4);sscanf(getenv("PROF"),"%lf,%lf",&pf,&pt);}
  while(ms()<end){
   if(bridge&&(++bt&4095)==0){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80)break;if(q<8){int f=lan?accept(lfd,0,0):-1;if(f>=0){bfd[q]=f;fcntl(f,F_SETFL,O_NONBLOCK);sr[q][3]=0x17;u8 pc[4]={192,168,50,50};memcpy(sr[q]+0x0c,pc,4);}}
    {u8 d[600];struct sockaddr_in f;socklen_t fl_=sizeof f;int n;static int UI=-1;if(UI<0)UI=E_UDPIN!=0;if(UI){while((n=recvfrom(us,d,600,0,(void*)&f,&fl_))>0){if(lan)for(q=0;q<8;q++)if(sr[q][3]==0x22&&g16(sr[q]+4)==44444&&(uint16_t)(rxw[q]-rxc[q])<1400)udpin(q,CIP,5000,d,n);}
@@ -161,7 +187,13 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   while(ie<ne&&ev[ie].t<=ms()){char*a=ev[ie].a,*k=ev[ie].k;int n,x;
    if(!strcmp(k,"di")){sscanf(a,"%d %d",&n,&x);EXT(inm[n-1],!x);}
    else if(!strcmp(k,"udp")){for(int q=0;q<8;q++)if(sr[q][3]==0x22&&g16(sr[q]+4)==44444){u8 mi[4]={192,168,50,10};memcpy(mi,CIP,4);udpin(q,mi,5000,(u8*)a,strlen(a));printf("%9.1f  RX '%s'\n",ms(),a);break;}else if(q==7)printf("%9.1f  RX LOST (no socket) '%s'\n",ms(),a);}
+   else if(!strcmp(k,"net")){n=0;char w[12]="";sscanf(a,"%11s %d",w,&n);printf("%9.1f  NET %s\n",ms(),a);for(int q=0;q<8;q++)if(sr[q][3]==0x22&&g16(sr[q]+4)==44444){u8 d[1500];if(!strcmp(w,"long")){memset(d,'x',sizeof d);memcpy(d,"rail3 ao1 77 ",13);udpin(q,CIP,5000,d,n);}else if(!strcmp(w,"empty"))udpin(q,CIP,5000,d,0);else if(!strcmp(w,"junk")){for(int z=0;z<n;z++)d[z]=rand();udpin(q,CIP,5000,d,n);}else if(!strcmp(w,"zero")){memset(d,0,n);udpin(q,CIP,5000,d,n);}break;}} // net long N | empty | junk N | zero N
    else if(!strcmp(k,"ow")){sscanf(a,"%d %d",&n,&x);ow[n].on=x;}
+   else if(!strcmp(k,"owbus")){char w[12];x=1;sscanf(a,"%d %11s %d",&n,w,&x);n=n==1?2:1;busSt[n]=!strcmp(w,"short")?1:!strcmp(w,"open")?2:!strcmp(w,"noise")?3:0;busN[n]=x;printf("%9.1f  1-Wire bus %s\n",ms(),a);
+    anaV[8+n]=busSt[n]==1?0:4.95;} // the same pins are A9 and A10
+   else if(!strcmp(k,"lag")){sscanf(a,"%lf %lf",&lagA,&lagB);printf("%9.1f  LAG %s\n",ms(),a);}
+   else if(!strcmp(k,"owcut")){owCut=atoi(a);}
+   else if(!strcmp(k,"owadd")){char w[20];double q;sscanf(a,"%d %19s %lf",&n,w,&q);owAdd(w,n==1?2:1,q,0,0);printf("%9.1f  1-Wire new chip %s\n",ms(),a);}
    else if(!strcmp(k,"adc")){sscanf(a,"%d %d",&n,&x);avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_ADC_GETIRQ,ADC_IRQ_ADC0+n),x);}
    else if(!strcmp(k,"mb")){for(int q=0;q<8;q++)if((sr[q][3]==0x14||sr[q][3]==0x17)&&g16(sr[q]+4)==502){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);u8 d[300];int n=0,o,x;while(sscanf(a,"%x%n",&x,&o)==1){d[n++]=x;a+=o;}push(q,d,n);printf("%9.1f  MB RX %d bytes sock %d\n",ms(),n,q);break;}}
    else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
@@ -190,7 +222,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    if(loop_==2)q[4]=0; // a broken wire
    if(refresh_){refresh_=0;for(int i=0;i<24;i++)pv[i]=0;}for(int i=0;i<24;i++)if(q[i]!=pv[i]){pv[i]=q[i];EXT(inm[i],!q[i]);}
    double a1=(A->data[0x90]>>3&1)?A->data[0x9c]/255.0:(A->data[0x2e]>>5&1),a2=(A->data[0x90]>>5&1)?A->data[0x9a]/255.0:(A->data[0x2e]>>4&1);
-   static double f1,f2;f1+=(a1*5000-f1)*.05;f2+=(a2*5000-f2)*.05;static int cnt;if((++cnt&63)==0){if(E_ADBG&&(cnt&0xffff)==0)printf("AD %f %f f %f %f tccr3a %x ocr %x %x loop %d\n",a1,a2,f1,f2,A->data[0x90],A->data[0x9c],A->data[0x9a],loop_);A->io[0x78-0x20].r.c=adcl;A->io[0x79-0x20].r.c=adch;anaV[10]=loop_?f1/1000:inV[0]/2;anaV[9]=loop_?f2/1000:inV[1]/2;}
+   static double f1,f2;f1+=(a1*5000-f1)*.05;f2+=(a2*5000-f2)*.05;static int cnt;if((++cnt&63)==0){if(E_ADBG&&(cnt&0xffff)==0)printf("AD %f %f f %f %f tccr3a %x ocr %x %x loop %d\n",a1,a2,f1,f2,A->data[0x90],A->data[0x9c],A->data[0x9a],loop_);A->io[0x78-0x20].r.c=adcl;A->io[0x79-0x20].r.c=adch;if(!w51){anaV[10]=loop_?f1/1000:inV[0]/2;anaV[9]=loop_?f2/1000:inV[1]/2;}}
   }
   {static int inCopy=0;unsigned pc=A->pc;
    if(pc==0x3bb00&&!inCopy){inCopy=1;printf("%9.1f  COPIER starts\n",ms());if(!copierSeen++&&E_SNAP){FILE*q=fopen(E_SNAP,"w");fwrite(A->flash,1,0x3e000,q);fclose(q);if(E_SNAPEND)break;}}
@@ -220,7 +252,8 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   if(E_PCS&&(bt&0x7ffff)==0)printf("%9.1f pc %x cyc %llu\n",ms(),A->pc,(unsigned long long)A->cycle);
   {static unsigned q1;if(E_VEC&&A->pc>0&&A->pc<0xe4&&(A->pc&3)==0&&A->pc!=0x5c&&A->pc!=0x30)printf("%9.1f vector %d from %x\n",ms(),A->pc/4,q1);if(E_VEC&&A->pc>=0x3e000&&q1<0x3e000)printf("%9.1f boot from %x\n",ms(),q1);q1=A->pc;}
   {static unsigned rg[256];static int ri,dn;rg[ri++&255]=A->pc;if(E_VEC&&!dn&&A->pc>=0x1d000&&A->pc<0x3bb00){dn=1;for(int i=0;i<256;i++)printf("%x ",rg[(ri+i)&255]);printf("\nsp %x\n",A->data[0x5d]|A->data[0x5e]<<8);}}
-  int st=avr_run(A);if(st==cpu_Done||st==cpu_Crashed){printf("%9.1f CRASH state %d pc=%x\n",ms(),st,A->pc);break;}
+  unsigned p0=A->pc;uint64_t c0=A->cycle;
+  if(stop_)break;int st=avr_run(A);if(prof&&ms()>=pf&&ms()<pt)prof[p0>>1]+=A->cycle-c0;if(st==cpu_Done||st==cpu_Crashed){printf("%9.1f CRASH state %d pc=%x\n",ms(),st,A->pc);break;}
   if(A->pc==0&&pp&&pp<0x3bb00){printf("%9.1f  RESET (pc=0 from %x)\n",ms(),pp);}
   if(A->pc==0x3e000&&pp&&pp<0x3e000){printf("%9.1f  CHIP RESET\n",ms());pins(addr);}
   pp=A->pc;
@@ -235,4 +268,6 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   if(c>7&&v[7][0]!=48){unsigned b=strtoul(v[7],0,16);unsigned q=A->data[b]|A->data[b+1]<<8;if(q>hb&&q<0x2200)hb=q;}
  }
  avr_eeprom_desc_t g={0,0,4096};g.ee=ee;avr_ioctl(A,AVR_IOCTL_EEPROM_GET,&g);FILE*o=fopen("ee.out","w");fwrite(g.ee,1,4096,o);fclose(o);
+ if(prof){FILE*q=fopen("prof.out","w");fwrite(prof,4,131072,q);fclose(q);}
+ if(w51){long mn=1e9;for(int i=0;i<16;i++)if(wl[i].frames<mn)mn=wl[i].frames;printf("%9.1f  LED signal: 0 = %d-%d, 1 = %d-%d, bit = %d-%d cycles, at least %ld frames on every output\n",ms(),hmin[0],hmax[0],hmin[1],hmax[1],pmin,pmax,mn);}
  printf("%9.1f  END spm=%ld viol=%d\n",ms(),spmn,viol);}

@@ -48,6 +48,7 @@ class DS2438 {
         double getTemperature();
         float getVoltage(int channel=DS2438_CHA);
         boolean isError();
+        boolean isSilent() { return _silent; } // the error was: no answer at all
         unsigned long getTimestamp();
     private:
         OneWire *_ow;
@@ -58,6 +59,7 @@ class DS2438 {
         float _voltageB;
         unsigned long _timestamp;
         boolean _error;
+        boolean _silent;
         boolean startConversion(int channel, boolean doTemperature, uint8_t *address);
         boolean selectChannel(int channel, uint8_t *address);
         void writePageZero(uint8_t *data, uint8_t *address);

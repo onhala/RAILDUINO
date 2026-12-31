@@ -91,6 +91,7 @@ int DhcpClass::request_DHCP_lease()
 				_renewInSec = _dhcpT1;
 				_rebindInSec = _dhcpT2;
 			} else if (messageType == DHCP_NAK) {
+				delay(500); // the server refused, without a pause the board sent it 140 requests per second
 				_dhcp_state = STATE_DHCP_START;
 			}
 		}

@@ -136,6 +136,7 @@ void DS2438::writePageZero(uint8_t *data, uint8_t *address) {
 
 boolean DS2438::readPageZero(uint8_t *data, uint8_t *address) {
     _address = address;
+    _silent = true;
     if (!_ow->reset()) return false; // no sensor answers or the bus is stuck low
     _ow->select(_address);
     _ow->write(DS2438_RECALL_MEMORY_COMMAND, 0);
@@ -147,9 +148,10 @@ boolean DS2438::readPageZero(uint8_t *data, uint8_t *address) {
     for (int i = 0; i < 9; i++)
         data[i] = _ow->read();
     // All zeros have a valid CRC, but a real sensor never has zero temperature, voltage and status at once
-    uint8_t any = 0;
+    uint8_t any = 0, all = 0xFF;
     for (int i = 0; i < 9; i++)
-        any |= data[i];
+        any |= data[i], all &= data[i];
+    _silent = all == 0xFF; // nobody pulled the bus down
     return any != 0 && _ow->crc8(data, 8) == data[8];
 }
 

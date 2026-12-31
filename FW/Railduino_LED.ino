@@ -89,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.7"
+#define fwVer "LED 1.1 22122026.8"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -97,7 +97,8 @@
 #include <Ethernet.h>
 #include <EthernetUdp.h>
 #include <MgsModbus.h>
-#include <FastLED.h>
+#include <FastLED.h>             // only for the breathing curve
+#include <RailduinoLed.h>
 #include <utility/w5100.h>
 #include <EEPROM.h>
 #include <RailduinoWeb.h>
@@ -172,12 +173,8 @@ unsigned long oneWireCycle = 60000; // cycle of 1-Wire sensors (ms)
 #define rs485MaxMsgLen 64        // max. length of text message received from RS485
 #define rs485Silence 25          // message without line ending is processed after this silence (ms)
 
-#define NUM_LEDS 1
 #define numOfLEDControllers 16
-byte ledRGBValue[numOfLEDControllers][3] = {{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0},{0, 0, 0}};
-float ledBlkCycValue[numOfLEDControllers] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-byte ledDimValue[numOfLEDControllers] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
-CRGB leds[NUM_LEDS];
+const byte ledOutPins[numOfLEDControllers] = {29, 27, 25, 23, 21, 20, 19, 18, 47, 48, 49, 69, 68, 67, 66, 65};
 
 #define numOfAnaOuts 12
 int anaOutPins[numOfAnaOuts] = {44, 45, 46, 2, 3, 5, 6, 7, 8, 9, 11, 12};
@@ -195,13 +192,6 @@ bool ticTac = 0;
 String boardAddressStr;
 String boardAddressRailStr;
 String railStr = "rail";
-String ledStr = "led";
-#define numOfLedCmds 3
-String ledCmdsStr[numOfLedCmds] = {"rgb","dim","blk"};
-String anaOutStr = "ao";
-String rstStr = "rst";
-String anaOutCommand[numOfAnaOuts];
-String ledCommand[numOfLEDControllers];
 
 class Timer {
   private:
@@ -262,13 +252,24 @@ byte oneWireAddr[8];
 
 #define maxSensors 10
 byte readstage = 0, resolution = 11;
-byte sensors[maxSensors][8], DS2438count[2], DS18B20count[2];
+byte DS2438count[2], DS18B20count[2];
+bool moreFound = false;
 bool moreSensors[2];             // more than maxSensors on the bus
 byte sensors2438[2][maxSensors][8], sensors18B20[2][maxSensors][8];
 
 // Last valid values for the webserver
-struct SensorValue { float temp, vad, vsens; byte errors; bool valid; word at; }; // at = time of the last valid reading in s, lower 16 bits
+struct SensorValue { float temp, vad, vsens; byte errors; bool valid; word at, reads, bad, silent; byte hot; }; // at = time of the last valid reading in s, lower 16 bits
 SensorValue values2438[2][maxSensors], values18B20[2][maxSensors];
+// reads = all attempts, bad = damaged data (noise, long cable), silent = no answer, hot = exactly 85 C, the value after power-on of DS18B20
+
+// Diagnostics of the 1-Wire buses. Chips which are not thermometers are only shown, their data must not be sent as a temperature
+#define maxOthers 4
+byte others[2][maxOthers][8], othersCount[2];
+bool busAnswers[2];              // somebody answered to the last reset of the bus
+word busLevel[2] = {1023, 1023}; // voltage of the idle wire, 0-1023 = 0-5 V
+#define busLowLevel 200          // about 1 V, lower = short circuit or something holds the wire
+bool oneWireScan = false;        // request from the web: search now, counters from zero
+enum { READ_OK, READ_BAD, READ_SILENT };
 
 // The Arduino IDE does not generate prototypes behind the long texts of the web page
 void handleWebRequest(Panel& out, const String& request);
@@ -280,6 +281,10 @@ bool executeCommand(const String& cmd, bool* restart);
 void defaultSettings();
 void printAddress(Print& out, byte addr[]);
 void sensorMsg(byte bus, byte addr[], float temp);
+bool addChip(byte bus, byte* addr);
+void checkBus(byte bus);
+void measureBuses();
+void storeValue(SensorValue& s, byte result, float temp, float vad, float vsens);
 void sendMsg();
 
 void setup() {
@@ -297,34 +302,12 @@ void setup() {
     dbgln(ver);
     
     for (int i = 0; i < numOfLEDControllers; i++) {
-        ledCommand[i] = ledStr + String(i + 1, DEC);
-     }
-
-    FastLED.addLeds<WS2811,29,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,27,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,25,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,23,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,21,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,20,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,19,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,18,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,47,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,48,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,49,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,69,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,68,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,67,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,66,RGB>(leds, NUM_LEDS);
-    FastLED.addLeds<WS2811,65,RGB>(leds, NUM_LEDS);
-
-    for (int i = 0; i < numOfLEDControllers; i++) {
-        FastLED[i].setDither(DISABLE_DITHER); // it alternates brightness between frames and could be visible at 100 frames per second
-        Mb.MbData[rgbOutFirstByte + i * 5 + 3] = ledDimValue[i];
+        pinMode(ledOutPins[i], OUTPUT);
+        Mb.MbData[rgbOutFirstByte + i * 5 + 3] = 255;
     }
 
     for (int i = 0; i < numOfAnaOuts; i++) {
         pinMode(anaOutPins[i], OUTPUT);
-        anaOutCommand[i] = anaOutStr + String(i + 1, DEC);
     }
 
     for (int i = 0; i < numOfLedPins; i++) {
@@ -503,6 +486,7 @@ void measureVcc() {
       if (++rounds >= 60) { // every 3 s
         rounds = 0;
         measureDip();
+        measureBuses();
         skip = 10;
         return;
       }
@@ -510,6 +494,15 @@ void measureVcc() {
   }
   if (skip) skip--;
   ADCSRA |= _BV(ADSC);
+}
+
+// Pins 64 and 63 of the 1-Wire buses are also analog inputs. Called only when the converter is idle, takes 0.2 ms
+void measureBuses() {
+  for (byte i = 0; i < 2; i++) {
+    byte pin = 64 - i;
+    if (*portModeRegister(digitalPinToPort(pin)) & digitalPinToBitMask(pin)) continue; // powers sensors during a conversion
+    busLevel[i] = analogRead(pin);
+  }
 }
 
 // All switches as they are now, 1 = ON
@@ -894,31 +887,46 @@ void printAddress(Print& out, byte addr[]) {
     for (byte i = 0; i < 8; i++) out.print(utoa(addr[i], h, 16));
 }
 
+// Chips with a temperature in the same registers: DS18B20, DS1822, DS1825, DS28EA00. DS18S20 has half degrees only
+bool isThermometer(byte family) { return family == 0x28 || family == 0x22 || family == 0x3B || family == 0x42 || family == 0x10; }
+
+// Adds a found chip to the end of its list, returns true for a new sensor
+bool addChip(byte bus, byte* addr) {
+  byte (*list)[8] = others[bus];
+  byte* count = &othersCount[bus];
+  if (addr[0] == 0x26) { list = sensors2438[bus]; count = &DS2438count[bus]; }
+  else if (isThermometer(addr[0])) { list = sensors18B20[bus]; count = &DS18B20count[bus]; }
+  for (byte n = 0; n < *count; n++) if (memcmp(list[n], addr, 8) == 0) return false;
+  if (list == others[bus]) {
+    if (*count >= maxOthers) return false;
+    debug.event(bus ? F("unknown 1-Wire chip on bus 2") : F("unknown 1-Wire chip on bus 1"));
+  } else if (DS2438count[bus] + DS18B20count[bus] >= maxSensors) {
+    moreFound = true;
+    return false;
+  }
+  memcpy(list[*count], addr, 8);
+  if (list == sensors18B20[bus] && addr[0] != 0x10) dssetresolution(ds[bus], addr, resolution);
+  (*count)++;
+  return list != others[bus];
+}
+
 void lookUpSensors(){
-  for (int i = 0; i < 2; i++) {
-    byte j=0, k=0, l=0, m=0;
-    // j < maxSensors: sensors[] has maxSensors rows, "<=" wrote past its end with 11+ devices on the bus
-    while ((j < maxSensors) && (ds[i].search(sensors[j]))){
-      // "!crc8(...) != x" compared 0/1 with the CRC byte, so almost every address passed the check
-      if (OneWire::crc8(sensors[j], 7) == sensors[j][7]){
-          if (sensors[j][0] == 38){
-            for (l=0;l<8;l++){ sensors2438[i][k][l]=sensors[j][l]; }  
-            k++;  
-          } else {
-            for (l=0;l<8;l++){ sensors18B20[i][m][l]=sensors[j][l]; }
-            m++;
-            dssetresolution(ds[i],sensors[j],resolution);
-          }
-      }
-      j++;
+  for (byte i = 0; i < 2; i++) {
+    checkBus(i);
+    moreFound = false;
+    ds[i].reset_search();
+    // the limit is only for a bus with errors, which could give new addresses for ever
+    for (byte j = 0; j < 2 * maxSensors && !moreFound && ds[i].search(oneWireAddr); j++) {
+      if (OneWire::crc8(oneWireAddr, 7) == oneWireAddr[7]) addChip(i, oneWireAddr);
     }
-    moreSensors[i] = j == maxSensors && ds[i].search(oneWireAddr);
+    moreSensors[i] = moreFound;
     if (moreSensors[i]) debug.event(F("more than 10 1-Wire sensors, the rest is ignored"));
-    DS2438count[i] = k;
-    DS18B20count[i] = m;
     dbgln("1-wire bus " + String(i+1) + " DS2438 sensors found: " + String(DS2438count[i]) + ", DS18B20 sensors found: " + String(DS18B20count[i]));
   }
 }
+
+// Does anybody answer on the bus?
+void checkBus(byte bus) { busAnswers[bus] = ds[bus].reset(); }
 
 // Search for new sensors while running. Before, a sensor missing at the start (for example after a power failure)
 // stayed unknown until the next restart, even though it was working again.
@@ -928,26 +936,17 @@ void lookUpSensors(){
 bool searchNewSensors() {
   static byte bus = 0;
   static bool first = true;
-  static bool more = false;
   static unsigned long last = 0;
   if (millis() - last < oneWireSearchStep) return false;
   last = millis();
-  if (first) { ds[bus].reset_search(); first = false; more = false; }
+  if (first) { checkBus(bus); ds[bus].reset_search(); first = false; moreFound = false; }
   if (ds[bus].search(oneWireAddr)) {
     if (OneWire::crc8(oneWireAddr, 7) != oneWireAddr[7]) return false;
-    bool isDS2438 = oneWireAddr[0] == 38;
-    byte (*list)[8] = isDS2438 ? sensors2438[bus] : sensors18B20[bus];
-    byte& count = isDS2438 ? DS2438count[bus] : DS18B20count[bus];
-    for (byte n = 0; n < count; n++) if (memcmp(list[n], oneWireAddr, 8) == 0) return false;
-    if (DS2438count[bus] + DS18B20count[bus] >= maxSensors) { more = true; return false; }
-    memcpy(list[count], oneWireAddr, 8);
-    if (!isDS2438) dssetresolution(ds[bus], list[count], resolution);
-    count++;
-    debug.event(bus ? F("new 1-Wire sensor on bus 2") : F("new 1-Wire sensor on bus 1"));
+    if (addChip(bus, oneWireAddr)) debug.event(bus ? F("new 1-Wire sensor on bus 2") : F("new 1-Wire sensor on bus 1"));
     return false;
   }
-  if (more && !moreSensors[bus]) debug.event(F("more than 10 1-Wire sensors, the rest is ignored"));
-  moreSensors[bus] = more;
+  if (moreFound && !moreSensors[bus]) debug.event(F("more than 10 1-Wire sensors, the rest is ignored"));
+  moreSensors[bus] = moreFound;
   first = true;
   bus = !bus;
   return bus == 0;
@@ -974,27 +973,33 @@ void dsconvertcommand(OneWire ow, byte addr[8]){
   ow.write(0x44,1);       
 }
 
-float dsreadtemp(OneWire ow, byte addr[8]) {
-  int i;
-  byte data[12];
-  float celsius;
-  ow.reset();
+float dsreadtemp(OneWire ow, byte addr[8], byte* result) {
+  byte data[9];
+  byte all = 0xFF;
+  *result = READ_SILENT;
+  if (!ow.reset()) return NAN; // nobody is on the bus
   ow.select(addr);
-  ow.write(0xBE);         
-  for ( i = 0; i < 9; i++) {
+  ow.write(0xBE);
+  for (byte i = 0; i < 9; i++) {
     data[i] = ow.read();
+    all &= data[i];
   }
+  if (all == 0xFF) return NAN; // this sensor does not answer
+  *result = READ_BAD;
   if (OneWire::crc8(data, 8) != data[8] || data[4] == 0) return NAN; // read error (noise, sensor disconnected)
-
-  int16_t TReading = (data[1] << 8) | data[0];  
-  celsius = 0.0625 * TReading;
-  return celsius;
+  *result = READ_OK;
+  int16_t TReading = (data[1] << 8) | data[0];
+  return addr[0] == 0x10 ? 0.5 * TReading : 0.0625 * TReading;
 }
 
-
 // Store a value for the webserver, the last valid one is kept after a failed read
-void storeValue(SensorValue& s, bool ok, float temp, float vad, float vsens) {
-  if (!ok) { if (s.errors < 255) s.errors++; return; }
+void storeValue(SensorValue& s, byte result, float temp, float vad, float vsens) {
+  if (s.reads == 65535) { s.reads /= 2; s.bad /= 2; s.silent /= 2; } // the ratio stays
+  s.reads++;
+  if (result == READ_BAD) s.bad++;
+  if (result == READ_SILENT) s.silent++;
+  if (result) { if (s.errors < 255) s.errors++; return; }
+  if (temp == 85 && s.hot < 255) s.hot++;
   s.temp = temp;
   s.vad = vad;
   s.vsens = vsens;
@@ -1007,7 +1012,19 @@ void processOnewire() {
   
    static byte oneWireState = 0;
    static byte oneWireCnt = 0;
+   static bool searched = false; // the first search follows the first measurement, the supply may come up later than the module
      
+   if (oneWireScan) { // request from the web: search first, then measure at once
+     oneWireScan = false;
+     searched = false;
+     oneWireState = 7;
+     oneWireTimer.sleep(0);
+     for (byte b = 0; b < 2; b++) for (byte n = 0; n < maxSensors; n++) {
+       SensorValue* v[2] = {&values2438[b][n], &values18B20[b][n]};
+       for (byte k = 0; k < 2; k++) v[k]->reads = v[k]->bad = v[k]->silent = v[k]->hot = 0;
+     }
+   }
+
    switch(oneWireState)
    {
    case 0:
@@ -1016,6 +1033,8 @@ void processOnewire() {
      }
      oneWireTimer.sleep(oneWireCycle);   
      oneWireSubTimer.sleep(oneWireSubCycle);   
+     checkBus(0);
+     checkBus(1);
      
      oneWireCnt = 0;
      oneWireState++;
@@ -1027,7 +1046,7 @@ void processOnewire() {
        if ((oneWireCnt < DS2438count[0])){          
           ds2438[0].begin();
           ds2438[0].update(sensors2438[0][oneWireCnt]);
-           storeValue(values2438[0][oneWireCnt], !ds2438[0].isError(), ds2438[0].getTemperature(), ds2438[0].getVoltage(DS2438_CHA), ds2438[0].getVoltage(DS2438_CHB));
+           storeValue(values2438[0][oneWireCnt], ds2438[0].isError() ? ds2438[0].isSilent() ? READ_SILENT : READ_BAD : READ_OK, ds2438[0].getTemperature(), ds2438[0].getVoltage(DS2438_CHA), ds2438[0].getVoltage(DS2438_CHB));
           if (!ds2438[0].isError()) {
              send2438(0, oneWireCnt);
           }
@@ -1044,7 +1063,7 @@ void processOnewire() {
        if ((oneWireCnt < DS2438count[1])){          
           ds2438[1].begin();
           ds2438[1].update(sensors2438[1][oneWireCnt]);
-          storeValue(values2438[1][oneWireCnt], !ds2438[1].isError(), ds2438[1].getTemperature(), ds2438[1].getVoltage(DS2438_CHA), ds2438[1].getVoltage(DS2438_CHB));
+          storeValue(values2438[1][oneWireCnt], ds2438[1].isError() ? ds2438[1].isSilent() ? READ_SILENT : READ_BAD : READ_OK, ds2438[1].getTemperature(), ds2438[1].getVoltage(DS2438_CHA), ds2438[1].getVoltage(DS2438_CHB));
           if (!ds2438[1].isError()) {
              send2438(1, oneWireCnt);
           }
@@ -1072,8 +1091,9 @@ void processOnewire() {
      }
       if ((oneWireCnt < DS18B20count[0])){
            // read once - the value sent over UDP and the one in Modbus must be the same reading
-           float temp = dsreadtemp(ds[0],sensors18B20[0][oneWireCnt]);
-           storeValue(values18B20[0][oneWireCnt], !isnan(temp), temp, 0, 0);
+           byte result;
+           float temp = dsreadtemp(ds[0],sensors18B20[0][oneWireCnt], &result);
+           storeValue(values18B20[0][oneWireCnt], result, temp, 0, 0);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + oneWireCnt] = temp*100;
              sensorMsg(0, sensors18B20[0][oneWireCnt], temp);
@@ -1103,8 +1123,9 @@ void processOnewire() {
         return;
      }
       if ((oneWireCnt < DS18B20count[1])){
-           float temp = dsreadtemp(ds[1],sensors18B20[1][oneWireCnt]);
-           storeValue(values18B20[1][oneWireCnt], !isnan(temp), temp, 0, 0);
+           byte result;
+           float temp = dsreadtemp(ds[1],sensors18B20[1][oneWireCnt], &result);
+           storeValue(values18B20[1][oneWireCnt], result, temp, 0, 0);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + maxSensors + oneWireCnt] = temp*100;
              sensorMsg(1, sensors18B20[1][oneWireCnt], temp);
@@ -1117,7 +1138,6 @@ void processOnewire() {
     break;
    case 7: {
      static unsigned long lastSearch = 0;
-     static bool searched = false; // the first search follows the first measurement, the supply may come up later than the module
      if (!searched || millis() - lastSearch >= oneWireSearchCycle) {
        if (!searchNewSensors()) return;
        searched = true;
@@ -1158,26 +1178,23 @@ void setLedsShow() {
     lastFrame = millis();
     const uint32_t now = lastFrame; // one time for all LEDs, so those with the same blk breathe together
     for (int i = 0; i < numOfLEDControllers; i++) {
-       fill_solid(leds, 1,  CRGB( Mb.MbData[rgbOutFirstByte + i*5], Mb.MbData[rgbOutFirstByte + i*5 + 1], Mb.MbData[rgbOutFirstByte + i*5 + 2]));
-       uint16_t blk = Mb.MbData[rgbOutFirstByte + i * 5 + 4];
-       uint8_t dim = Mb.MbData[rgbOutFirstByte + i * 5 + 3];
+       const word* led = &Mb.MbData[rgbOutFirstByte + i * 5]; // red, green, blue, dim, blk
        if (testLed == i + 1) {
           if (millis() - testLedStart < testLedTime) {
-            fill_solid(leds, 1, CRGB(255, 255, 255));
-            FastLED[i].showLeds(255);
+            sendLed(ledOutPins[i], 255, 255, 255);
             continue;
           }
           testLed = 0;
        }
-       if (blk > 0) {
+       uint8_t dim = led[3];
+       if (led[4] > 0) {
           // Phase within one cycle only: millis() itself must not be converted to float,
           // on AVR float has a 24-bit mantissa and the breathing gets choppy after days of uptime.
-          uint32_t period = 2UL * blk;
+          uint32_t period = 2UL * led[4];
           uint8_t phase = (now % period) * 256UL / period;
-          FastLED[i].showLeds(scale8(dim8_video(cubicwave8(phase)), dim));
-       } else {
-          FastLED[i].showLeds(dim);
+          dim = scale8(dim8_video(cubicwave8(phase)), dim);
        }
+       sendLed(ledOutPins[i], scale8(led[0], dim), scale8(led[1], dim), scale8(led[2], dim));
     }
 }
 
@@ -1200,8 +1217,15 @@ word anaOutValue(byte i) {
 }
 
 void setAnaOut() {
-    for (int i = 0; i < numOfAnaOuts; i++) {
-       analogWrite(anaOutPins[i], anaOutValue(i));
+    // Only changed outputs, writing all of them in every pass took more time than a command. One more is refreshed every time.
+    static word last[numOfAnaOuts];
+    static byte refresh = 0;
+    if (++refresh >= numOfAnaOuts) refresh = 0;
+    for (byte i = 0; i < numOfAnaOuts; i++) {
+       word value = anaOutValue(i);
+       if (value == last[i] && i != refresh) continue;
+       last[i] = value;
+       analogWrite(anaOutPins[i], value);
     }
    
 }
@@ -1296,6 +1320,10 @@ void printSensor(Print& out, byte bus, byte* address, const SensorValue& v, bool
   out.print(F("\",\"ok\":")); out.print(v.valid ? 1 : 0);
   out.print(F(",\"err\":")); out.print(v.errors);
   if (v.valid && v.errors < 255) { out.print(F(",\"age\":")); out.print((word)((word)(millis() / 1000) - v.at)); }
+  out.print(F(",\"n\":")); out.print(v.reads);
+  if (v.bad) { out.print(F(",\"bad\":")); out.print(v.bad); }
+  if (v.silent) { out.print(F(",\"none\":")); out.print(v.silent); }
+  if (v.hot) { out.print(F(",\"hot\":")); out.print(v.hot); }
   out.print(F(",\"temp\":")); out.print(v.temp, 2);
   if (isDS2438) {
     out.print(F(",\"vad\":")); out.print(v.vad, 2);
@@ -1349,7 +1377,18 @@ bool liveSteps(Panel& out, unsigned int n) {
     return true;
   }
   if (printSensorNo(out, n - 5)) return true;
+  // buses: [0 = in order, 1 = the wire is held low, 2 = nobody answers; voltage of the idle wire in mV; addresses of unknown chips]
+  out.print(F("],\"bus\":["));
+  for (byte b = 0; b < 2; b++) {
+    if (b) out.print(',');
+    out.print('['); out.print(busLevel[b] < busLowLevel ? 1 : busAnswers[b] ? 0 : 2);
+    out.print(','); out.print(busLevel[b] * 5000UL / 1023);
+    for (byte i = 0; i < othersCount[b]; i++) { out.print(F(",\"")); printAddress(out, others[b][i]); out.print('"'); }
+    out.print(']');
+  }
   out.print(F("],\"up\":")); out.print(millis() / 1000);
+  out.print(F(",\"cmdAge\":")); // seconds since the last command, -1 = none since the start
+  if (commandCount) out.print((millis() - lastCommandTime) / 1000); else out.print(-1);
   out.print(F(",\"supply\":")); out.print(supply);
   out.print(F(",\"light\":")); out.print(lightState());
   out.print(F(",\"find\":")); out.print(finding ? (findTime - (millis() - findStart)) / 1000 + 1 : 0);
@@ -1499,6 +1538,9 @@ void handleWebCommand(Print& out, const String& request) {
     oneWireCycle = v;
     EEPROM.put(EEPROM_1WIRECYCLE, oneWireCycle);
     oneWireTimer.sleep(oneWireCycle);
+    ok = true;
+  } else if (urlNumber(request, F("scan"), 1, 1) > 0) {
+    oneWireScan = true;
     ok = true;
   } else if (urlParam(request, F("desc"), text)) {
     saveText(EEPROM_DESCRIPTION, text);
@@ -1722,61 +1764,52 @@ void processCommands() {
     }
 }
 
-// Executes a command without the module name, returns false if it is not known
+// Number of the output after its name: "led1 rgb ..." has it at 3, "ao12 5" at 2. Returns 0 if it is not 1 - max.
+byte outputNumber(const char* s, byte max) {
+    if (s[0] < '1' || s[0] > '9') return 0;
+    byte n = s[0] - '0';
+    if (isdigit(s[1])) n = n * 10 + s[1] - '0';
+    else if (s[1] && !isspace(s[1])) return 0;
+    return n <= max ? n : 0;
+}
+
+// Executes a command without the module name, returns false if it is not known. Positions in the text are fixed:
+// two characters for the number of the output, then four for the name of the LED command, the rest is the value.
 bool executeCommand(const String& cmd, bool* restart) {
-    bool known = false;
-        if (cmd.startsWith(ledStr)) {
-            String ledControllerStr = cmd.substring(0,ledStr.length() + 2);
-            ledControllerStr.trim();
-            for (int i = 0; i < numOfLEDControllers; i++) {
-               if (ledControllerStr == ledCommand[i]) {
-                String ledCmdStr = cmd.substring(ledStr.length() + 2, ledStr.length() + 6);
-                ledCmdStr.trim();
-                if (ledCmdStr == ledCmdsStr[0]) {   // rgb command
-                  String ledRGBValue = cmd.substring(ledStr.length() + 6, ledStr.length() + 16);
-                  ledRGBValue.trim();
-                  byte blue = ledRGBValue.toInt() / 1000000;
-                  byte green = (ledRGBValue.toInt() % 1000000) / 1000;
-                  byte red = (ledRGBValue.toInt() % 1000000) % 1000;  
-                  Mb.MbData[rgbOutFirstByte + i * 5] = red;
-                  Mb.MbData[rgbOutFirstByte + i * 5 + 1] = green;
-                  Mb.MbData[rgbOutFirstByte + i * 5 + 2] = blue;
-                  known = true;
-                  dbgln("Writing to LED output " + String(i + 1) + " RGB value " + String(red) + " " + String(green) + " " + String(blue));
-                 } else if (ledCmdStr == ledCmdsStr[1]) {  // dim command
-                  // value = rest of the command (same parsing as blk)
-                  String ledDimVal = cmd.substring(ledStr.length() + 6);
-                  ledDimVal.trim();
-                  Mb.MbData[rgbOutFirstByte + i * 5 + 3] = constrain(ledDimVal.toInt(), 0, 255);
-                  known = true;
-                  dbgln("Writing to LED output " + String(i + 1) + " DIM value " + String(Mb.MbData[rgbOutFirstByte + i * 5 + 3]));
-                } else if (ledCmdStr == ledCmdsStr[2]) {  // blink command
-                  // value = rest of the command: the fixed end index cut the 4th digit on led10 - led16 ("led12 blk 1000" set 100 ms)
-                  String ledBlkVal = cmd.substring(ledStr.length() + 6);
-                  ledBlkVal.trim();
-                  Mb.MbData[rgbOutFirstByte + i * 5 + 4] = constrain(ledBlkVal.toInt(), 0, 9999);
-                  known = true;
-                  dbgln("Writing to LED output " + String(i + 1) + " BLINK cycle value " + String(Mb.MbData[rgbOutFirstByte + i * 5 + 4]) + " ms");
-                } 
-               } 
-            }
-        } else if (cmd.startsWith(anaOutStr)) {
-            String anaOutValue = cmd.substring(anaOutStr.length() + 2);
-            anaOutValue.trim();
-            for (int i = 0; i < numOfAnaOuts; i++) {
-                String anaOutCmd = cmd.substring(0,anaOutStr.length() + 2);
-                anaOutCmd.trim();
-                if (anaOutCmd == anaOutCommand[i]) {
-                    Mb.MbData[anaOutFirstByte + i] = constrain(anaOutValue.toInt(), 0, 255);
-                    if (sweepAo == i + 1) sweepAo = 0;
-                    known = true;
-                    dbgln("Writing to analog output " + String(i+1) + " value " + String(anaOutValue.toInt()));
-                } 
-            }
-        } else if (cmd == rstStr) {
-            // documented in the header but was not implemented (same as FW 2.1)
-            *restart = true;
-            known = true;
-        }
-    return known;
+    const char* c = cmd.c_str();
+    byte len = cmd.length();
+    if (strncmp_P(c, PSTR("led"), 3) == 0) {
+        byte n = outputNumber(c + 3, numOfLEDControllers);
+        if (!n || len < 6) return false;
+        word* led = &Mb.MbData[rgbOutFirstByte + (n - 1) * 5]; // red, green, blue, dim, blk
+        char name[5];
+        strncpy(name, c + 5, 4);
+        name[4] = 0;
+        const char* k = name;
+        while (isspace(*k)) k++;
+        if (strlen(k) > 3 && !isspace(k[3])) return false;
+        const char* value = len > 9 ? c + 9 : "";
+        if (strncmp_P(k, PSTR("rgb"), 3) == 0) {
+            char digits[11];
+            strncpy(digits, value, 10);
+            digits[10] = 0;
+            long rgb = atol(digits);
+            led[0] = (byte)(rgb % 1000);
+            led[1] = (byte)(rgb % 1000000 / 1000);
+            led[2] = (byte)(rgb / 1000000);
+        } else if (strncmp_P(k, PSTR("dim"), 3) == 0) led[3] = constrain(atol(value), 0, 255);
+        else if (strncmp_P(k, PSTR("blk"), 3) == 0) led[4] = constrain(atol(value), 0, 9999);
+        else return false;
+        return true;
+    }
+    if (strncmp_P(c, PSTR("ao"), 2) == 0) {
+        byte n = outputNumber(c + 2, numOfAnaOuts);
+        if (!n) return false;
+        Mb.MbData[anaOutFirstByte + n - 1] = constrain(len > 4 ? atol(c + 4) : 0, 0, 255);
+        if (sweepAo == n) sweepAo = 0;
+        return true;
+    }
+    // documented in the header but was not implemented (same as FW 2.1)
+    *restart = strcmp_P(c, PSTR("rst")) == 0;
+    return *restart;
 }

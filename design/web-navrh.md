@@ -121,7 +121,81 @@ Stejný test s otevřeným a zavřeným webem: žádné hlášení o routeru, ž
 
 `.5` se týká LED desky. Reléová má ve flash volných jen asi 5 kB, stejný web dostane později po samostatném rozboru.
 
-## Další verze (22122026.8)
+## Rozpracovaná verze (22122026.8)
+
+Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se do ní bude přidávat, nenahrávat do desek. Před nahráním pustit všechny sady v `tests/sim`.
+
+- **Hotovo:** zámek přihlášení říká, že se pokusy sčítají ze všech zařízení. Zámek i zrušené přihlášení ukazují, jak smazat zapomenuté heslo na desce.
+- **Zbývá: opravy a vylepšení ze zátěžové zkoušky `.7`** (30. 12. 2026, 8 hodin). Výsledek: 161 ze 161 dokončených částí v pořádku, poslední část přerušilo ruční vypnutí desky v 18:27, není to chyba. Projít celý výsledek, nejen chyby. Chyby opravit jako první a ke každé přidat test, který ji hlídá. Zatím k prověření:
+  - Vyřešeno: zpoždění 1,0 až 1,1 s u webu není zdržení desky. Je to opakovaný pokus počítače o spojení po 1 s, když deska nemá volné spojení (má jen 4). Příkazy to nezdrží. Rozložení časů tomu odpovídá, záznam síťového provozu nebyl.
+  - Nad 200 příkazů/s se příkazy ztrácejí (při 250/s asi 10 %). Zjistit, jestli jde strop levně zvednout.
+- **Zbývá: výběr typu čidla DS2438 na webu** (schváleno 31. 12. 2026). Deska typ poznat nemůže: čip pošle jen sériové číslo, teplotu a dvě napětí. Web dnes u každého píše vlhkost a světlo, i když to platí jen pro některé moduly Unica.
+  - Volby: **nevybráno** (výchozí, teplota a obě napětí), **Unica: vlhkost a světlo**, **Unica: jen vlhkost**, **Unica: analogový nebo digitální vstup** (zatím jako napětí, přepočet až po ověření na modulu `VD`).
+  - Změřená napětí jsou vidět vždy. U přepočtu je i použitý vzorec, aby šel opsat do Loxone Configu: vlhkost `25 * VAD - 12,5` %, světlo `VSENS * 4000` lx.
+  - Volba platí jen v otevřené záložce jako poznámky (`sessionStorage`, podle sériového čísla čidla). Deska nic neukládá, zprávy do Loxone ani Modbus se nemění.
+  - Typy jsou v jedné tabulce v `app.js`, nový typ je jeden řádek. Cizí moduly se přidají až po ověření na skutečném kusu, mají jiné vzorce.
+  - Moduly bez `S` v označení nejspíš světlo neměří: tři takové na stole hlásily 0 V i při rozsvícení, dva `VSL+` 0,16 až 0,19 V.
+- **Zbývá: neznámé čipy na 1-Wire.** `lookUpSensors()` i `searchNewSensors()` berou vše kromě DS2438 (`0x26`) jako DS18B20, takže třeba ze spínače nebo DS18S20 (`0x10`) může jít nesmyslná teplota.
+  - Jako teploměr číst jen čipy, které kód opravdu umí: DS18B20 (`0x28`), další jen po ověření převodu.
+  - Neznámý čip ukázat na webu jako „tohle čidlo deska neumí“ a neposílat z něj žádnou teplotu. Nesmí posunout pořadí ostatních čidel, řídí se jím registry Modbus.
+  - Přidat test do simulátoru.
+- **Zbývá: diagnostika 1-Wire** (přidáno 31. 12. 2026). Pro každou sběrnici a každé čidlo říct, co je špatně a co s tím.
+  - **Sběrnice:** v pořádku / zkrat nebo vodič držený v nule / vodič je v klidu nahoře, ale nikdo neodpovídá (odpojený kabel nebo čidla bez napájení). Dnes `OneWire::reset()` vrací v obou případech 0, rozlišit čtením vodiče po uvolnění.
+  - **Klidové napětí vodiče:** obě sběrnice jsou na vývodech 63 a 64, což jsou zároveň analogové vstupy A9 a A10. Měření trvá asi 0,1 ms. Přesnost a zapojení ochran ověřit multimetrem na stole, do té doby jen jako orientační údaj.
+  - **Čidlo:** počet dobrých čtení, bez odpovědi (samé jedničky) a poškozených (nesedí kontrolní součet). Poškozená data ukazují na rušení, dlouhý kabel nebo špatný spoj, žádná odpověď na odpojení.
+  - **Vzory odjinud** (prověřeno 31. 12. 2026):
+    - [Loxone 1-Wire Extension](https://groups.google.com/g/loxone-english/c/1zPXXG_1dOc) vypisuje u každého čidla počet dotazů, chyb kontrolního součtu a „85 Degree Problems“. Převzít stejné tři údaje, technik je zná. Uživatelé si tam stěžují, že při mrtvé sběrnici zůstane viset poslední hodnota, proto stáří hodnoty ukazovat zřetelně.
+    - [FreeBSD](https://manpages.debian.org/testing/freebsd-manpages/ow_temp.4freebsd.en.html): pár chyb kontrolního součtu je běžných, hodně jich znamená rušení, kabeláž nebo moc čidel. Ukazovat tedy podíl z počtu čtení, ne jen počet, a neplašit kvůli jedné chybě.
+    - [Tasmota](https://tasmota.github.io/docs/DS18x20/) i [ESPHome](https://esphome.io/components/sensor/dallas_temp/): čidlo určuje jeho adresa, pořadové číslo se při výměně posune.
+    - **85 °C** je hodnota DS18B20 po zapnutí. Opakovaně znamená výpadky napájení čidla. Počítat zvlášť. Skutečných 85 °C se od chyby nedá odlišit, proto jen upozornit a zprávy do Loxone neměnit.
+    - Souhrnné „zdraví v procentech“ nepřebírat, váhy jsou jen něčí odhad.
+  - **Tlačítko „Prohledat znovu“** a seznam nalezených čipů s typem, i neznámých.
+  - **Nejde zjistit:** místo závady na kabelu ani odběr. Web to nesmí předstírat.
+  - Měří se jen při běžném čtení a po krátkých krocích, příkazy nesmějí čekat déle než dnes (asi 170 ms jedno čidlo). Zprávy do Loxone se nemění.
+- **Zbývá: přehlednější web** (všech osm bodů schváleno 31. 12. 2026, kontrola v náhledu na telefonu a na počítači, z pohledu elektrikáře a člověka, který ladí Loxone). Dělat až po úspoře místa.
+  1. **Rozmítání napětí:**
+     - Přejmenovat na „Zkouška rozsahu“, tlačítko ukazuje nastavené napětí: „Vyzkoušet 0 až 10 V“. Rozmítání je slovo z laboratoře.
+     - Spouštět přímo u vybraného výstupu, ne samostatným formulářem s dalším výběrem výstupu.
+     - Výchozí je jedno tlačítko: 0 až 10 V, 20 s tam a 20 s zpět, 5 minut. Vlastní hodnoty jsou pod tlačítkem „Nastavit napětí a čas“ hned vedle, sbalený text uživatel přehlédl. Potvrzení zůstane.
+     - Dnes se po spuštění na telefonu u formuláře nic nezmění a „Ukončit test“ je o několik obrazovek výš. Místo „Spustit“ se má na stejném místě ukázat „Zastavit“, aktuální napětí a zbývající čas. Oznámení nahoře zůstane pro ostatní stránky.
+     - Napsat, že test ukončí i ruční změna výstupu.
+  2. **Analogové výstupy ovládat jako LED:** 12 dlaždic s číslem a napětím, po klepnutí jeden panel s nastavením. Na telefonu mají dnes i s testem přes 2 000 bodů na výšku.
+  3. **Číslo výstupu nesmí zmizet:** „AO 1“ je dnes jen šedá nápověda v poli poznámky, po napsání poznámky není vidět.
+  4. **Přehled začne odpovědí, jestli deska slyší Miniserver:** poslední příkaz, odkud a kdy přišel, a odkaz do záznamu zpráv.
+  5. **Ladění:** nejdřív záznam zpráv a zkušební příkaz, potom pauza a zdraví desky. „Ukončit pauzu“ ukázat jen během pauzy.
+  6. **LED:** jas má posuvník i samostatné pole pod sebou, spojit do jednoho řádku.
+  7. **Chybějící popis desky** připomínat velkým rámečkem jen v Přehledu, ne na každé stránce.
+  8. **Základní nastavení:** dlouhý odstavec rozdělit na „co se smaže“, „co zůstane“ a „jak bez hesla“.
+- **Hotovo v simulátoru, zbývá deska: ušetřit místo ve flash.** LED firmware 120 468 → 97 840 B, do limitu zbývá 24 016 B. RAM: nejmenší volná v krátkém testu 688 → 1 882 B.
+  - Místo 16 kopií z FastLED vysílá do LED jedna funkce `sendLed()` (`FW/LIBS/RailduinoLed`). Signál je v simulátoru na takt stejný na všech výstupech. **Ověřit pohledem na skutečné desce na všech 16 výstupech.**
+  - Příkazy se čtou bez `String`. 6 milionů náhodných příkazů dalo stejný výsledek jako dřív.
+  - Analogové výstupy se zapisují jen při změně, jeden se vždy obnoví navíc.
+  - Dávka 40 příkazů: 90 → 61 ms. Skutečný strop (dřív asi 200/s) změřit na desce.
+  - Reléový firmware beze změny, zbývá mu 1 668 B.
+- **Zbývá: prověřit aktualizaci přes web i se zamčeným zavaděčem z roku 2013** (`Compiled on Mar 7 2013`, zámek `0xCF`). Podklady jsou výš u bodu Zamčený zavaděč. Přes web ji na takové desce nespouštět, dokud neprojdou kroky 1 až 3.
+  1. **Rozbor:** potvrdit na kódu zavaděče cestu bez přerušení, tedy nechat ho dokončit zápis a převzít řízení na `0x20000`. Zjistit, jestli zápis zvládne i kopírka a co se stane po výpadku v každém kroku.
+  2. **Simulátor:** přidat tento zavaděč, chování zámku (zavaděč nejde z aplikace číst, přerušení jsou v něm vypnutá) a sadu `cuts` s výpadky napájení.
+  3. **Oprava kopírky:** opakovaný pokus v `copier.c` může smazat sousední stránku, viz výš. Týká se i reléového firmwaru.
+  4. **Deska na stole:** nejdřív jedna volná stránka, potom celá aktualizace tam a zpět, nakonec výpadek 24 V během instalace. Záchrana je nahrání přes USB, to zavaděč nepřepisuje.
+  - Když se cesta nepotvrdí, zůstane nahrávání přes USB a web to dál řekne předem.
+- **Zbývá: lepší simulátor** (schváleno 31. 12. 2026). Podle toho, co dnes nepokrývá:
+  - **Hotovo:** kontrola signálu na všech 16 LED výstupech a měření, kde procesor tráví čas.
+  - **Zavaděč z roku 2013 a zámek `0xCF`:** potřeba pro aktualizaci přes web, patří k jejímu úkolu.
+  - **Neznámé čipy na 1-Wire** (`0x10`, `0x3A`) a chyby na sběrnici: vadný kontrolní součet, zkrat, čidlo odpojené uprostřed čtení.
+  - **Síť:** ztracené, opožděné, zdvojené a příliš dlouhé pakety, vadné odpovědi DHCP.
+  - **Strop příkazů:** `.7` v simulátoru zvládne 390 příkazů za sekundu beze ztráty, skutečná deska provede nejvýš asi 248/s. Rychlost SPI v simulátoru odpovídá 8 MHz, příčina je tedy jinde a zatím neznámá. Změřit na desce v kroku 6 a podle toho simulátor srovnat.
+  - **Web ve skutečném prohlížeči automaticky:** klikání a rozložení na telefonu i počítači. `browser.py` se dnes pouští ručně.
+  - **Přehled pokrytí:** které funkce a větve firmwaru testy vůbec nespustí. Podle něj doplnit scénáře.
+  - **Chyby z desky jako testy:** každou chybu ze zkoušky na stole nejdřív napodobit tady, potom opravit.
+- **Zbývá: bezpečnostní kontrola a zkouška odolnosti.** Až po úspoře místa, aby se kontroloval výsledný kód. Zkoušet jen v simulátoru a na desce na stole (adresa 14 nebo 15).
+  1. **Čtení kódu:** všechny vstupy ze sítě, tedy web, UDP, Modbus TCP, RS485, DHCP a odpovědi na ping. Hranice bufferů, přetečení čísel, neúplná a příliš dlouhá data.
+  2. **Přihlášení:** obejití hesla, zámek po 5 pokusech, změna hesla, požadavky z cizích stránek (`X-Railduino`), vložení skriptu přes popis desky, čidla nebo ladicí výpis.
+  3. **Aktualizace přes web:** podvržený, poškozený a přerušený firmware. Kontrolní součet chrání před chybou přenosu, ne před útočníkem.
+  4. **Útoky na dostupnost:** obsazení všech 4 spojení, pomalé požadavky, zahlcení UDP, schválné držení zámku přihlášení. Příkazy z Miniserveru musí jet dál a deska se musí sama vzpamatovat.
+  5. **Náhodné vstupy:** rozšířit `fuzz` o Modbus TCP, DHCP a síťové pakety.
+  - Známá omezení, která patří do závěru: HTTP není šifrované, příkazy po UDP a Modbus TCP nemají heslo a filtr podle IP adresy jde v místní síti obejít. Hlavní ochranou proto zůstává oddělená síť.
+
+## Další verze (22122026.9)
 
 Zatím jen záměr, nic z toho není naprogramované.
 
@@ -134,7 +208,7 @@ Zatím jen záměr, nic z toho není naprogramované.
   - Místo ve flash: `.7` má do limitu pro aktualizaci přes web asi 1,9 kB.
   - Příjem: síťový čip má 4 spojení a všechna jsou rozdělená. Nabízí se přijímat stejným spojením, kterým deska vysílá. To si ale půjčuje i ping na router.
   - Zprávy cizích desek nesmějí zdržet příkazy ani zabrat paměť. Počet řádků musí být pevně omezený.
-- **Posouzení UX celého webu** (odloženo 29. 12. 2026, začít jím `.8`). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
+- **Posouzení UX celého webu** (odloženo 29. 12. 2026, začít jím `.9`). Přibylo rozmítání, základní nastavení, legenda kontrolek, DIP, pět stisků a varování na 24 V. Zadání:
   1. Co je v dnešním webu moc dlouhé, zdvojené nebo na špatném místě, i na mobilu u rozvaděče.
   2. Nové rozdělení do záložek a pořadí částí. Žádná funkce nesmí zmizet.
   3. Kam dát seznam okolních desek, co má být v řádku a jak ukázat stavy: nic neslyším, deska mlčí, stejné číslo, jiná VLAN.

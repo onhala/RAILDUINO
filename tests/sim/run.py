@@ -4,6 +4,7 @@
   python3 run.py build                    přeloží firmwary (i zkušební verzi) a simulátor
   python3 run.py scenarios                hesla, filtr IP, ladění, zmizelý klient, první start, výpadek routeru
   python3 run.py led_extra                jen LED deska: RS485, interval 1-Wire, víc než 10 čidel (je i ve scenarios)
+  python3 run.py faults                   LED deska: poruchy 1-Wire, cizí čipy, vadné pakety a vadné odpovědi DHCP (je i ve scenarios)
   python3 run.py bench relay rychly       testy ze složky ../bench proti simulované desce (relay|led, rychly|rozsireny)
   python3 run.py cuts                     výpadky proudu při aktualizaci
   python3 run.py soak relay 60            dlouhý běh, 60 s simulovaného času (relay|led)
@@ -12,7 +13,7 @@
 """
 import json, os, random, re, shutil, struct, subprocess, sys, zlib
 from concurrent.futures import ThreadPoolExecutor
-HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE)); OUT = os.path.join(HERE, 'out')
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE)); OUT = os.environ.get('SIM_OUT') or os.path.join(HERE, 'out')  # druhá složka = překlad během jiných testů
 HW = os.environ.get('ARDUINO_HW', '/usr/share/arduino/hardware')
 SKETCH = {'relay': 'FW/Railduino_2_1/Railduino_2_1.ino', 'led': 'FW/Railduino_LED.ino'}
 DIP = {'relay': 1, 'led': 3}
@@ -71,7 +72,7 @@ def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500):
     # LED deska má síťový čip W5100 se 4 spojeními, potvrzení odeslaných dat a odpověď routeru chvíli trvá
     e = dict(os.environ, BOOT=out('boot.bin'), **(dict(W5100='1', TXLAG='0.4', PINGLAG='0.6') if k == 'led' else {}), **(env or {}))
     ee = ee or (out('relay.eeprom') if k == 'relay' else '-')
-    r = subprocess.run([out('board'), elf(fw or k), str(DIP[k]), str(ms), ee, '0', script], cwd=d, env=e, capture_output=True, text=True, errors='replace', timeout=timeout)
+    r = subprocess.run([os.environ.get('BOARD') or out('board'), elf(fw or k), str(DIP[k]), str(ms), ee, '0', script], cwd=d, env=e, capture_output=True, text=True, errors='replace', timeout=timeout)
     open(os.path.join(d, 'log'), 'w').write(r.stdout + r.stderr); return r.stdout
 
 
@@ -94,7 +95,57 @@ def scenarios():
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         for n, k, ok, got, rs in ex.map(one, jobs):
             bad += not ok; print('OK   ' if ok else 'CHYBA', n, k, '' if ok else f'odpovědi {got}, restarty {rs}', flush=True)
-    return bad + led_extra() + led_web()
+    return bad + led_extra() + faults() + led_web()
+
+
+def faults(only=()):
+    """Poruchy, které na stole jde vyrobit jen těžko. Deska nesmí spadnout, musí dál plnit příkazy a po odstranění poruchy se vzpamatovat"""
+    os.makedirs(out('tmp'), exist_ok=True); ee = bytearray(b'\xff' * 4096); ee[10:14] = (5000).to_bytes(4, 'little'); open(out('tmp/faults.eep'), 'wb').write(ee); bad = 0
+    AU = '|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ=='; PW = 'req /password|X-Railduino: 1|X-New: VGFqbmUtSGVzbG8gMQ=='
+    T = {  # název: (příkazy simulátoru, konec v ms)
+        'f_bus': (['9000 owbus 1 short', '9000 owbus 2 open', '30000 udp rail3 ao1 55', '30200 req /live', '30300 req /status', '30500 owbus 1 ok', '30500 owbus 2 ok', '58000 req /status'], 58500),
+        'f_noise': (['4000 owbus 1 noise 31', '4000 owbus 2 noise 31', '29000 req /status'], 29500),
+        'f_cut': (['4000 owcut 1', '27000 req /status'], 27500),
+        'f_chips': (['0 owadd 1 101122334455 23.5', '0 owadd 2 3a1122334455 0', '0 owadd 2 28aabbccdd01 85', '34000 req /status', '34200 req /log?since=0'], 34700),
+        'f_scan': (['0 ow 1 0', f'2500 {PW}', f'4000 req /status{AU}', '4600 ow 1 1', f'4700 req /command?scan=1{AU}|X-Railduino: 1', f'7000 req /status{AU}', f'17000 req /status{AU}'], 17500),
+        'f_slow': (['3000 lag 100 700', '3100 req /'] + [f'{3200 + i * 50} udp rail3 ao{i % 12 + 1} {i % 200 + 1}' for i in range(120)] + ['3400 udp rail3 led3 dim 9'] * 2 + ['30000 lag 0 0', '33000 req /health', '33300 req /live'], 33800),
+        'f_net': (['4000 net empty', '4050 net junk 40', '4100 net junk 300', '4200 net long 300', '4300 net long 1400', '4500 net zero 60', '4700 udp rail3 ao2 99', '5000 req /live'], 5500)}
+    for i in range(1, 6): T[f'f_dhcp{i}'] = ([f'0 dhcpbad {i}', '14000 req /status'], 14500)
+    if only: T = {k: v for k, v in T.items() if k in only}  # jen vybrané běhy, ostatní výsledky zůstanou z minula
+    def one(n):
+        f = out('tmp', n + '.txt'); open(f, 'w').write('\n'.join(T[n][0]) + '\n')
+        for x in os.listdir(out('run', n)) if os.path.isdir(out('run', n)) else []: os.remove(out('run', n, x))
+        return n, simulate('led', n, f, T[n][1], out('tmp/faults.eep'), env=dict(OWD='led'))
+    def js(n, i): return json.loads(open(out('run', n, f'http{i:02d}.out'), 'rb').read().split(b'\r\n\r\n', 1)[1])
+    def check(text, ok):
+        nonlocal bad
+        bad += not ok; print('OK   ' if ok else 'CHYBA', 'poruchy:', text, flush=True)
+    with ThreadPoolExecutor(2) as ex: o = dict(ex.map(one, T)) # jeden průchod všemi čidly trvá asi 25 s
+    check('bez pádů a restartů', all('CRASH' not in x and 'RESET' not in x and '!!!' not in x and 'END' in x for x in o.values()))
+    real = {'28': (21.5, 19.25, 85), '26': (22.75,), '10': (23.5,)}
+    def sane(q): return all(x['temp'] in real[x['sn'][:2]] for x in q['sensors'] if x['ok'])
+    a, b = js('f_bus', 1), js('f_bus', 2)
+    check('zkrat a odpojení sběrnice: příkazy se plní', js('f_bus', 0)['ao'][0] == 55)
+    check(f"zkrat a odpojení: čidla hlásí chybu {[x['err'] for x in a['sensors']]}", sum(x['err'] for x in a['sensors']) > 0 and sane(a))
+    check('po opravě sběrnice se čidla vrátí', all(x['ok'] and x['err'] == 0 for x in b['sensors']) and sane(b))
+    check(f"web rozliší zkrat a sběrnici, kde nikdo neodpovídá {a['bus']} {b['bus']}", [x[0] for x in a['bus']] == [1, 2] and [x[0] for x in b['bus']] == [0, 0] and a['bus'][0][1] < 500 < 4000 < b['bus'][0][1])
+    check('odpojené čidlo se počítá jako mlčící, ne jako rušení', all(x.get('none', 0) and not x.get('bad') for x in a['sensors']))
+    q = js('f_chips', 0); sn = {x['sn'][:2]: x for x in q['sensors']}; tx = re.findall(r"dst=255\.255\.255\.255:55555 len=\d+ '([^']*)'", o['f_chips'])
+    check(f"neznámý čip se neposílá jako teplota, web ho ukáže {q['bus']}", '3a' not in sn and len(q['bus'][1]) == 3 and q['bus'][1][2].startswith('3a') and not any(' 3a' in x for x in tx) and len(q['sensors']) == 5)
+    check(f"DS18S20 má správnou teplotu {sn['10']['temp']}", sn['10']['ok'] and sn['10']['temp'] == 23.5 and any('101122334455' in x and '23.50' in x for x in tx))
+    check('85 °C se počítá zvlášť', any(x.get('hot') for x in q['sensors'] if x['temp'] == 85) and not any(x.get('hot') for x in q['sensors'] if x['temp'] != 85))
+    q = [js('f_scan', i) for i in (1, 3, 4)]
+    check(f"tlačítko Prohledat znovu najde čidlo hned {[len(x['sensors']) for x in q]}", [len(x['sensors']) for x in q] == [2, 3, 3] and any(x['n'] for x in q[2]['sensors']) and sane(q[2]))
+    n = js('f_noise', 0); check(f"rušení: vadná čtení se zahodí {[x['err'] for x in n['sensors']]}", sane(n) and sum(x.get('bad', 0) for x in n['sensors']) > 0)
+    c = js('f_cut', 0); check('čidlo odpojené uprostřed čtení nepošle nesmysl', sane(c) and sum(x['err'] for x in c['sensors']) > 0)
+    check('prázdné, náhodné a příliš dlouhé pakety: další příkaz projde', js('f_net', 0)['ao'][:3] == [77, 99, 0]) # dlouhý paket začíná platným příkazem ao1 77, ten se provede
+    h, v = js('f_slow', 1), js('f_slow', 2); z = open(out('run', 'f_slow', 'http00.out'), 'rb').read().split(b'\r\n\r\n', 1)
+    n = int(re.search(rb'Content-Length: (\d+)', z[0], re.I)[1]) if b'ength' in z[0] else len(z[1])
+    check(f"pomalá síť (potvrzení 100 až 700 ms): všech 122 příkazů hned, stránka celá, nejdelší průchod {h['maxLoop']} ms", h['commands'] == 122 and h['maxLoop'] < 200 and len(z[1]) == n > 20000 and v['ao'] == [i % 200 + 1 for i in range(108, 120)] and v['led'][2][3] == 9)
+    if only: return bad
+    for i, w in enumerate(('uříznutá', 'pro jiný dotaz', 's vadnou délkou', 'odmítnutá', 'poslaná dvakrát'), 1):
+        q = js(f'f_dhcp{i}', 0); k = o[f'f_dhcp{i}'].count('DHCP msg'); check(f'DHCP odpověď {w}: web běží, IP {q["ip"]}, dotazů {k}', k < 60 and q['ip'].startswith('192.168.'))
+    return bad
 
 
 def led_extra():
@@ -114,6 +165,17 @@ def led_extra():
     check(f'čidlo připojené za provozu se najde bez restartu {[len(x) for x in q]}', len(q[0]) == 2 and len(q[1]) == 3 and 'new 1-Wire sensor' in open(out('run', 'new_sensor_led', 'http04.out'), 'rb').read().decode())
     check('pořadí čidel se nezmění a vypadlé se vrátí samo', ad[1] == ad[2] == ad[3] and [x for x in ad[1] if x in ad[0]] == ad[0] and any(x['err'] > 0 for x in q[2]) and all(x['ok'] and x['err'] == 0 for x in q[3]))
     check('hledání čidel bez pádů', '!!!' not in o and 'CRASH' not in o and 'RESET' not in o and 'END' in o)
+    # Signál pro LED na všech 16 výstupech: každý má svoji barvu a jas, časování hlídá board.c na takty
+    f = out('tmp', 'signal_led.txt'); col = [(i * 15 + 7, 255 - i * 11, i * 37 % 256) for i in range(16)]; dim = [0, 1, 2, 127, 128, 200, 254, 255] * 2
+    ev = [f'{3000 + i * 25} udp rail3 led{i + 1} rgb {b:03d}{g:03d}{r:03d}' for i, (r, g, b) in enumerate(col)] + [f'{3500 + i * 25} udp rail3 led{i + 1} dim {d}' for i, d in enumerate(dim)]
+    open(f, 'w').write('\n'.join(ev + ['4100 udp rail3 led16 blk 300', '4700 udp rail3 led16 blk 0'] + ['5000 udp rail3 ao1 9'] * 39 + ['5000 udp rail3 led1 dim 255', '5300 req /health']) + '\n')
+    o = simulate('led', 'signal_led', f, 5600); got = {}
+    for n, c in re.findall(r'LED (\d+) = (\w+)', o.split("RX 'rail3 ao1 9'")[0]): got[int(n)] = c
+    want = {i + 1: ''.join(f'{v * (d + 1) >> 8:02x}' for v in c) for i, (c, d) in enumerate(zip(col, dim))}
+    check('signál LED na všech 16 výstupech, barva i jas', got == want and 'LED signal: 0 = 6-6, 1 = 14-14, bit = 20-20' in o and '!!!' not in o)
+    check('dýchání mění jas plynule', len(re.findall(r'LED 16 = ', o)) > 20)
+    t0, t1 = float(re.search(r"([\d.]+)  RX 'rail3 ao1 9'", o)[1]), float(re.findall(r'([\d.]+)  LED 1 = ', o)[-1])
+    check(f'dávka 40 příkazů je hotová do 75 ms ({t1 - t0:.0f} ms)', t1 - t0 < 75 and status('signal_led', 0)['commands'] == 74)
     s = status('rs485_led', 1)
     check('příkazy po RS485', s['ao'][:7] == [11, 22, 0, 0, 55, 0, 77] and s['led'][11] == [3, 2, 1, 40, 1234])
     check('dlouhé a cizí zprávy se zahodí', s['ao'][2:4] == [0, 0] and s['ao'][5] == 0)
@@ -267,6 +329,7 @@ if __name__ == '__main__':
     elif a[0] == 'web': sys.exit(bool(led_web(a[1:])))
     elif a[0] == 'scenarios': sys.exit(scenarios())
     elif a[0] == 'led_extra': sys.exit(led_extra())
+    elif a[0] == 'faults': sys.exit(faults(a[1:]))
     elif a[0] == 'cuts': sys.exit(cuts())
     elif a[0] == 'soak': sys.exit(soak(*a[1:]))
     elif a[0] == 'release': release()

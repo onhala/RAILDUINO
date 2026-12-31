@@ -3,7 +3,7 @@
 #include "utility/w5100.h"
 #include "OneWire.h"
 #include <set>
-uint8_t MCUSR;uint32_t g_ms=1000;int g_tick,g_din[100],g_ain[100],g_out[100],g_led[16][4];Ser Serial;Ser3 Serial3;std::string g_ser;std::string g_ser3;Eth Ethernet;W51 W5100;SPIC SPI;unsigned char g_ee[4096];EE EEPROM;uint16_t TCNT1;char*__brkval;char __heap_start;
+uint8_t MCUSR;uint32_t g_ms=1000;int g_tick,g_din[100],g_ain[100],g_out[100],g_led[100][3];Ser Serial;Ser3 Serial3;std::string g_ser;std::string g_ser3;Eth Ethernet;W51 W5100;SPIC SPI;unsigned char g_ee[4096];EE EEPROM;uint16_t TCNT1;char*__brkval;char __heap_start;
 uint16_t EthernetServer::server_port[MAX_SOCK_NUM];static std::string g_buf;
 uint8_t Eth::socketStatus(uint8_t s){return s<2||s>3?0:g_open[s-2]?SnSR::ESTABLISHED:SnSR::LISTEN;}
 int Eth::socketRecvAvailable(uint8_t s){return s<2||s>3?0:g_tcp[s-2].size();}
@@ -14,14 +14,13 @@ void W51::execCmdSn(int s,int c){if(s==2&&c==Sock_SEND){g_out80+=g_buf;g_buf.cle
 struct FreeBlockX;FreeBlockX*__flp;
 std::deque<std::string> g_in;std::vector<std::string> g_sent;std::map<int,std::vector<Rom>> g_ow;std::string g_tcp[2],g_out80;bool g_open[2];IPAddress g_from(192,168,50,10),g_udpfrom(192,168,50,10);
 #ifdef LED
-FL FastLED;
 #endif
 char* dtostrf(double v,signed char w,unsigned char p,char*b){char t[400];snprintf(t,400,"%*.*f",w,p,v);strcpy(b,t);return b;}
 static char*cv(unsigned long u,bool n,char*b,int r){char t[70];int i=0;do{int d=u%r;t[i++]=d<10?'0'+d:'a'+d-10;u/=r;}while(u);char*o=b;if(n)*b++='-';while(i)*b++=t[--i];*b=0;return o;}
 char* ltoa(long v,char*b,int r){return cv(v<0&&r==10?-(unsigned long)v:v,v<0&&r==10,b,r);}char* itoa(int v,char*b,int r){return ltoa(v,b,r);}
 char* ultoa(unsigned long v,char*b,int r){return cv(v,0,b,r);}char* utoa(unsigned v,char*b,int r){return cv(v,0,b,r);}
 #ifdef LED
-#define RST FastLED.n=0
+#define RST
 #else
 #define RST
 #endif

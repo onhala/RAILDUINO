@@ -77,7 +77,7 @@ async function tick(){
     polling=true;asked=now;
     await poll();
     polling=false;asked=0;
-    next=Date.now()+(tries?Math.min(3e4,2e3*2**Math.min(tries-1,4)):D.stale?0:rebootAt?2e3:Date.now()-touched>12e4?15e3:5e3);
+    next=Date.now()+(tries?Math.min(3e4,2e3*2**Math.min(tries-1,4)):D.stale?0:rebootAt||(D.sweep||[])[0]?2e3:Date.now()-touched>12e4?15e3:5e3);
   }
   // The log is read in a hidden tab as well: the technician works in Loxone Config and the module remembers only 30-45 messages
   if(page=='dbg'&&run&&!bad&&!updating&&now>=logAt){logAt=now+1000;pollLog()}
@@ -134,62 +134,91 @@ function editor(){
   $('eu').textContent=[p+' rgb '+udp(x),p+' dim '+x[3],p+' blk '+x[4]].join('  |  ');
 }
 // A wrong voltage may damage the connected device, so a value is only prepared and sent after a confirmation
-const want={};
+let ao=0,want=null;
+const pick=i=>{ao=i;want=null;$('swe').textContent='';aos()};
+const volt=v=>num(v/25.5,1)+' V';
 function aos(){
-  const g=$('aos');
-  if(!$('swa').options.length)D.ao.forEach((v,i)=>{const o=E($('swa'),'option','AO '+(i+1));o.value=i+1});
-  if(!g.children.length)D.ao.forEach((v,i)=>{
-    const d=E(g,'div',null,'ao'),a=E(d,'input',null,'nt'),r=E(d,'input'),x=E(d,'input');E(d,'b');
-    const c=E(d,'div',null,'cf');E(c,'span');const y=E(c,'button',null,'p'),n=E(c,'button');
-    y.onclick=()=>{const v=want[i];delete want[i];D.ao[i]=v;r.focus();aos();cmd('ao='+(i+1)+'&val='+v)};
-    n.onclick=()=>{delete want[i];r.focus();aos()};
-    a.maxLength=30;a.value=N['a'+i]||'';a.onchange=()=>note('a'+i,a.value);
-    r.type='range';r.max=255;r.id='a'+i;
-    x.type='number';x.min=0;x.max=10;x.step='any';x.inputMode='decimal';
-    x.oninput=()=>{const v=Math.round(+x.value*25.5);if(!x.value||!x.checkValidity()||v==D.ao[i])delete want[i];else want[i]=v;aos()};
-    x.onblur=aos;
-    r.oninput=()=>{if(+r.value==D.ao[i])delete want[i];else want[i]=+r.value;aos()};
+  const g=$('aos'),v=D.ao[ao],w=D.sweep||[0],left=w[0]?w[3]-(Date.now()-D.at)/1e3:0,run=left>0;
+  if(v==null)return;
+  if(!g.children.length)D.ao.forEach((x,i)=>{const b=E(g,'button');b.dataset.o=i;['span','b','small'].forEach(k=>E(b,k))});
+  D.ao.forEach((x,i)=>{
+    const b=g.children[i],[n,u,nt]=b.children;
+    b.setAttribute('aria-pressed',i==ao);
+    n.textContent='AO '+(i+1);u.textContent=volt(x);nt.textContent=nt.title=run&&w[0]==i+1?t('swU'):N['a'+i]||'';
   });
-  D.ao.forEach((v,i)=>{
-    const [a,r,x,,c]=g.children[i].children,w=want[i],[s,y,n]=c.children;
-    a.placeholder='AO '+(i+1)+', '+t('note');
-    a.setAttribute('aria-label','AO '+(i+1)+', '+t('note'));
-    r.setAttribute('aria-label','AO '+(i+1));
-    x.setAttribute('aria-label','AO '+(i+1)+', '+t('aoV'));x.title=t('aoV');
-    r.value=w??v;
-    if(document.activeElement!=x)x.value=Math.round((w??v)/2.55)/10;
-    volts(i,v);
-    c.hidden=w==null;
-    if(w!=null){s.textContent=t('aoAsk',i+1,num(w/25.5,1),w);y.textContent=t('aoYes');n.textContent=t('cancel')}
-  });
+  $('aoh').textContent='AO '+(ao+1)+(N['a'+ao]?' · '+N['a'+ao]:'');
+  set('an',N['a'+ao]||'');
+  $('av').textContent=(old?t('aoWas')+' ':'')+volt(v)+' ('+v+')';
+  $('ar').value=want??v;$('ax').setAttribute('aria-label',t('aoV'));$('ar').setAttribute('aria-label','AO '+(ao+1));
+  if(document.activeElement!=$('ax'))$('ax').value=Math.round((want??v)/2.55)/10;
+  $('ac').hidden=want==null;
+  if(want!=null)$('acs').textContent=t('aoAsk',ao+1,num(want/25.5,1),want);
+  // The running test replaces the button which started it
+  $('swr').hidden=!run;$('swi').hidden=run;
+  if(run)$('swl').textContent=t('swX',w[0],num(D.ao[w[0]-1]/25.5,1),Math.floor(left/60),String(Math.floor(left%60)).padStart(2,0));
+  const [a,b,s,m]=['swf','swt','sws','swm'].map(i=>+$(i).value);
+  $('swb').textContent=t('swB',num(a),num(b));
+  $('sww').textContent=t('swW',ao+1,num(a),num(b),s,m);
 }
-function volts(i,v){const b=$('aos').children[i].children[3];b.textContent=(old?t('aoWas')+' ':'')+num(v/25.5,1)+' V ';E(b,'small','('+v+')')}
+const prep=v=>{want=v==D.ao[ao]?null:v;aos()};
+// What the voltages of DS2438 mean. The module cannot tell the type, a person chooses it. A new type is one line here
+const hum=s=>num(Math.min(100,Math.max(0,Math.round(25*s.vad-12.5))))+' %',HF=()=>'25 × VAD − '+num(12.5,1);
+const TYPES={
+  '':()=>'',
+  hl:s=>t('tyHum',hum(s),HF())+' · '+t('tyLux',num(Math.max(0,Math.round(s.vsens*4000))),'VSENS × 4000'),
+  h:s=>t('tyHum',hum(s),HF()),
+  a:()=>t('tyRaw')
+};
+const CHIPS={'3a':'DS2413','29':'DS2408','12':'DS2406','01':'DS1990','20':'DS2450','1d':'DS2423','05':'DS2405'};
 function sensors(){
-  const g=$('sens');
+  const g=$('sens'),f=document.activeElement;
+  if(f&&f.tagName=='SELECT'&&g.contains(f))return; // somebody is just choosing the type
   g.textContent='';
   const box=[0,1].map(b=>{
-    const n=D.sensors.filter(s=>s.bus==b+1).length;
-    if(!n)return;
+    const n=D.sensors.filter(s=>s.bus==b+1).length,[st,mv,...un]=(D.bus||[])[b]||[];
     E(g,'h3','1-Wire '+(b+1)+' · '+t('sensCount',n));
+    if(st!=null&&D.supply!==0){
+      const k=st==2&&!n?'bus3':'bus'+st;
+      E(g,'p',t(k)+(st==1||k=='bus3'?'':' '+t('busV',num(mv/1e3,1))),'dg '+(k=='bus0'?'ok':k=='bus3'?'':'er'));
+      un.forEach(a=>E(g,'p',t('chip',a,CHIPS[a.slice(0,2)]||'?'),'dg'));
+    }
     return E(g,'div',null,'sl'+(D.sensors.length>4?' many':''));
   });
   D.sensors.forEach(s=>{
     const known=s.ok&&s.age!=null,a=known?s.age+(Date.now()-D.at)/1000:0,old=s.err>0||(known&&a>D.cycle/400+D.sensors.length*5);
-    const d=E(box[s.bus-1],'div',null,'s'+(old?' old':''));
-    E(d,'small',(s.vad==null?'DS18B20':'DS2438')+' · '+s.sn);
+    const d=E(box[s.bus-1],'div',null,'s'+(old?' old':'')),bad=s.bad||0,none=s.none||0,pc=x=>num(100*x/s.n,x*20<s.n?1:0)+' %';
+    E(d,'small',(s.vad!=null?'DS2438':s.sn.slice(0,2)=='10'?'DS18S20':'DS18B20')+' · '+s.sn);
     if(old&&s.ok)E(d,'div',t('sensLast'));
     E(d,'strong',s.ok?num(s.temp,2)+' °C':t('sensNone'));
-    if(s.ok)E(d,'div',s.vad==null?t('tempOnly'):t('hum',Math.min(100,Math.max(0,Math.round(25*s.vad-12.5))),num(Math.max(0,Math.round(s.vsens*4000)))));
+    if(s.ok&&s.vad!=null){
+      const k=N['t'+s.sn]||'',e=E(d,'select');
+      e.setAttribute('aria-label',t('ty')+' '+s.sn);
+      Object.keys(TYPES).forEach(x=>E(e,'option',t('ty_'+x)).value=x);
+      e.value=k;e.onchange=()=>{note('t'+s.sn,e.value);e.blur();sensors()};
+      if(k)E(d,'div',TYPES[k](s));
+      E(d,'div','VAD '+num(s.vad,2)+' V · VSENS '+num(s.vsens,3)+' V','m d');
+    }
     if(s.ok)E(d,'div',known?t('measured',ago(a),tm(Date.now()-a*1000)):t('measuredLong'),'age');
-    if(s.err)E(d,'div',t('sensErr',s.err>254?'255+':s.err));
-    if(s.ok&&s.vad!=null)E(d,'div','VAD '+num(s.vad,2)+' V · VSENS '+num(s.vsens,3)+' V','m d');
+    if(s.err)E(d,'div',t(none>bad?'dNone':'dBad',s.err>254?'255+':s.err),'er');
+    else if(bad>2&&bad*50>s.n)E(d,'div',t('dNoise'),'er');
+    if(s.hot>1||s.hot&&s.temp==85)E(d,'div',t('dHot',s.hot),'er');
+    if(s.n)E(d,'div',t('dSum',num(s.n),bad?num(bad)+' ('+pc(bad)+')':0,none?num(none)+' ('+pc(none)+')':0),'d');
   });
   $('sd').textContent=!built?'':D.sensors.length?t('sensCyc',num(D.cycle/1000)):t('sensNo');
   const m=(D.more||[]).map((x,i)=>x?t('sensMore',i+1):'').join(' ').trim();
   $('smore').hidden=!m;$('smore').textContent=m;
 }
+// The first question on the building site: does the module hear the Miniserver?
+function heard(){
+  const n=D.cmdAge;
+  if(n==null)return;
+  const a=n+(Date.now()-D.at)/1e3,c=D.lastCommandIP,yes=n>=0;
+  $('msl').textContent=yes?t('msY',ago(a),c=='0.0.0.0'?'RS485':c):t('msX');$('msl').className=yes?'ok':'er';
+  $('msn').textContent=(yes?t('msYd'):t('msXd'))+(D.rejected?' '+t('msR',D.rejected,D.lastRejectedIP):'');
+}
 function values(full){
-  leds();editor();aos();sensors();
+  leds();editor();aos();sensors();heard();
+  $('noPwr').hidden=D.supply!==0;
   if(full){
     set('de',D.desc);set('cy',D.cycle/1000);$('mb').checked=D.modbus==1;set('mi',D.masterIP=='0.0.0.0'?'':D.masterIP);
     title();about();dips();lights();oldNames();
@@ -204,8 +233,7 @@ function title(){
   $('dsc').textContent=me();
   $('top2').textContent='Railduino LED'+(D.ip?' · '+D.ip:'');
   $('uv').textContent=D.ver||'';
-  $('noPwr').hidden=!built||D.supply!==0;
-  $('noDesc').hidden=!built||!D.passwordSet||!!D.desc||page=='set';
+  $('noDesc').hidden=!built||!D.passwordSet||!!D.desc||page!='home';
 }
 function dl(e,a){e.textContent='';a.forEach(([k,v,warn])=>{const d=E(e,'div');E(d,'dt',k);E(d,'dd',v,warn?'er':'')})}
 const dur=s=>t('upTime',Math.floor(s/86400),Math.floor(s%86400/3600),Math.floor(s%3600/60));
@@ -388,6 +416,7 @@ const A={
     if(m)ask(t('tc'),t('aoAsk',m[1],num(m[2]/25.5,1),m[2]),t('aoYes'),go);else go();
   }},
   find:()=>cmd('find=1'),found:()=>cmd('find=0'),
+  scan:async()=>{if(await cmd('scan=1')){$('scn').textContent=t('scanR');setTimeout(()=>$('scn').textContent=t('scanD'),2e4)}},
   oldDel:()=>ask(t('askNames'),t('askNamesP'),t('oldDel'),()=>cmd('deleteNames=1').then(ok=>{if(ok)$('olds').hidden=true;D.stale=true})),
   clear:()=>{rows=[];lost=0;log()},
   csv:()=>{
@@ -411,6 +440,7 @@ const A={
     if(!r.ok)return m(says(r),'er');
     $('p0').value=$('p1').value=$('p2').value='';m(t('pwOk'),'ok');D.stale=true;next=0;
   },
+  swc:()=>{const h=$('swg').hidden=!$('swg').hidden;$('swc').setAttribute('aria-expanded',!h)},
   swoff:()=>act('/command?sweep=0'),
   factory:()=>{
     const o=$('p3').value;
@@ -442,7 +472,7 @@ function lang(){
   $('stop').textContent=t(run?'stop':'start');
   $('lh').textContent='';t('cols').split('|').forEach(x=>E($('lh'),'th',x));
   title();
-  if(built){values(false);about();dips();lights();log();health()}
+  if(built){values(false);about();dips();lights();log();health()}else aos();
   view();
 }
 document.addEventListener('click',e=>{
@@ -453,14 +483,22 @@ document.addEventListener('click',e=>{
   if(d.p)show(d.p);
   if(d.go)show(d.go);
   if(d.a)A[d.a]();
+  if(d.o)pick(+d.o);
   if(d.i){sel=+d.i;testTill=0;document.activeElement.blur();leds();editor()}
 });
 $('swb').onclick=()=>{
-  const f=['swf','swt','sws','swm'].map($),bad=f.some(e=>!e.value||!e.checkValidity())||f[0].value==f[1].value,n=+$('swa').value,[a,b,s,m]=f.map(e=>+e.value);
+  const f=['swf','swt','sws','swm'].map($),bad=f.some(e=>!e.value||!e.checkValidity())||f[0].value==f[1].value,n=ao+1,[a,b,s,m]=f.map(e=>+e.value);
   $('swe').textContent=bad?t('swE'):'';
-  if(!bad)ask(t('sw'),t('swQ',n,num(a,1),num(b,1),s,m),t('swY'),()=>act(`/command?sweep=${n}&from=${Math.round(a*25.5)}&to=${Math.round(b*25.5)}&time=${Math.round(s)}&min=${Math.round(m)}`));
+  if(!bad)ask(t('sw'),t('swQ',n,num(a,1),num(b,1),s,m),t('swY'),()=>{want=null;act(`/command?sweep=${n}&from=${Math.round(a*25.5)}&to=${Math.round(b*25.5)}&time=${Math.round(s)}&min=${Math.round(m)}`)});
 };
 const led=q=>cmd('led='+(sel+1)+'&'+q),lim=(e,m)=>Math.min(m,Math.max(0,Math.round(+e.value)||0));
+$('an').onchange=e=>{note('a'+ao,e.target.value);aos()};
+$('ar').oninput=e=>prep(+e.target.value);
+$('ax').oninput=e=>{const x=e.target;if(x.value&&x.checkValidity())prep(Math.round(+x.value*25.5));else{want=null;aos()}};
+$('ax').onblur=aos;
+$('acy').onclick=()=>{const v=want;want=null;D.ao[ao]=v;$('ar').focus();aos();cmd('ao='+(ao+1)+'&val='+v)};
+$('acn').onclick=()=>{want=null;$('ar').focus();aos()};
+['swf','swt','sws','swm'].forEach(i=>$(i).oninput=aos);
 $('en').onchange=e=>{note('l'+sel,e.target.value);leds()};
 $('ec').onchange=e=>{led('rgb='+e.target.value.slice(1));e.target.blur()};
 $('ej').oninput=e=>{$('ejn').value=e.target.value;$('ejv').textContent=Math.round(e.target.value/2.55)+' % ('+e.target.value+')'};

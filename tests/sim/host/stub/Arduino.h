@@ -32,6 +32,10 @@ typedef uint8_t byte; typedef uint16_t word; typedef bool boolean;
 #define noInterrupts()
 #define interrupts()
 #define digitalPinToInterrupt(p) (p)
+inline volatile uint8_t g_mode[128]; // 0 = input
+#define digitalPinToPort(p) (p)
+#define digitalPinToBitMask(p) 1
+#define portModeRegister(p) (&g_mode[p])
 extern uint8_t MCUSR; extern uint32_t g_ms; extern int g_din[100]; extern int g_ain[100]; extern int g_out[100];
 extern int g_tick;inline uint32_t millis(){if(++g_tick>40){g_tick=0;g_ms++;}return g_ms;}
 inline void delay(uint32_t d){g_ms+=d;}
