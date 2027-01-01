@@ -45,6 +45,12 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
   - **Při úpravě pohlídat:** po zrušené nebo nedokončené aktualizaci se kontrolky musí vrátit k běžnému stavu.
 - **Co dál:** napodobit to v prohlížeči se stránkou otevřenou před změnou hesla. Návrh opravy: na dotazy stránky (hlavička `X-Railduino`) deska pošle 401 bez `WWW-Authenticate`, okno tak nevyskočí, a stránka sama nabídne přihlášení tlačítkem a přestane se do té doby ptát.
 
+### Noc s `.8.1`, celkový výsledek
+- **Celých 8 hodin bez pádu** a bez nečekaného restartu. 145 ze 173 částí v pořádku.
+- **Všech 28 chyb je zdržení webu** nad limit 12 ms: 19× 13 ms, 6× 19 ms, 3× 20 ms. Opravuje ho `.8.2`, v simulátoru nejvýš 11 ms.
+- **Příkazy:** beze ztráty do 250 za sekundu, nejvíc asi 330 za sekundu. Příkaz i s dotazem trvá 61 ms, volná paměť nejméně 1331 B.
+- **Co dál:** na desku jde `.8.2` a na ní rozšířená noc i s novinkami.
+
 ### Noc s `.8.1`, stav po 4,5 h
 - **Bez pádu** a bez nečekaného restartu, při běžném provozu beze ztráty příkazu.
 - **Proti `.7`:** beze ztráty 250 příkazů/s místo 200, nejvíc asi 330/s místo 247, volná paměť nejméně 1331 B místo 477 B, provedení příkazu 61 ms místo 68 ms.
