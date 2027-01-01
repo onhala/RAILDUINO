@@ -10,6 +10,11 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 - **Jak:** aktualizaci přes web dělá majitel ručně, aby si ji vyzkoušel jako uživatel. Poznámky k ní patří sem.
 - **Test:** první noc s `.8.1` běží s původním skriptem, rozšířený ještě není celý ověřený v simulátoru.
 
+### Poznámky z ruční aktualizace na `.8.1`
+- **Staré heslo přestalo platit** po obnovení výchozího nastavení a přihlašovací okno neřekne proč.
+- **Přihlášení se opakovalo:** po zadání správného hesla se stránka načetla, ale okno vyskakovalo dál a povolilo až po několika pokusech. Příčina není ověřená. Podezření: jiná otevřená záložka se starým heslem vyčerpala 5 pokusů, které se sčítají ze všech zařízení, a při zámku projde správné heslo jen z naposledy přijaté adresy. Tu mohlo měnit souběžné hlídání ze serveru.
+- **Co dál:** napodobit v simulátoru (dvě adresy, jedna se starým heslem) a podle výsledku upravit přihlášení.
+
 ### Limit 12 ms pro web se nezvedá
 - **Proč:** `.8` ho překročila ve čtyřech částech (13–19 ms, nejvíc Přihlašování), `.7` měla nejvýš 12 ms. Příčina není známá.
 - **Co dál:** změřit totéž na `.8.1` a najít příčinu, teprve potom rozhodnout.
