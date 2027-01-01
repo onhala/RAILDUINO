@@ -296,7 +296,7 @@ body{font-family:Arial,sans-serif;font-size:14px;margin:10px;max-width:700px}h2{
 progress{width:100%}#msg{font-weight:bold}.err{color:#b00}.ok{color:#080}</style></head><body>
 <h2>Firmware update <input type="button" value="Back" onclick="location.href='/'"></h2>
 <div class="box">Installed: <span id="cur"></span></div>
-<div class="box"><input type="file" id="file" accept=".hex,.bin" onchange="load()"><p>New: <span id="new">choose a .hex or .bin file</span></p>
+<div class="box"><input type="file" id="file" onchange="load()"><p>New: <span id="new">choose a .hex or .bin file</span></p>
 <input type="button" id="go" value="Update" disabled onclick="go()"></div>
 <div class="box"><progress id="bar" max="100" value="0"></progress><p id="msg"></p></div>
 <p>The module works normally while the file is being sent. Then it rewrites its firmware for about 20 seconds, does not react to commands and restarts with the outputs off. After a power failure it continues after start, only a failure during the rewriting of the first page (about 18 ms) has to be repaired over USB.</p>

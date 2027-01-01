@@ -97,10 +97,11 @@ static void owByte(OW*o,u8 b){
  else if(o->st==8){o->page=b;o->st=10;}
  else if(o->st==10){if(o->page==0)o->adsel=!(b&8)?0:1;o->st=0;}
 }
+// A change of the pin direction makes simavr forget the level, so it has to be set again (lev=0)
 static void owStep(void){static int prev[8],lev[8];static double fall[8];static u8 bitn[8];double us=A->cycle/16.0;u8 d=A->data[0x107],p=A->data[0x108];
  static u8 pd,pp_;static double nextT=0;if(d==pd&&p==pp_&&us<nextT)return;pd=d;pp_=p;nextT=us+5;
  for(int bus=0;bus<3;bus++){int m=(d>>bus&1)&&!(p>>bus&1);
-  if(m!=prev[bus]){prev[bus]=m;if(m){fall[bus]=us;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on||busSt[bus]==2)continue;
+  if(m!=prev[bus]){prev[bus]=m;lev[bus]=0;if(m){fall[bus]=us;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on||busSt[bus]==2)continue;
      if(o->st==9){if(owCut==i&&o->bo>=12&&o->no>=64){o->on=0;owCut=-1;printf("%9.1f  sensor %d disconnected during reading\n",ms(),i);continue;}int bit=o->bo<o->no?o->out[o->bo>>3]>>(o->bo&7)&1:1;if(busSt[bus]==3&&++busBits%busN[bus]==0)bit=!bit;if(!bit)o->lowTill=us+30;}
      else if(o->st==2&&o->sr<2){int bit=o->rom[o->nb>>3]>>(o->nb&7)&1;if(o->sr==1)bit=!bit;if(!bit)o->lowTill=us+30;}}}
    else{double L=us-fall[bus];for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on||busSt[bus]==2)continue;
@@ -116,7 +117,8 @@ static void owStep(void){static int prev[8],lev[8];static double fall[8];static 
 static void owAdd(const char*hex,int bus,double t,double vad,double vs){OW*o=ow+now_++;memset(o,0,sizeof*o);for(int i=0;i<7;i++){unsigned x;sscanf(hex+2*i,"%2x",&x);o->rom[i]=x;}o->rom[7]=crc8(o->rom,7);o->bus=bus;o->on=1;o->t=t;o->vad=vad;o->vs=vs;}
 // ---------------- wires on the desk
 static int wire[24][3],ext24[24],loop_=0;static double inV[2]={0,0};
-static int lockb=-1;static double anaV[16];static u8 adH;static uint8_t adch(struct avr_t*a,avr_io_addr_t ad,void*p){return a->data[0x79]=adH;}
+static int lockb=0xff; // lock bits of the chip, 0xff = not locked
+static double anaV[16];static u8 adH;static uint8_t adch(struct avr_t*a,avr_io_addr_t ad,void*p){return a->data[0x79]=adH;}
 static uint8_t adcl(struct avr_t*a,avr_io_addr_t ad,void*p){int ch=(a->data[0x7c]&7)|(a->data[0x7b]&8);int v=(int)(anaV[ch]/5.0*1023+.5);if(v>1023)v=1023;adH=v>>8;a->data[0x78]=v;a->data[0x79]=v>>8;return v;}
 // LED board: the 1-Wire buses are on the analog inputs 9 and 10. simavr converts them, but keeps voltages only for the channels 0-7
 static avr_io_read_t lowR,highR;static void*lowP,*highP;
@@ -238,11 +240,11 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    if(pc==0x3bb00&&!inCopy){inCopy=1;printf("%9.1f  COPIER starts\n",ms());if(!copierSeen++&&E_SNAP){FILE*q=fopen(E_SNAP,"w");fwrite(A->flash,1,0x3e000,q);fclose(q);if(E_SNAPEND)break;}}
    if(rww&&pc<0x3e000&&viol++<5)printf("%9.1f  !!! code at %x runs while flash is being written\n",ms(),pc);
    if(busy){if(A->cycle>=busy){busy=0;A->data[0x57]&=~1;}else A->data[0x57]|=1;}
-   if(lockb>=0){unsigned op=A->flash[pc]|A->flash[pc+1]<<8,zz=A->data[30]|A->data[31]<<8; // locked bootloader: LOCK=0xCF
+   {int lk=!(lockb&8);unsigned op=A->flash[pc]|A->flash[pc+1]<<8,zz=A->data[30]|A->data[31]<<8; // LOCK=0xCF: the firmware cannot read the bootloader
      if(pc<0x3e000&&(op&0xfe0f)==0x9004&&(A->data[0x57]&9)==9){avr_run(A);A->data[op>>4&31]=zz==1?lockb:255;A->data[0x57]&=~9;continue;}
-     if(pc<0x3e000&&(op&0xfe0e)==0x9006&&(zz|A->data[0x5b]<<16)>=0x3e000){avr_run(A);A->data[op>>4&31]=0;continue;}
-     if(pc>=0x3e000&&pp<0x3e000&&pp>0x100&&A->sreg[7])printf("%9.1f  !!! interrupts are on in the locked bootloader\n",ms());
-     if(fast&&pc==0x3fc24&&!busy){A->cycle+=800000;A->pc=0x3fc3a;continue;}}
+     if(lk&&pc<0x3e000&&(op&0xfe0e)==0x9006&&(zz|A->data[0x5b]<<16)>=0x3e000){avr_run(A);A->data[op>>4&31]=0;continue;}
+     if(lk&&pc>=0x3e000&&pp<0x3e000&&pp>0x100&&A->sreg[7])printf("%9.1f  !!! interrupts are on in the locked bootloader\n",ms());
+     if(lk&&fast&&pc==0x3fc24&&!busy){A->cycle+=800000;A->pc=0x3fc3a;continue;}}
    if(A->flash[pc]==0xe8&&A->flash[pc+1]==0x95){int m=A->data[0x57]&0x3f;unsigned z=A->data[30]|A->data[31]<<8|A->data[0x5b]<<16;
      if(pc<0x3e000){printf("%9.1f  !!! SPM from application %x\n",ms(),pc);break;}
      if(busy)printf("%9.1f  !!! SPM while busy\n",ms());

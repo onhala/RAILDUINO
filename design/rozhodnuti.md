@@ -4,6 +4,35 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 
 ## 1. 1. 2027
 
+### `.8.3`: zpřesnění měření 5 V
+- **Nález majitele:** pole „5 V podle multimetru“ v Nastavení je nevysvětlené a mate. Neříkalo, k čemu je, neukazovalo současný stav a vymazání ho potichu zrušilo.
+- **Rozhodnutí:** patří k měřené hodnotě, ne mezi běžná nastavení. Je v Ladění, Zdraví desky jako rozbalovací „Zpřesnit měření 5 V (nepovinné)“.
+- **Podoba:** vysvětlení k čemu je a kde měřit, co deska teď měří a jestli je zpřesněná, samostatné Uložit a Zrušit zpřesnění. Hodnota mimo 4,5 až 5,5 V řekne, že je závada v napájení.
+- **Řádek v diagnostice** se jmenuje „Napájení procesoru (má být 5 V)“ a ukazuje „teď … V, nejméně … V“.
+
+### `.8.3`: výběr souboru na iPhonu
+- **Nález z ruční zkoušky:** na iPhonu nešel vybrat soubor `.hex`, byl zašedlý. Stránka omezovala výběr na `.hex,.bin` a systém Apple typ `.hex` nezná.
+- **Rozhodnutí:** omezení je pryč na obou deskách. Nic nechránilo, soubor stejně kontroluje stránka i deska podle obsahu.
+- **Obejití na starší verzi:** nahrát tentýž firmware jako `.bin`.
+
+### Web se zkouší i v jádru Safari
+- **Proč:** opakované přihlašování i zašedlý soubor `.hex` našla až ruční zkouška v Safari. Automatické zkoušky běžely jen v Chromiu.
+- **Rozhodnutí:** `tests/sim/web_safari.py` pouští všech 92 kontrol v jádru Safari, hlídá počet přihlašovacích oken a vybírá soubor z disku. Používá systémový WebKit bez okna, takže se v Safari nic nepovoluje.
+- **Kontrola zkoušky:** se starým pravidlem z `.8.1` se okno otevře samo, s novým ne. Opakování okna se napodobit nepodařilo, to dělá až aplikace Safari.
+- **Co nepokryje:** nabídku souborů a přihlašovací okno v iPhonu. Ty se při nové verzi jednou zkusí v telefonu.
+
+### `.8.3`: výsledky v simulátoru
+- **Noc** 33/33, web zdržel nejvýš 12 ms. Dlouhý běh obou desek a tři sady náhodných vstupů po 40 000 krocích bez chyby.
+- **Výpadky proudu při aktualizaci LED desky:** se zamčeným i nezamčeným zavaděčem po 59 pokusech, 0 nových chyb, pokaždé 4× známá nultá stránka.
+- **Zkouška na stole** obou desek v pořádku. Aktualizace přes web prošla na obou se zamčeným i nezamčeným zavaděčem.
+- **Web:** 92 kontrol v Chromiu i v jádru Safari, přihlášení v jádru Safari i proti skutečnému firmwaru.
+- **Zbývá:** nahrát do desky, vybrat `.hex` na iPhonu a pustit noc.
+
+### Zkouška na stole v simulátoru: dvě chyby simulátoru
+- **Nález (1. 1. 2027):** `bench relay` nenašla čidla a deska při aktualizaci přes web spadla. Firmware je v obou případech v pořádku.
+- **Čidla:** simulátor po změně směru pinu zapomněl úroveň sběrnice 1-Wire.
+- **Pád:** bez proměnné `LOCK` simulátor vracel místo zámkových bitů obsah paměti programu. Firmware proto volal zamčený zavaděč z roku 2013, který v simulátoru nebyl. Výchozí hodnota je teď 0xFF, tedy nezamčeno.
+
 ### `.8.2` má být finální verze LED firmwaru
 - **Zadání:** obsahuje všechno rozhodnuté i rozpracované, je co nejlépe optimalizovaná a důkladně zkontrolovaná. Kvůli tomu se do ní přesunulo i to, co mělo přijít až v `.9`.
 - **Co přibylo:**

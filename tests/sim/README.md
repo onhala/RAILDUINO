@@ -29,6 +29,8 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 
 `web_click.py` prokliká web LED desky ve skutečném prohlížeči: telefon i počítač, česky i anglicky, asi půl minuty. Stačí Python a prohlížeč (Playwright headless shell, Chromium nebo Chrome), běží proti ukázkovým datům. Starší `browser.py` (Playwright) platí jen pro reléovou desku a spouští se ručně proti `out/board` s portem pro web v posledním parametru.
 
+`web_safari.py` dělá totéž v jádru Safari (WebKit) a přidává dvě věci: kolikrát se při práci otevře přihlašovací okno a skutečný výběr souboru `.hex` a `.bin` z disku. Jen na Macu s nástroji příkazové řádky od Applu, asi 2 minuty. Safari se nemusí povolovat ani otvírat, okno není vidět a uložená hesla ani historie se nepoužijí. Pomocný program `safari.swift` si přeloží sám. Nabídku souborů a přihlašovací okno přímo v iPhonu ověří jen telefon. `web_safari.py prihlaseni URL heslo` projde přihlášení na simulované nebo zkušební desce, nic na ní nemění.
+
 ## Soubory
 
 - `board.c`: deska a její okolí. Parametry: firmware, DIP adresa, konec v ms, EEPROM nebo `-`, `0`, scénář, `0`, port webu.

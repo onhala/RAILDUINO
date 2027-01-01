@@ -3,7 +3,7 @@
 State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors) | usb (without 24 V) | wire (faults of 1-Wire) | open (nobody on 1-Wire) | quiet (no command yet) | nopw (no password) | lost (password was not saved) | damaged (firmware) | lowv (5 V too low) | dip (switch changed) | no5v (sensors without 5 V)"""
 import http.server, json, os, runpy, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
-mode, start, find, pause, sweep, asked = 'ok', time.time() - 4000, 0, 0, None, 0
+mode, start, find, pause, sweep, asked, vcc = 'ok', time.time() - 4000, 0, 0, None, 0, 0
 LED = [[0, 0, 0, 0, 0] for _ in range(16)]; LED[0] = [255, 0, 0, 200, 0]; LED[1] = [0, 80, 255, 255, 1000]; LED[4] = [255, 150, 40, 90, 0]; LED[9] = [0, 200, 60, 255, 0]
 AO = [20, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 240]
 BUS = {'ok': [[0, 4990], [0, 4980]], 'wire': [[1, 40], [0, 4960, '3aaa00000001']], 'open': [[2, 4990], [2, 4990]], 'no5v': [[0, 4010], [0, 4990]]}
@@ -30,7 +30,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         for i in range(0, len(b), 512 if mode == 'slow' else len(b) or 1): self.wfile.write(b[i:i + 512 if mode == 'slow' else None]); time.sleep(.05 if mode == 'slow' else 0)
     def do_GET(self):
-        global mode, start, find, pause, sweep, asked
+        global mode, start, find, pause, sweep, asked, vcc
         p, _, q = self.path.partition('?')
         if p == '/mode': mode = q; self.out(200, mode); return
         if p in ('/', '/debug', '/update'):
@@ -45,11 +45,13 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == '/live': self.out(200, json.dumps(live()))
         elif p == '/status': self.out(200, json.dumps({**S, **live()}))
         elif p == '/log': self.out(200, json.dumps(dict(now=9000, first=0, next=3, rows=[] if q != 'since=0' else [[0, 1000, '192.0.2.10', 24, 'rail15 led1 rgb 255', 0], [5, 2000, '', 40, 'rail15 1w1 26aaaa000001 23.44 2.31 0.021', 1], [6, 3000, '', 0, 'gateway does not answer ping', 2]])))
-        elif p == '/health': self.out(200, json.dumps(dict(flash=[2 if mode == 'damaged' else 1, '7DCD69EA'], up=4000, last='power on', restarts=0, loops=1992, maxLoop=93, longStage='onewire', longStageMs=90, free=1900, minFree=1500, heapFree=40, heapBlocks=2, stages=dict(web=4), commands=1200, commandsPerSecond=1, vcc=5020, vccMin=4950, ping=dict(ok=40, ms=1, noArp=0, noReply=1))))
+        elif p == '/health': self.out(200, json.dumps(dict(flash=[2 if mode == 'damaged' else 1, '7DCD69EA'], up=4000, last='power on', restarts=0, loops=1992, maxLoop=93, longStage='onewire', longStageMs=90, free=1900, minFree=1500, heapFree=40, heapBlocks=2, stages=dict(web=4), commands=1200, commandsPerSecond=1, vcc=vcc or 5140, vccMin=vcc or 5090, vccRef=1066 if vcc else 1100, ping=dict(ok=40, ms=1, noArp=0, noReply=1))))
+        elif p == '/update/info': self.out(200, json.dumps(dict(fw='RAILDUINO-FW:1:led:LED 1.1 preview;', max=121856, size=0, received=0)))
         elif p == '/command':
             k = dict(x.split('=') for x in q.split('&'))
             if 'ao' in k: AO[int(k['ao']) - 1] = int(k['val'])
             if 'sweep' in k: sweep = (int(k['sweep']), int(k['from']), int(k['to']), int(k['time']), time.time(), time.time() + 60 * int(k['min'])) if k['sweep'] != '0' else None
+            if 'vcc' in k: vcc = int(k['vcc'])
             if 'find' in k: find = time.time() + 30 * int(k['find'])
             if 'led' in k:
                 x = LED[int(k['led']) - 1]

@@ -52,12 +52,21 @@ await mode('ok');ok('varování po odeznění zmizí',await until(()=>!vis(q('lo
 await mode('ok');await until(()=>!q('ax').disabled);
 tab('dbg');ok('ladění: první je záznam zpráv',document.querySelector('#dbg h2').textContent==t('log'));ok('záznam se načte',await until(()=>q('lb').children.length>1));ok('konec pauzy jen při pauze',!vis(q('pzr')));ok('popis jen v Přehledu',!vis(q('noDesc')));wide('Ladění');raw('Ladění');
 document.querySelector('[data-a=pause]').click();q('dy').click();ok('pauza',await until(()=>vis(q('pzr'))));q('pzr').click();ok('konec pauzy',await until(()=>!vis(q('pzr'))));
-tab('upd');wide('Aktualizace');raw('Aktualizace');tab('set');ok('základní nastavení ve třech částech',document.querySelectorAll('.fc dd').length==3);wide('Nastavení');raw('Nastavení');{const F=fetch,U=[];window.fetch=(u,o)=>{U.push(String(u));return F(u,o)};put('va','6','change');put('va','4.98','change');put('va','','change');await w(300);window.fetch=F;const c=U.filter(u=>u.includes('vcc=')).map(u=>u.split('vcc=')[1]);ok('kalibrace 5 V: jen platná hodnota nebo zrušení',c.join()=='4980,0',U)}
+tab('upd');ok('výběr souboru není omezený příponou (iPhone .hex nezná)',!q('uf').hasAttribute('accept')&&!q('uf').disabled);
+const pick=async(n,d)=>{const x=new DataTransfer();x.items.add(new File([d],n));q('uf').files=x.files;q('un').textContent=q('um').textContent='';await load()},fwt=k=>new TextEncoder().encode('....RAILDUINO-FW:1:'+k+':LED 9.9 zkouska;....');
+const hexf=(d,bad)=>{let o='';for(let i=0;i<d.length;i+=16){const c=[...d.slice(i,i+16)],v=[c.length,i>>8,i&255,0,...c];v.push(-v.reduce((p,y)=>p+y,0)-(bad?1:0)&255);o+=':'+v.map(y=>y.toString(16).padStart(2,'0')).join('').toUpperCase()+'\r\n'}return o+':00000001FF\r\n'};
+for(const[n,d]of[['f.hex',hexf(fwt('led'))],['f.bin',fwt('led')],['bez pripony',fwt('led')]]){await pick(n,d);ok('soubor '+n+' jde načíst',q('un').textContent.includes('LED 9.9 zkouska')&&!q('um').textContent,q('un').textContent+'|'+q('um').textContent)}
+for(const[n,d,k]of[['cizí deska',fwt('relay'),'uOther'],['poškozený hex',hexf(fwt('led'),1),'uBad'],['neúplný hex',hexf(fwt('led')).replace(':00000001FF',''),'uBad'],['obrázek',new Uint8Array([137,80,78,71,1,2,3]),'uBad']]){await pick('x',d);ok(n+' se odmítne',!q('un').textContent&&q('ug').disabled&&q('um').textContent==t(k,'relay'),q('um').textContent)}
+wide('Aktualizace');raw('Aktualizace');tab('set');ok('základní nastavení ve třech částech',document.querySelectorAll('.fc dd').length==3);wide('Nastavení');raw('Nastavení');ok('kalibrace 5 V není mezi běžným nastavením',!q('set').contains(q('va')));tab('dbg');ok('měření 5 V: co deska měří',await until(()=>q('vs').textContent.includes(num(5.14,2)))&&!q('vc').open);q('vc').open=true;ok('nezkalibrovaná deska nenabízí zrušení',vis(q('vb'))&&!vis(q('vx')));wide('měření 5 V');raw('měření 5 V');q('va').value='6';q('vb').click();ok('napětí mimo rozsah vysvětlí',q('vm').textContent==t('calE'));q('va').value='4.98';q('vb').click();ok('měření 5 V se zpřesní',await until(()=>q('vs').textContent==t('calS1',num(4.98,2))&&vis(q('vx'))&&!q('va').value),q('vs').textContent);q('vx').click();ok('zpřesnění jde zrušit',await until(()=>q('vs').textContent==t('calS0',num(5.14,2))&&!vis(q('vx'))),q('vs').textContent);q('vc').open=false;tab('set');
 await mode('off');ok('výpadek: karta a zamčené ovládání',await until(()=>vis(q('wait'))&&q('de').disabled,2e4));await mode('ok');ok('po výpadku se odemkne',await until(()=>!q('de').disabled,4e4));
 tab('home');await mode('login');ok('nepřijaté heslo: karta s tlačítkem',await until(()=>vis(q('wait'))&&q('wh').textContent==t('authH')&&q('again').textContent==t('authB')&&q('de').disabled));
 {const n=()=>fetch('/asked').then(r=>r.text());const a=await n();await w(7000);const b=await n();ok('stránka se do přihlášení přestane ptát',a==b,a+' > '+b)}wide('přihlášení');raw('přihlášení');
 }catch(e){ok('test doběhl',false,e.stack)}
 ok('bez chyb v JavaScriptu',!errs.length,errs);await fetch('/result',{method:'POST',body:JSON.stringify(R)})})})()</script>'''
+
+
+def browser(url, w, h, d):   # web_safari.py ho nahradí jádrem Safari
+    return subprocess.Popen([CHROME, '--headless', '--disable-gpu', '--no-first-run', '--hide-scrollbars', f'--user-data-dir={d}', f'--window-size={w},{h}', '--remote-debugging-port=0', url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def one(lang, w, h):
@@ -73,7 +82,7 @@ def one(lang, w, h):
             if self.path == '/result': res.extend(json.loads(b)); done.set()
     s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), S); threading.Thread(target=s.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        p = subprocess.Popen([CHROME, '--headless', '--disable-gpu', '--no-first-run', '--hide-scrollbars', f'--user-data-dir={d}', f'--window-size={w},{h}', '--remote-debugging-port=0', f'http://127.0.0.1:{s.server_port}/'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p = browser(f'http://127.0.0.1:{s.server_port}/', w, h, d)
         done.wait(150); p.terminate(); p.wait(); s.shutdown()
     return res or [['prohlížeč odpověděl', False, CHROME]]
 

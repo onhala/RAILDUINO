@@ -320,6 +320,7 @@ async function pollHealth(){
 function health(){
   if(!H)return;
   const m=H.last.match(/after (\d+) s in part (\w+)/),slow=H.maxLoop>1000,low=H.minFree<250,p=H.ping,lostPing=p.noArp+p.noReply;
+  $('vc').hidden=!H.vccRef;$('vx').hidden=H.vccRef==1100;if(H.vcc)$('vs').textContent=t(H.vccRef==1100?'calS0':'calS1',num(H.vcc/1e3,2));
   $('hs').textContent=t(m||slow||low||lostPing>p.ok?'hBad':'hOk');
   dl($('hd'),[[t('hUp'),dur(H.up)],[t('hLast'),m?t('hUnexp',m[1],m[2]):t(H.last=='power on'?'hPower':H.last=='reset button'?'hButton':'hWanted'),m],[t('hRest'),H.restarts],[t('hLoops'),num(H.loops)],
     [t('hMax'),num(H.maxLoop)+' ms',slow],[t('hPart'),H.longStage+', '+num(H.longStageMs)+' ms',slow],[t('hWeb'),H.stages.web+' ms'],[t('hRam'),num(H.free)+' B, '+num(H.minFree)+' B',low],
@@ -515,7 +516,11 @@ $('eb').onchange=e=>{const v=Math.min(19.9,Math.max(.2,+e.target.value||0));e.ta
 $('et').onclick=()=>{testTill=Date.now()+3e4;cmd('test='+(sel+1));setTimeout(()=>{next=0},5200)};
 $('de').onchange=e=>cmd('desc='+encodeURIComponent(e.target.value.trim()),'dm').then(()=>{D.stale=true});
 $('cy').onchange=e=>{const v=e.target.value=Math.min(60,Math.max(5,Math.round(+e.target.value)||60));cmd('oneWireCycle='+v*1000,'dm').then(()=>{D.stale=true})};
-$('va').onchange=e=>{const v=Math.round(e.target.value*1e3);if(!e.target.validity.badInput&&(!v||v>=4500&&v<=5500))cmd('vcc='+v,'dm');else{$('dm').textContent=t('c_badValue');$('dm').className='er'}};
+// The measurement of 5 V made more accurate by a multimeter, 0 = without it
+const cal=async v=>{if(await cmd('vcc='+v,'vm')){$('va').value='';healthAt=0}};
+$('vb').onclick=()=>{const e=$('va'),v=Math.round(e.value*1e3);if(v>=4500&&v<=5500)cal(v);else{$('vm').textContent=t('calE');$('vm').className='er';e.focus()}};
+$('va').onkeydown=e=>{if(e.key=='Enter')$('vb').click()};
+$('vx').onclick=()=>cal(0);
 $('mb').onchange=e=>cmd('modbus='+(e.target.checked?1:0),'dm').then(ok=>{D.stale=true;if(ok)$('dm').textContent=t('mbWait')});
 $('uf').onchange=load;
 $('ug').onclick=()=>ask(t('nUpd'),D.ver+' → '+fw.m[1]+'. '+t('uP1'),t('uGo'),install);
