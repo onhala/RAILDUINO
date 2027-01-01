@@ -12,9 +12,9 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 
 ### Poznámky z ruční aktualizace na `.8.1`
 - **Staré heslo přestalo platit** po obnovení výchozího nastavení a přihlašovací okno neřekne proč.
-- **Přihlášení se opakovalo:** po zadání správného hesla se stránka načetla, ale okno vyskakovalo dál a povolilo až po několika pokusech. Příčina není ověřená. Podezření: jiná otevřená záložka se starým heslem vyčerpala 5 pokusů, které se sčítají ze všech zařízení, a při zámku projde správné heslo jen z naposledy přijaté adresy. Tu mohlo měnit souběžné hlídání ze serveru.
+- **Přihlášení se opakovalo:** po zadání správného hesla byla stránka načtená, ale okno vyskakovalo dál a povolilo až po několika pokusech. Web nebyl otevřený nikde jinde. Pravděpodobná příčina podle kódu, zatím nenapodobená: stránka se na pozadí ptá na stav a na 401 prohlížeč otevře přihlašovací okno. `send()` v `app.js` ale dotaz po 5 s zruší, takže rozepsané přihlášení propadne a další dotaz otevře okno znovu. Každý dotaz se starým heslem se navíc počítá jako špatný pokus, po pěti se přihlášení na 30 s zamkne.
 - **Kontrolky během nahrávání nic neukazují.** Majiteli to chybí. Dnes bliká zelená až při samotném přepisování, asi 20 s na konci, a legenda o tom je schovaná na jiné stránce. Návrh pro další verzi: už od začátku nahrávání blikají obě kontrolky společně jednou za sekundu, při přepisování dál jen zelená, a stránka Aktualizace to rovnou vysvětlí. Čeká na schválení.
-- **Co dál:** napodobit v simulátoru (dvě adresy, jedna se starým heslem) a podle výsledku upravit přihlášení.
+- **Co dál:** napodobit to v prohlížeči se stránkou otevřenou před změnou hesla. Návrh opravy: na dotazy stránky (hlavička `X-Railduino`) deska pošle 401 bez `WWW-Authenticate`, okno tak nevyskočí, a stránka sama nabídne přihlášení tlačítkem a přestane se do té doby ptát.
 
 ### Limit 12 ms pro web se nezvedá
 - **Proč:** `.8` ho překročila ve čtyřech částech (13–19 ms, nejvíc Přihlašování), `.7` měla nejvýš 12 ms. Příčina není známá.
