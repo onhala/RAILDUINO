@@ -13,6 +13,7 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 ### Poznámky z ruční aktualizace na `.8.1`
 - **Staré heslo přestalo platit** po obnovení výchozího nastavení a přihlašovací okno neřekne proč.
 - **Přihlášení se opakovalo:** po zadání správného hesla se stránka načetla, ale okno vyskakovalo dál a povolilo až po několika pokusech. Příčina není ověřená. Podezření: jiná otevřená záložka se starým heslem vyčerpala 5 pokusů, které se sčítají ze všech zařízení, a při zámku projde správné heslo jen z naposledy přijaté adresy. Tu mohlo měnit souběžné hlídání ze serveru.
+- **Kontrolky během nahrávání nic neukazují.** Majiteli to chybí. Dnes bliká zelená až při samotném přepisování, asi 20 s na konci, a legenda o tom je schovaná na jiné stránce. Návrh pro další verzi: už od začátku nahrávání blikají obě kontrolky společně jednou za sekundu, při přepisování dál jen zelená, a stránka Aktualizace to rovnou vysvětlí. Čeká na schválení.
 - **Co dál:** napodobit v simulátoru (dvě adresy, jedna se starým heslem) a podle výsledku upravit přihlášení.
 
 ### Limit 12 ms pro web se nezvedá
