@@ -15,7 +15,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 
 // D = last known state of the module
 let D={led:[],ao:[],sensors:[]},H=null,page='home',sel=0,built=false;
-let last=0,bad=0,why='',next=0,tries=0,touched=Date.now(),rebootAt=0,updating=false,said='';
+let last=0,bad=0,why='',next=0,tries=0,touched=Date.now(),rebootAt=0,updating=false,dead=false,said='';
 let rows=[],since=0,lost=0,run=true,fw=null,testTill=0;
 
 // ---------------------------------------------------------------- requests, always one at a time
@@ -45,11 +45,14 @@ async function act(path,where,opt){
 const cmd=(q,where)=>act('/command?'+q,where);
 
 function fail(r){
+  if(dead)return;
   const w=r.status==503?'busy':r.status==401?'login':r.status==429?'lim':navigator.onLine===false?'pc':r.status?'http':'none';
   if(w!=why)tries=0;
   if(!bad)bad=Date.now();
   tries++;
   why=w;
+  // Every other question would count as a wrong password. The button loads the page again and the browser then asks for the password
+  if(w=='login')dead=true;
 }
 function good(d){
   const back=bad>0;
@@ -73,15 +76,15 @@ async function poll(){
 let polling=false,asked=0,logAt=0,healthAt=0;
 async function tick(){
   const now=Date.now();
-  if(!polling&&!updating&&!document.hidden&&now>=next){
+  if(!polling&&!updating&&!dead&&!document.hidden&&now>=next){
     polling=true;asked=now;
     await poll();
     polling=false;asked=0;
     next=Date.now()+(tries?Math.min(3e4,2e3*2**Math.min(tries-1,4)):D.stale?0:rebootAt||(D.sweep||[])[0]?2e3:Date.now()-touched>12e4?15e3:5e3);
   }
   // The log is read in a hidden tab as well: the technician works in Loxone Config and the module remembers only 30-45 messages
-  if(page=='dbg'&&run&&!bad&&!updating&&now>=logAt){logAt=now+1000;pollLog()}
-  if(page=='dbg'&&!bad&&!updating&&!document.hidden&&now>=healthAt){healthAt=now+5000;pollHealth()}
+  if(page=='dbg'&&run&&!bad&&!dead&&!updating&&now>=logAt){logAt=now+1000;pollLog()}
+  if(page=='dbg'&&!bad&&!dead&&!updating&&!document.hidden&&now>=healthAt){healthAt=now+5000;pollHealth()}
   if(!document.hidden)view();
 }
 
@@ -178,7 +181,7 @@ function sensors(){
     const n=D.sensors.filter(s=>s.bus==b+1).length,[st,mv,...un]=(D.bus||[])[b]||[];
     E(g,'h3','1-Wire '+(b+1)+' · '+t('sensCount',n));
     if(st!=null&&D.supply!==0){
-      const k=st==2&&!n?'bus3':'bus'+st;
+      const k=st==2&&!n?'bus3':st==0&&n&&mv<4500?'bus4':'bus'+st; // a real module: 5,0 V with the supply of sensors, 4,0 V without it
       E(g,'p',t(k)+(st==1||k=='bus3'?'':' '+t('busV',num(mv/1e3,1))),'dg '+(k=='bus0'?'ok':k=='bus3'?'':'er'));
       un.forEach(a=>E(g,'p',t('chip',a,CHIPS[a.slice(0,2)]||'?'),'dg'));
     }
@@ -221,8 +224,9 @@ function values(full){
   $('noPwr').hidden=D.supply!==0;$('lowV').hidden=!D.lowV;$('fwBad').hidden=!D.fwBad;$('nph').textContent=t(D.passLost?'nlH':'npH');$('npp').textContent=t(D.passLost?'nlP':'npP');
   if(full){
     set('de',D.desc);set('cy',D.cycle/1000);$('mb').checked=D.modbus==1;set('mi',D.masterIP=='0.0.0.0'?'':D.masterIP);
-    title();about();dips();lights();oldNames();
+    title();about();oldNames();
   }
+  dips();lights();
   const m=D.modbus!=D.modbusOn;
   if(m&&!$('dm').textContent){$('dm').textContent=t('mbWait');$('dm').className=''}
   $('lf').textContent=D.lastCommandIP=='0.0.0.0'?t('none'):D.lastCommandIP;
@@ -252,7 +256,8 @@ function dips(){
   }
   $('dips').textContent=D.supply===0?t('dipDead'):t('dipSum',D.addr,t(D.dip&16?'dipE1':'dipE0'),t(D.dip&32?'dipR1':'dipR0'));
   $('dipu').hidden=D.supply!==2;
-  $('dipn').hidden=D.dip==D.dipNow||D.supply===0;$('dipn').textContent=t('dipDiff');
+  const c=D.supply===0?[]:[0,1,2,3,4,5,6].filter(i=>(D.dip^D.dipNow)>>i&1),on=(v,i)=>v>>i&1?'ON':'OFF';
+  $('dipn').hidden=!c.length;$('dipc').textContent=c.map(i=>t('dipCh',i+1,on(D.dip,i),on(D.dipNow,i))).join(', ');
 }
 // The first light of the module, the same signals as in the firmware (lightState)
 function lights(){
@@ -260,7 +265,7 @@ function lights(){
   g.textContent='';
   [['','lt9'],['f1','lt1'],['f2','lt2'],['f3','lt3'],['f4','lt4'],['f5','lt5'],['f0','lt0'],['fx','ltx'],['g f1','ltg'],['fa','ltf'],['fa','ltr'],['g f0','ltu']].forEach(([c,k])=>{
     const d=E(g,'div',null,'lt');E(d,'i',null,c);E(d,'span',t(k));
-    if(k=='lt'+D.light)d.setAttribute('aria-current','true');
+    if(k=='lt'+(D.light==6?'u':D.light))d.setAttribute('aria-current','true');
   });
 }
 async function oldNames(){
@@ -295,7 +300,7 @@ async function pollLog(){
   const r=await send('/log?since='+since);
   logging=false;
   let d;
-  if(!r.ok){if(!r.status){fail(r);next=Date.now()+2e3}return}
+  if(!r.ok){if(!r.status||r.status==401){fail(r);next=Date.now()+2e3}return}
   try{d=JSON.parse(r.text)}catch(e){return}
   if(d.next<since){since=0;const x=[6,Date.now(),'',0,t('restarted'),''];rows.push(x);if(shown(x))row(x);D.stale=true;next=logAt=0;return}
   const base=Date.now()-d.now,w=$('lb').closest('.tw'),end=w.scrollTop+w.clientHeight>w.scrollHeight-40;
@@ -438,7 +443,7 @@ const A={
     if(D.passwordSet)h['X-Old']=btoa('admin:'+o);
     const r=await send('/password',{headers:h},15e3);
     if(!r.ok)return m(says(r),'er');
-    $('p0').value=$('p1').value=$('p2').value='';m(t('pwOk'),'ok');D.stale=true;next=0;
+    $('p0').value=$('p1').value=$('p2').value='';m(t('pwOk'),'ok');dead=true;setTimeout(()=>location.reload(),3e3);
   },
   swc:()=>{const h=$('swg').hidden=!$('swg').hidden;$('swc').setAttribute('aria-expanded',!h)},
   swoff:()=>act('/command?sweep=0'),
@@ -510,7 +515,7 @@ $('eb').onchange=e=>{const v=Math.min(19.9,Math.max(.2,+e.target.value||0));e.ta
 $('et').onclick=()=>{testTill=Date.now()+3e4;cmd('test='+(sel+1));setTimeout(()=>{next=0},5200)};
 $('de').onchange=e=>cmd('desc='+encodeURIComponent(e.target.value.trim()),'dm').then(()=>{D.stale=true});
 $('cy').onchange=e=>{const v=e.target.value=Math.min(60,Math.max(5,Math.round(+e.target.value)||60));cmd('oneWireCycle='+v*1000,'dm').then(()=>{D.stale=true})};
-$('va').onchange=e=>{const v=Math.round(e.target.value*1e3);if(!v||v>=4500&&v<=5500)cmd('vcc='+v,'dm')};
+$('va').onchange=e=>{const v=Math.round(e.target.value*1e3);if(!e.target.validity.badInput&&(!v||v>=4500&&v<=5500))cmd('vcc='+v,'dm');else{$('dm').textContent=t('c_badValue');$('dm').className='er'}};
 $('mb').onchange=e=>cmd('modbus='+(e.target.checked?1:0),'dm').then(ok=>{D.stale=true;if(ok)$('dm').textContent=t('mbWait')});
 $('uf').onchange=load;
 $('ug').onclick=()=>ask(t('nUpd'),D.ver+' → '+fw.m[1]+'. '+t('uP1'),t('uGo'),install);

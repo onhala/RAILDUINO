@@ -81,7 +81,7 @@ function lock(on){
   const no=built&&!old&&!D.passwordSet,pw=on;
   on=on||no;
   // Notes and the choice of an output work without the module as well
-  Q('#home input:not(#an):not(#en),#ebs,#bsb,#swb,[data-a=scan],[data-a=swoff],#pm,.cf .p,#et,#set input,#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
+  Q('#home input:not(#an):not(#en),#ebs,#bsb,#swb,[data-a=scan],[data-a=reboot],[data-a=swoff],#pm,.cf .p,#et,#set input,#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
   Q('.lk').forEach(e=>{e.hidden=!no});
   $('ug').disabled=on||!fw||!D.webUpdate||!D.passwordSet||updating;
 }

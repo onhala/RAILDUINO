@@ -391,8 +391,8 @@ static void textReply(Print& client, bool ok, const __FlashStringHelper* text) {
 
 bool ModuleDebug::handleCommand(Print& client, const String& request) {
   if (request.startsWith(F("GET /pause?min="))) {
-    char* end;
-    unsigned long minutes = strtoul(request.c_str() + 15, &end, 10);
+    const char* end;
+    unsigned long minutes = readNumber(request.c_str() + 15, 10, &end);
     if (end == request.c_str() + 15 || *end != ' ' || minutes > DEBUG_PAUSE_MAX) {
       textReply(client, false, F("Wrong time, 0-60 minutes."));
     } else if (minutes == 0) {
@@ -414,7 +414,7 @@ bool ModuleDebug::handleCommand(Print& client, const String& request) {
       char c = *p;
       if (c == '%' && isxdigit(p[1]) && isxdigit(p[2])) {
         char h[3] = {p[1], p[2], 0};
-        c = strtol(h, NULL, 16);
+        c = readNumber(h, 16);
         p += 2;
       } else if (c == '+') c = ' ';
       if (c >= 32 && c < 127) testCommand[n++] = c;
@@ -429,7 +429,7 @@ bool ModuleDebug::handleCommand(Print& client, const String& request) {
 
 bool ModuleDebug::handleRequest(BufferedClient& client, const String& request) {
   if (request.startsWith(F("GET /log?since="))) {
-    printLog(client, strtoul(request.c_str() + 15, NULL, 10));
+    printLog(client, readNumber(request.c_str() + 15, 10));
   } else if (request.startsWith(F("GET /health "))) {
     printHealth(client);
   } else if (request.startsWith(F("GET /debug "))) {

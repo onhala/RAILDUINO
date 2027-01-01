@@ -110,6 +110,17 @@ static byte crc8(const byte* d, byte n) {
   return crc;
 }
 
+uint32_t readNumber(const char* p, byte base, const char** end) {
+  uint32_t v = 0;
+  for (;; p++) {
+    byte d = isDigit(*p) ? *p - '0' : isHexadecimalDigit(*p) ? (*p | 32) - 'a' + 10 : 255;
+    if (d >= base) break;
+    v = v > 0x0FFFFFFFUL ? 0xFFFFFFFFUL : v * base + d;
+  }
+  if (end) *end = p;
+  return v;
+}
+
 static int b64Value(char c) {
   if (c >= 'A' && c <= 'Z') return c - 'A';
   if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -259,7 +270,7 @@ bool WebSecurity::verifyStep(char* b64, Sha& x, byte& n) {
     if (!b64[0]) return false; // no password was sent (first request of a browser, monitoring) - not an attempt to guess it
     // Without the address anybody could go on guessing during the lock, the right password would pass
     if (strcmp(b64, acceptedAuth) == 0 && (peer == acceptedIP || !locked())) { acceptedIP = peer; return false; }
-    if (locked()) { b64[0] = 0; return false; }
+    if (locked()) { if (b64 == authHeader) refused = 2; b64[0] = 0; return false; } // the lock may end before authorize()
     char plain[6 + WEB_PASS_MAX + 1];
     bool ok = b64Decode(b64, plain, sizeof(plain)) && strncmp_P(plain, PSTR("admin:"), 6) == 0;
     if (ok) shaLoad(x, salt, (byte*)plain + 6, strlen(plain + 6));
@@ -381,13 +392,16 @@ bool WebSecurity::authorize(Print& client, const String& request) {
                 || request.indexOf(F(" /update?")) != -1;
 
   if (passSet && !verify(authHeader)) {
-    refused = locked() ? 2 : 1;
+    refused = refused == 2 || locked() ? 2 : 1;
     if (refused == 2) {
       // Shown by the browser itself when the page is not open yet, it tries again when the lock is over
       reply(client, F("429 Too Many Requests\r\nRefresh: 31"), F("pwLocked"), F("Špatné heslo 5x, pokusy ze všech zařízení se sčítají. Počkej 30 s, stránka se pak načte sama a půjde se přihlásit."));
     } else {
       sendHeader(client, F("401 Unauthorized"));
-      client.println(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n\r\nPřihlas se jménem admin. / Log in as admin."));
+      // Requests of the page itself (only the LED page is ready for it) get no challenge: Safari would open its login window for each
+      // of them, and when the page gives the request up, it forgets the password which has just been filled in
+      if (!(split && ownPage)) client.print(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));
+      client.println(F("\r\nPřihlas se jménem admin. / Log in as admin."));
     }
     if (!split) for (byte n = 0; refusal(client, n); n++) ;
     return false;

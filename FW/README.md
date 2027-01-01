@@ -41,11 +41,32 @@ Od 22122026.6. Stejný přehled je na webu v Nastavení, zvýrazněný je řáde
 | 5 bliknutí | závada čidla, sběrnice 1-Wire nebo 24 V, podrobnosti na webu (od 22122026.8) |
 | pomalu svítí a zhasíná | Miniserver je pozastavený |
 | střídá se se zelenou | Najít desku 30 s, po 5 stiscích resetu rychleji 3 s |
-| nesvítí, bliká jen zelená | instaluje se nová verze přes web, nevypínat |
+| nesvítí, bliká jen zelená | nahrává se nebo instaluje nová verze přes web, nevypínat (od 22122026.8.2 už od začátku nahrávání) |
 
 Zelená krátce blikne při každém příkazu a odeslané zprávě.
 
 **Jen z USB, bez 24 V, se DIP přepínače čtou jako ON**, i když jsou OFF. Deska se pak může hlásit na adrese 15 se zapnutým Modbus RTU. Napětí 24 V deska neměří, pozná ho nepřímo: na chvíli připojí vnitřní odpor procesoru. Vstup, který drží přepínač v ON, zůstane na nule, vstup bez napájení se trochu zvedne (`dipLevel` v `/health`, mez `dipDeadLevel`). Když je opravdu všech sedm přepínačů ON, rozdíl poznat nejde a web to napíše.
+
+## Stavová zpráva
+
+Od 22122026.8.2 LED deska hlásí svůj stav na stejný port jako teploty (UDP 55555, v textovém režimu i na RS485):
+
+`railN st <porucha> <vadná čidla> <5 V v mV> <doba běhu v s> <restarty>`, například `rail15 st 0 0 5140 86400 0`
+
+| Porucha (součet) | Význam |
+|---|---|
+| 0 | v pořádku |
+| 1 | aspoň jedno čidlo neodpovídá, počet je v dalším čísle |
+| 2 | sběrnice 1-Wire má zkrat |
+| 4 | chybí 24 V |
+| 8 | nízké napětí 5 V |
+| 16 | poškozený firmware v paměti |
+| 32 | nečekaný restart, hlásí se 10 minut po startu |
+| 64 | příkazy jsou pozastavené z webu |
+
+- Chodí po startu, každých 60 s a při změně poruchy, nejvýš jednou za 5 s.
+- Příjemce má hlásit závadu, když porucha není 0 nebo když zpráva 3 minuty nepřijde.
+- Restart poznáš podle počtu restartů. Doba běhu začíná po 49,7 dnech znovu od nuly. Počet restartů se nuluje vypnutím napájení.
 
 ## Čidla 1-Wire za provozu
 
@@ -93,7 +114,7 @@ LED deska od 22122026.8.
 ## Než změníš firmware
 
 - **Zvedni verzi** (`FW_VERSION`, u LED `fwVer`). Podle ní stránka `/update` pozná, že nový firmware běží. Verze nesmí obsahovat středník.
-- **Velikost:** firmware smí mít nejvýš 121 856 B, jinak nepůjde nahrát přes web. LED verzi zbývá asi 18 kB, reléové už jen desítky bajtů.
+- **Velikost:** firmware smí mít nejvýš 121 856 B, jinak nepůjde nahrát přes web. LED verzi zbývá asi 14 kB, reléové asi 0,6 kB.
 - **Texty stránek** (`PROGMEM`) musí ležet v prvních 64 kB flash.
 - **Obsluha `WDT_vect`** v `RailduinoUpdate.cpp` a soubor `layout.h` se nesmí změnit. Používá je i kopírka ze staršího firmwaru.
 - **Odpověď po síti nikdy neposílej přes `EthernetClient::write()`** v hlavní smyčce. U klienta, který data nečte, čeká bez konce a desku restartuje hlídač. Vzor je `sendReply()` v `MgsModbus.cpp`. Výsledek bezpečnostní kontroly je v [../design/bezpecnostni-kontrola.md](../design/bezpecnostni-kontrola.md).

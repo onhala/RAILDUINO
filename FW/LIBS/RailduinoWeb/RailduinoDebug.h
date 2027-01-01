@@ -47,6 +47,8 @@ class ModuleDebug {
     void event(const __FlashStringHelper* text);
 
     bool paused() { return pauseMs != 0; }
+    bool unexpected() { return lastKnown && !lastWanted && !lastButton; } // the last restart was by the watchdog or after a crash
+    unsigned int restartCount() { return restarts; }
     // Encloses execution of a received command: during the pause the command changes the shadow registers only
     void commandBegin();
     void commandEnd();

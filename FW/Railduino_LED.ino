@@ -179,21 +179,19 @@ unsigned long oneWireCycle = 60000; // cycle of 1-Wire sensors (ms)
 const byte ledOutPins[numOfLEDControllers] = {29, 27, 25, 23, 21, 20, 19, 18, 47, 48, 49, 69, 68, 67, 66, 65};
 
 #define numOfAnaOuts 12
-int anaOutPins[numOfAnaOuts] = {44, 45, 46, 2, 3, 5, 6, 7, 8, 9, 11, 12};
+const byte anaOutPins[numOfAnaOuts] = {44, 45, 46, 2, 3, 5, 6, 7, 8, 9, 11, 12};
 #define numOfDipSwitchPins 7
-int dipSwitchPins[numOfDipSwitchPins] = {57, 58, 59, 62, 56, 55, 54};
+const byte dipSwitchPins[numOfDipSwitchPins] = {57, 58, 59, 62, 56, 55, 54};
 byte dipAtStart;                // bit 0 = switch 1, only 7 switches are connected to the processor
 #define numOfLedPins 2
-int ledPins[numOfLedPins] = {13, 17};
+const byte ledPins[numOfLedPins] = {13, 17};
 int boardAddress = 0;
 int ethOn = 0;
 int rtuOn = 0;
 long baudRate = 115200;
 bool ticTac = 0;
 
-String boardAddressStr;
 String boardAddressRailStr;
-String railStr = "rail";
 
 class Timer {
   private:
@@ -260,8 +258,10 @@ bool moreSensors[2];             // more than maxSensors on the bus
 byte sensors2438[2][maxSensors][8], sensors18B20[2][maxSensors][8];
 
 // Last valid values for the webserver
-struct SensorValue { float temp, vad, vsens; byte errors; bool valid; word at, reads, bad, silent; byte hot; }; // at = time of the last valid reading in s, lower 16 bits
-SensorValue values2438[2][maxSensors], values18B20[2][maxSensors];
+struct SensorValue { float temp; byte errors; bool valid; word at, reads, bad, silent; byte hot; }; // at = time of the last valid reading in s, lower 16 bits
+struct HumidityValue : SensorValue { float vad, vsens; }; // DS2438 measures two voltages as well
+HumidityValue values2438[2][maxSensors];
+SensorValue values18B20[2][maxSensors];
 // reads = all attempts, bad = damaged data (noise, long cable), silent = no answer, hot = exactly 85 C, the value after power-on of DS18B20
 
 // Diagnostics of the 1-Wire buses. Chips which are not thermometers are only shown, their data must not be sent as a temperature
@@ -287,7 +287,7 @@ bool addChip(byte bus, byte* addr);
 void checkBus(byte bus);
 void measureBuses();
 void watchVcc();
-void storeValue(SensorValue& s, byte result, float temp, float vad, float vsens);
+void storeValue(SensorValue& s, byte result, float temp);
 void sendMsg();
 
 void setup() {
@@ -338,8 +338,8 @@ void setup() {
     dbg(baudRate);
     dbgln(" Bd");
             
-    boardAddressStr = String(boardAddress);  
-    boardAddressRailStr = railStr + String(boardAddress);
+    boardAddressRailStr = F("rail");
+    boardAddressRailStr += boardAddress;
 
     security.begin(EEPROM_SECURITY);
     Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip); };
@@ -404,7 +404,7 @@ void setup() {
     }
     
     dbg("Address: ");
-    dbgln(boardAddressStr);
+    dbgln(boardAddress);
 
     lookUpSensors();
 
@@ -427,6 +427,7 @@ void loop() {
     statusLed();
     measureVcc();
     checkFlash();
+    statusMsg();
 
     debug.stage(ST_OUTPUTS);
     setLedsShow();
@@ -544,7 +545,10 @@ void supplyDropped(word raw) {
   unsigned int mv = vccRaw(raw);
   if (vccMin == 0 || mv < vccMin) vccMin = mv;
   char text[40];
-  snprintf_P(text, sizeof(text), PSTR("5 V supply dropped to %u.%02u V"), mv / 1000, mv % 1000 / 10);
+  strcpy_P(text, PSTR("5 V supply dropped to 0.00 V"));
+  text[22] += mv / 1000;
+  text[24] += mv / 100 % 10;
+  text[25] += mv / 10 % 10;
   debug.log(LOG_EVENT, IPAddress(0, 0, 0, 0), text, strlen(text));
 }
 
@@ -981,18 +985,55 @@ void heartBeat() {
 // Flashes of the first light, also shown on the web page:
 // 1 = all right, 2 = no address from the router, 3 = the router does not answer, 0 = commands paused (slow blinking),
 // 4 = no command from the Miniserver since the start, 5 = a fault to be seen on the web page (sensor, 1-Wire bus, 24 V).
+// 6 = a new firmware is being sent or installed: only the second light blinks, the first one is off. No other state looks like this.
 // It is lit while the module starts, see setup(). Similar to the relay module and to the Loxone Miniserver.
-bool moduleFault() {
-  if (supply == 0 || vccBad || flashState == 2) return true;
+enum { F_SENSOR = 1, F_BUS = 2, F_SUPPLY = 4, F_LOW = 8, F_FIRMWARE = 16, F_RESTART = 32, F_PAUSED = 64 }; // also in the status message
+byte badSensors;                 // counted by moduleFault()
+byte moduleFault() {
+  byte f = (supply == 0 ? F_SUPPLY : 0) | (vccBad ? F_LOW : 0) | (flashState == 2 ? F_FIRMWARE : 0);
+  badSensors = 0;
   for (byte b = 0; b < 2; b++) {
-    if (busLevel[b] < busLowLevel) return true;
-    for (byte i = 0; i < DS2438count[b]; i++) if (values2438[b][i].errors > 1) return true; // one bad reading is not a fault yet
-    for (byte i = 0; i < DS18B20count[b]; i++) if (values18B20[b][i].errors > 1) return true;
+    if (busLevel[b] < busLowLevel) f |= F_BUS;
+    for (byte i = 0; i < DS2438count[b]; i++) if (values2438[b][i].errors > 1) badSensors++; // one bad reading is not a fault yet
+    for (byte i = 0; i < DS18B20count[b]; i++) if (values18B20[b][i].errors > 1) badSensors++;
   }
-  return false;
+  return badSensors ? f | F_SENSOR : f;
 }
 
+// railN st <faults> <faulty sensors> <5 V in mV> <seconds since start> <restarts>, for the master: a fault inside the module is otherwise
+// seen only on the web page and by the light. A restart is known by the count of restarts, the seconds begin again after 49.7 days. Once a minute, after the start and after a change, but not more often than the gap.
+#define statusCycle 60000        // ms
+#define statusGap 5000
+#define restartShown 600000UL    // ms, an unexpected restart is reported this long after the start
+void statusMsg() {
+  static unsigned long sent = 0;
+  static byte lastFaults = 255, lastBad = 0;
+  unsigned long now = millis();
+  if (lastFaults != 255 && now - sent < statusGap) return;
+  byte f = moduleFault();
+  if (debug.paused()) f |= F_PAUSED;
+  static bool over = false;      // millis() starts again from 0 after 49.7 days, that is not a restart
+  if (now >= restartShown) over = true;
+  if (!over && debug.unexpected()) f |= F_RESTART;
+  if (f == lastFaults && badSensors == lastBad && now - sent < statusCycle) return;
+  sent = now;
+  lastFaults = f;
+  lastBad = badSensors;
+  beginMsg(F("st "));
+  message.print(f); message.print(' ');
+  message.print(badSensors); message.print(' ');
+  message.print(vcc); message.print(' ');
+  message.print(now / 1000); message.print(' ');
+  message.print(debug.restartCount());
+  sendMsg();
+}
+
+unsigned long updateSeen = 0;    // last request of a running update, 0 = none
+#define updateSilence 20000      // ms, then the page has been closed, an unfinished update does not hold the lights
+bool updateLight() { return updateSeen && update.running() && millis() - updateSeen < updateSilence; }
+
 byte lightState() {
+  if (updateLight()) return 6;
   if (debug.paused()) return 0;
   if (ethOn && !dhcpSuccess) return 2;
   if (ethOn && pingFailCount > 0) return 3;
@@ -1003,13 +1044,22 @@ byte lightState() {
 unsigned long trafficStart = 0;
 bool trafficOn = false;
 void trafficLight() {
-  if (finding) return;
+  if (finding || updateLight()) return;
   digitalWrite(ledPins[1], HIGH);
   trafficStart = millis();
   trafficOn = true;
 }
 
 void statusLed() {
+    if (updateLight()) {
+      finding = false;
+      // the same as the copier does while it rewrites the firmware, see copier13.c
+      digitalWrite(ledPins[0], LOW);
+      digitalWrite(ledPins[1], millis() % 500 < 250);
+      trafficOn = true; // the end of the signal turns the second light off
+      trafficStart = millis() - trafficFlash;
+      return;
+    }
     if (finding) { // both lights alternate, so the module can be found in the cabinet
       unsigned long t = millis() - findStart;
       if (t >= findTime) finding = false;
@@ -1143,7 +1193,7 @@ float dsreadtemp(OneWire ow, byte addr[8], byte* result) {
 }
 
 // Store a value for the webserver, the last valid one is kept after a failed read
-void storeValue(SensorValue& s, byte result, float temp, float vad, float vsens) {
+void storeValue(SensorValue& s, byte result, float temp) {
   if (s.reads == 65535) { s.reads /= 2; s.bad /= 2; s.silent /= 2; } // the ratio stays
   s.reads++;
   if (result == READ_BAD) s.bad++;
@@ -1151,11 +1201,19 @@ void storeValue(SensorValue& s, byte result, float temp, float vad, float vsens)
   if (result) { if (s.errors < 255) s.errors++; return; }
   if (temp == 85 && s.hot < 255) s.hot++;
   s.temp = temp;
-  s.vad = vad;
-  s.vsens = vsens;
   s.errors = 0;
   s.valid = true;
   s.at = millis() / 1000;
+}
+
+void store2438(byte bus, byte n) {
+  DS2438& d = ds2438[bus];
+  HumidityValue& v = values2438[bus][n];
+  bool bad = d.isError();
+  storeValue(v, bad ? d.isSilent() ? READ_SILENT : READ_BAD : READ_OK, d.getTemperature());
+  if (bad) return;
+  v.vad = d.getVoltage(DS2438_CHA);
+  v.vsens = d.getVoltage(DS2438_CHB);
 }
 
 void processOnewire() {
@@ -1196,7 +1254,7 @@ void processOnewire() {
        if ((oneWireCnt < DS2438count[0])){          
           ds2438[0].begin();
           ds2438[0].update(sensors2438[0][oneWireCnt]);
-           storeValue(values2438[0][oneWireCnt], ds2438[0].isError() ? ds2438[0].isSilent() ? READ_SILENT : READ_BAD : READ_OK, ds2438[0].getTemperature(), ds2438[0].getVoltage(DS2438_CHA), ds2438[0].getVoltage(DS2438_CHB));
+           store2438(0, oneWireCnt);
           if (!ds2438[0].isError()) {
              send2438(0, oneWireCnt);
           }
@@ -1213,7 +1271,7 @@ void processOnewire() {
        if ((oneWireCnt < DS2438count[1])){          
           ds2438[1].begin();
           ds2438[1].update(sensors2438[1][oneWireCnt]);
-          storeValue(values2438[1][oneWireCnt], ds2438[1].isError() ? ds2438[1].isSilent() ? READ_SILENT : READ_BAD : READ_OK, ds2438[1].getTemperature(), ds2438[1].getVoltage(DS2438_CHA), ds2438[1].getVoltage(DS2438_CHB));
+          store2438(1, oneWireCnt);
           if (!ds2438[1].isError()) {
              send2438(1, oneWireCnt);
           }
@@ -1243,7 +1301,7 @@ void processOnewire() {
            // read once - the value sent over UDP and the one in Modbus must be the same reading
            byte result;
            float temp = dsreadtemp(ds[0],sensors18B20[0][oneWireCnt], &result);
-           storeValue(values18B20[0][oneWireCnt], result, temp, 0, 0);
+           storeValue(values18B20[0][oneWireCnt], result, temp);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + oneWireCnt] = temp*100;
              sensorMsg(0, sensors18B20[0][oneWireCnt], temp);
@@ -1275,7 +1333,7 @@ void processOnewire() {
       if ((oneWireCnt < DS18B20count[1])){
            byte result;
            float temp = dsreadtemp(ds[1],sensors18B20[1][oneWireCnt], &result);
-           storeValue(values18B20[1][oneWireCnt], result, temp, 0, 0);
+           storeValue(values18B20[1][oneWireCnt], result, temp);
            if (!isnan(temp)) {
              Mb.MbData[oneWireDS18B20Byte + maxSensors + oneWireCnt] = temp*100;
              sensorMsg(1, sensors18B20[1][oneWireCnt], temp);
@@ -1419,7 +1477,7 @@ void saveText(int addr, const String& encoded) {
     if (c == '%') {
       if (i + 2 >= encoded.length()) break;
       char h[3] = {encoded[i + 1], encoded[i + 2], 0};
-      c = strtol(h, NULL, 16);
+      c = readNumber(h, 16);
       i += 2;
     }
     if ((byte)c < 32 || c == 127 || strchr("<>&\"'\\", c)) continue;
@@ -1464,7 +1522,7 @@ void printText(Print& out, int addr) {
   out.print('"');
 }
 
-void printSensor(Print& out, byte bus, byte* address, const SensorValue& v, bool isDS2438) {
+void printSensor(Print& out, byte bus, byte* address, const SensorValue& v, const HumidityValue* h) {
   out.print(F("{\"bus\":")); out.print(bus + 1);
   out.print(F(",\"sn\":\"")); printAddress(out, address);
   out.print(F("\",\"ok\":")); out.print(v.valid ? 1 : 0);
@@ -1475,9 +1533,9 @@ void printSensor(Print& out, byte bus, byte* address, const SensorValue& v, bool
   if (v.silent) { out.print(F(",\"none\":")); out.print(v.silent); }
   if (v.hot) { out.print(F(",\"hot\":")); out.print(v.hot); }
   out.print(F(",\"temp\":")); out.print(v.temp, 2);
-  if (isDS2438) {
-    out.print(F(",\"vad\":")); out.print(v.vad, 2);
-    out.print(F(",\"vsens\":")); out.print(v.vsens, 3);
+  if (h) {
+    out.print(F(",\"vad\":")); out.print(h->vad, 2);
+    out.print(F(",\"vsens\":")); out.print(h->vsens, 3);
   }
   out.print('}');
 }
@@ -1490,9 +1548,9 @@ void jsonHead(Print& out) {
 bool printSensorNo(Print& out, byte n) {
   bool comma = n > 0;
   for (byte b = 0; b < 2; b++) {
-    if (n < DS2438count[b]) { if (comma) out.print(','); printSensor(out, b, sensors2438[b][n], values2438[b][n], true); return true; }
+    if (n < DS2438count[b]) { if (comma) out.print(','); printSensor(out, b, sensors2438[b][n], values2438[b][n], &values2438[b][n]); return true; }
     n -= DS2438count[b];
-    if (n < DS18B20count[b]) { if (comma) out.print(','); printSensor(out, b, sensors18B20[b][n], values18B20[b][n], false); return true; }
+    if (n < DS18B20count[b]) { if (comma) out.print(','); printSensor(out, b, sensors18B20[b][n], values18B20[b][n], NULL); return true; }
     n -= DS18B20count[b];
   }
   return false;
@@ -1540,6 +1598,7 @@ bool liveSteps(Panel& out, unsigned int n) {
   out.print(F(",\"cmdAge\":")); // seconds since the last command, -1 = none since the start
   if (commandCount) out.print((millis() - lastCommandTime) / 1000); else out.print(-1);
   out.print(F(",\"supply\":")); out.print(supply);
+  out.print(F(",\"dipNow\":")); out.print(readDip());
   if (vccBad) out.print(F(",\"lowV\":1"));
   if (security.passwordLost()) out.print(F(",\"passLost\":1"));
   if (flashState == 2) out.print(F(",\"fwBad\":1"));
@@ -1575,7 +1634,6 @@ bool sendStatus(Panel& out, unsigned int n) {
     out.print(F("\",\"ver\":\"")); out.print(F(fwVer));
     out.print(F("\",\"modbus\":")); out.print(EEPROM.read(EEPROM_MODBUSON) == 1 ? 1 : 0);
     out.print(F(",\"dip\":")); out.print(dipAtStart);
-    out.print(F(",\"dipNow\":")); out.print(readDip());
     out.print(F(",\"modbusOn\":")); out.print(modbusTcpOn ? 1 : 0);
     return true;
   }
@@ -1651,8 +1709,8 @@ void handleWebCommand(Print& out, const String& request) {
   if ((n = urlNumber(request, F("led"), 1, numOfLEDControllers)) > 0) {
     word* led = &Mb.MbData[rgbOutFirstByte + (n - 1) * 5];
     if (urlParam(request, F("rgb"), text) && text.length() == 6) {
-      char* end;
-      unsigned long rgb = strtoul(text.c_str(), &end, 16);
+      const char* end;
+      unsigned long rgb = readNumber(text.c_str(), 16, &end);
       if (*end == 0) {
         led[0] = rgb >> 16;
         led[1] = (rgb >> 8) & 0xFF;
@@ -1730,10 +1788,11 @@ void factoryReset() {
 }
 void installUpdate() { update.install(updateId); }
 
-// Requests which store something are refused when the supply is failing
+// Requests which store something are refused when the supply is failing. Not the calibration of the 5 V: a wrong one makes the supply
+// look low for ever and it has to be possible to correct it. A torn write of it is recognised by loadVccRef()
 bool refuseLowVoltage(Panel& out, const String& request) {
   if (!vccBad || !(request.startsWith(F("GET /password")) || request.startsWith(F("GET /security?")) || request.indexOf(F("desc=")) > 0
-      || request.indexOf(F("deleteNames=")) > 0 || request.indexOf(F("modbus=")) > 0 || request.indexOf(F("vcc=")) > 0 || request.indexOf(F("oneWireCycle=")) > 0)) return false;
+      || request.indexOf(F("deleteNames=")) > 0 || request.indexOf(F("modbus=")) > 0 || request.indexOf(F("oneWireCycle=")) > 0)) return false;
   textReply(out, F("503 Service Unavailable"), F("lowV"), F("The 5 V supply is too low, nothing can be stored."));
   return true;
 }
@@ -1766,12 +1825,13 @@ bool updateCheckStep(Panel& out, unsigned int n) {
   if (!updateError && !update.checkDone()) { update.checkPage(); return true; }
   if (!updateError) updateError = lowVoltage();
   if (!updateError) updateError = update.checkEnd(&updateId);
-  if (!updateError) out.after(installUpdate);
+  if (!updateError) out.after(installUpdate); else updateSeen = 0;
   return updateReply(out);
 }
 
 void handleUpdateRequest(Panel& out, const String& request) {
   updateError = NULL;
+  if (request.startsWith(F("POST "))) updateSeen = millis() | 1;
   if (request.startsWith(F("GET /update/info "))) {
     update.printInfo(out);
   } else if (request.startsWith(F("POST /update?begin="))) {
@@ -1802,7 +1862,7 @@ void handleWebRequest(Panel& out, const String& request) {
   } else if (request.startsWith(F("GET /status "))) {
     out.steps(sendStatus);
   } else if (request.startsWith(F("GET /log?since="))) {
-    logSeq = strtoul(request.c_str() + 15, NULL, 10);
+    logSeq = readNumber(request.c_str() + 15, 10);
     out.steps(sendLog);
   } else if (request.startsWith(F("GET /health "))) {
     out.steps(sendHealth);
@@ -1830,8 +1890,8 @@ void handleWebRequest(Panel& out, const String& request) {
     out.print(F("\"\r\nConnection: close\r\n"));
     if (!security.hasPage()) {
       out.print(F("Content-Type: text/html; charset=UTF-8\r\nContent-Encoding: gzip\r\nContent-Length: "));
-      out.println(sizeof(panelPage));
-      out.page(panelPage, sizeof(panelPage));
+      out.println(sizeof(panelPage) + sizeof(panelPage2));
+      out.page(panelPage, sizeof(panelPage), panelPage2, sizeof(panelPage2));
     }
     out.println();
   } else {

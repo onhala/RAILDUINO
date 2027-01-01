@@ -64,6 +64,7 @@
 
 #define MbDataLen 200 // length of the MdData array
 #define MB_PORT 502
+// #define MGS_MODBUS_MASTER // the master is not used in Railduino modules, without it 280 bytes of RAM are free
 
 enum MB_FC {
   MB_FC_NONE                     = 0,
@@ -86,10 +87,12 @@ public:
   boolean GetBit(word Number);
   boolean MbsRequestValid(int Length); // checks addresses and lengths of the received request
   boolean SetBit(word Number,boolean Data); // returns true when the number is in the MbData range
+#ifdef MGS_MODBUS_MASTER
   // modbus master
   void Req(MB_FC FC, word Ref, word Count, word Pos);
   void MbmRun();
   IPAddress remSlaveIP;
+#endif
   // modbus slave
   void MbsRun();  
   boolean MbsSingle = false; // one client at a time takes one socket: for chips with 4 sockets shared with other services
@@ -99,6 +102,7 @@ public:
 private: 
   // general
   MB_FC SetFC(int fc);
+#ifdef MGS_MODBUS_MASTER
   // modbus master
   uint8_t MbmByteArray[260]; // send and recieve buffer
   MB_FC MbmFC;
@@ -106,6 +110,7 @@ private:
   void MbmProcess();
   word MbmPos;
   word MbmBitCount;
+#endif
   //modbus slave
   static void sendReply(EthernetClient& client, const uint8_t* data, int length);
   static bool replyWaiting();

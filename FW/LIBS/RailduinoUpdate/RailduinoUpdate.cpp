@@ -288,7 +288,7 @@ static void head(Print& client, const __FlashStringHelper* status, const __Flash
 
 uint32_t updateNumber(const String& request, const __FlashStringHelper* name, byte base) {
   int i = request.indexOf(name);
-  return i == -1 ? 0 : strtoul(request.c_str() + i + strlen_P((PGM_P)name), NULL, base);
+  return i == -1 ? 0 : readNumber(request.c_str() + i + strlen_P((PGM_P)name), base);
 }
 
 static const char updatePage[] PROGMEM = R"=====(<!DOCTYPE HTML><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>Railduino Update</title><style>

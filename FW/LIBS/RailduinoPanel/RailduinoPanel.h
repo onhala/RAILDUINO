@@ -36,7 +36,8 @@ class Panel : public Print {
 
     // Used by the handler
     void steps(Step s) { step = s; }
-    void page(const uint8_t* data, uint16_t len) { pageData = data; pageLeft = len; }
+    // Data from flash, they may be in two parts
+    void page(const uint8_t* data, uint16_t len, const uint8_t* data2 = NULL, uint16_t len2 = 0) { pageData = data; pageLeft = len; pageData2 = data2; pageLeft2 = len2; }
     void after(void (*f)()) { afterReply = f; }   // called when the reply was delivered
 
     // Body of the request, never waits
@@ -58,8 +59,8 @@ class Panel : public Print {
     Step step;
     void (*afterReply)();
     unsigned long afterSince;
-    const uint8_t* pageData;
-    uint16_t pageLeft;
+    const uint8_t *pageData, *pageData2;
+    uint16_t pageLeft, pageLeft2;
     String request;
     RequestLine line;
     uint8_t sock;                      // MAX_SOCK_NUM = no request

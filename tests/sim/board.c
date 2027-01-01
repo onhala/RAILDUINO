@@ -41,7 +41,7 @@ static void dhcp(int s,u8*d,int n){u8 r[300]={2,1,6,0};memcpy(r+4,d+4,4);memcpy(
  r[236]=0x63;r[237]=0x82;r[238]=0x53;r[239]=0x63;int t=0;for(int i=240;i<n&&d[i]!=255;){if(d[i]==0){i++;continue;}if(d[i]==53)t=d[i+2];i+=2+d[i+1];}
  u8 o[]={53,1,t==1?2:5,54,4,192,168,50,1,51,4,0,0,14,16,1,4,255,255,255,0,3,4,192,168,50,1,6,4,192,168,50,1,255};memcpy(r+240,o,sizeof o);
  printf("%9.1f  DHCP msg %d %s\n",ms(),t,(lan&&ms()>=dhcpfrom)?"answered":"ignored");if((lan&&ms()>=dhcpfrom)){int l=240+sizeof o;if(dhcpBad==1)l=250;if(dhcpBad==2)r[4]^=0x55;if(dhcpBad==3)r[244]=250;if(dhcpBad==6)for(int z=240;z<l;z++)r[z]=rand();if(dhcpBad==4&&t!=1)r[242]=6;udpin(s,GW,67,r,l);if(dhcpBad==5)udpin(s,GW,67,r,l);}}
-static double blueT[64]={0};static unsigned blueN=0,greenN=0;
+static double blueT[64]={0},greenT[64]={0};static unsigned blueN=0,greenN=0;
 static double lagA=0,lagB=0; // lag A B: every TCP packet is confirmed after A to B ms, as in a slow network with lost packets
 static double txlag=0,pinglag=0,okT[8],pgT=0;static int pgS=-1,pgN,txn[8];static u8 pgB[64];static u8 rt[2];static int vanish=-1;static double vanT[8];static int bridge=0,bfd[8]={-1,-1,-1,-1,-1,-1,-1,-1},lfd=-1;static int quiet=0;static long httpDone=0;static char httpLast[64];static u8 sh[8][2];static void cmd(int s,u8 c){u8*r=sr[s];
  if(c==1){okT[s]=0;txn[s]=0;r[3]=(r[0]&15)==1?0x13:(r[0]&15)==2?0x22:0x32;rxw[s]=rxc[s]=txc[s]=0;s16(sh[s],0);s16(r+0x24,0);s16(r+0x28,0);}
@@ -193,7 +193,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"ow")){sscanf(a,"%d %d",&n,&x);ow[n].on=x;}
    else if(!strcmp(k,"owbus")){char w[12];x=1;sscanf(a,"%d %11s %d",&n,w,&x);n=n==1?2:1;busSt[n]=!strcmp(w,"short")?1:!strcmp(w,"open")?2:!strcmp(w,"noise")?3:0;busN[n]=x;printf("%9.1f  1-Wire bus %s\n",ms(),a);
     anaV[8+n]=busSt[n]==1?0:4.95;} // the same pins are A9 and A10
-   else if(!strcmp(k,"light")){int n=0;for(int i=0;i<64;i++)if(blueT[i]>ms()-atof(a))n++;printf("%9.1f  LIGHT blue %d in %s ms\n",ms(),n,a);}
+   else if(!strcmp(k,"light")){int n=0,g=0;for(int i=0;i<64;i++){if(blueT[i]>ms()-atof(a))n++;if(greenT[i]>ms()-atof(a))g++;}printf("%9.1f  LIGHT blue %d green %d in %s ms\n",ms(),n,g,a);}
    else if(!strcmp(k,"vcc")){A->vcc=A->avcc=A->aref=atoi(a);printf("%9.1f  VCC %s mV\n",ms(),a);} // supply of the processor in mV
    else if(!strcmp(k,"flip")){unsigned q;sscanf(a,"%x",&q);A->flash[q]^=4;printf("%9.1f  FLASH DAMAGED at %x\n",ms(),q);} // one bit of the firmware
    else if(!strcmp(k,"chip")){memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;for(int q=0;q<8;q++)if(bfd[q]>=0){close(bfd[q]);bfd[q]=-1;}httpsock=-1;printf("%9.1f  NETWORK CHIP LOST ITS SETTINGS\n",ms());} // the module itself runs on
@@ -214,7 +214,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"reset")){rstby=atoi(a);ie++;printf("%9.1f  RESET BY %d\n",ms(),rstby);goto powercut;} // keeps RAM
    else if(!strcmp(k,"idle")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);printf("%9.1f  idle connection, sock %d\n",ms(),q);break;}if(q==8)printf("%9.1f  idle: no LISTEN 80 socket\n",ms());}
    else if(!strcmp(k,"usb")){usbp=0;strcpy(usbs,a);strcat(usbs,"\n");}
-   else if(!strcmp(k,"req")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);char rq[900]="GET ",*w=rq+4,*z=a;int first=1;for(;*z;z++){if(*z=='|'){w+=sprintf(w,first?" HTTP/1.1\r\nHost: x\r\n":"\r\n");first=0;}else *w++=*z;}w+=sprintf(w,first?" HTTP/1.1\r\n\r\n":"\r\n\r\n");push(q,(u8*)rq,w-rq);httpsock=q;capn=0;sends=0;hstart=ms();printf("%9.1f  REQ %s\n",ms(),a);break;}if(q==8)printf("%9.1f  no LISTEN 80 socket\n",ms());}
+   else if(!strcmp(k,"req")||!strcmp(k,"post")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);char rq[900],*w=rq+sprintf(rq,k[0]=='p'?"POST ":"GET "),*z=a;int first=1;for(;*z;z++){if(*z=='|'){w+=sprintf(w,first?" HTTP/1.1\r\nHost: x\r\n":"\r\n");first=0;}else *w++=*z;}w+=sprintf(w,first?" HTTP/1.1\r\n\r\n":"\r\n\r\n");push(q,(u8*)rq,w-rq);httpsock=q;capn=0;sends=0;hstart=ms();printf("%9.1f  REQ %s\n",ms(),a);break;}if(q==8)printf("%9.1f  no LISTEN 80 socket\n",ms());}
    else if(!strcmp(k,"http")){for(int q=0;q<8;q++)if(sr[q][3]==0x14){sr[q][3]=0x17;char rq[300];sprintf(rq,"GET %s HTTP/1.1\r\nHost: 192.168.50.21\r\n\r\n",a);push(q,(u8*)rq,strlen(rq));httpsock=q;capn=0;sends=0;hstart=ms();break;}else if(q==7)printf("%9.1f  no LISTEN socket\n",ms());}
    else if(!strcmp(k,"stat")){printf("%9.1f  pc=%x\n",ms(),A->pc);printf("%9.1f  STAT loops=%ld maxgap=%.1f ms minSP=0x%04x heapEnd=0x%04x ao1OCR=%d ao2OCR=%d\n",ms(),loops,mx,sp,hb,A->data[0x9c]|A->data[0x9d]<<8,A->data[0x9a]|A->data[0x9b]<<8);mx=0;loops=0;}
    ie++;}
@@ -269,7 +269,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   {static unsigned rg[256];static int ri,dn;rg[ri++&255]=A->pc;if(E_VEC&&!dn&&A->pc>=0x1d000&&A->pc<0x3bb00){dn=1;for(int i=0;i<256;i++)printf("%x ",rg[(ri+i)&255]);printf("\nsp %x\n",A->data[0x5d]|A->data[0x5e]<<8);}}
   unsigned p0=A->pc;uint64_t c0=A->cycle;
   if(stop_)break;int st=avr_run(A);if(prof&&ms()>=pf&&ms()<pt)prof[p0>>1]+=A->cycle-c0;if(st==cpu_Done||st==cpu_Crashed){printf("%9.1f CRASH state %d pc=%x\n",ms(),st,A->pc);break;}
-  {static u8 pb,pg;u8 b=A->data[0x25]>>7,g=A->data[0x102]&1;if(b&&!pb)blueT[blueN++&63]=ms();if(g&&!pg)greenN++;pb=b;pg=g;} // lights of the module
+  {static u8 pb,pg;u8 b=A->data[0x25]>>7,g=A->data[0x102]&1;if(b&&!pb)blueT[blueN++&63]=ms();if(g&&!pg)greenT[greenN++&63]=ms();pb=b;pg=g;} // lights of the module
   if(A->pc==0&&pp&&pp<0x3bb00){printf("%9.1f  RESET (pc=0 from %x)\n",ms(),pp);}
   if(A->pc==0x3e000&&pp&&pp<0x3e000){printf("%9.1f  CHIP RESET\n",ms());pins(addr);}
   pp=A->pc;

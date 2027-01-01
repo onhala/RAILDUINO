@@ -4,6 +4,23 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 
 ## 1. 1. 2027
 
+### `.8.2` má být finální verze LED firmwaru
+- **Zadání:** obsahuje všechno rozhodnuté i rozpracované, je co nejlépe optimalizovaná a důkladně zkontrolovaná. Kvůli tomu se do ní přesunulo i to, co mělo přijít až v `.9`.
+- **Co přibylo:**
+  - **Zdržení webu:** odpověď na špatné heslo se posílá po částech.
+  - **Signál aktualizace:** od začátku nahrávání do restartu bliká jen zelená. Po zrušení hned a po opuštěné aktualizaci za 20 s se vrátí běžný stav.
+  - **Přihlašování v Safari:** příčina je potvrzená v systémovém jádru Safari. Když stránka zruší dotaz, u kterého čeká přihlašovací okno, Safari zapomene heslo a další dotaz okno otevře znovu. Na dotazy stránky teď deska výzvu neposílá, stránka ukáže kartu s tlačítkem a přestane se ptát. Po změně hesla se sama načte znovu.
+  - **Změněné DIP přepínače:** hláška nahoře na všech stránkách, například „DIP6: při startu OFF, teď ON“, s tlačítkem na restart.
+  - **Stavová zpráva** `railN st …`, popis je v `FW/README.md`. Nečekaný restart se hlásí 10 minut, změny nejvýš jednou za 5 s, na RS485 jde stejně jako teploty.
+  - **Čidla bez 5 V:** web upozorní, když je vodič sběrnice v klidu pod 4,5 V. Změřeno na jedné desce (5,0 V s napájením, 4,0 V bez něj), proto to není závada v kontrolce ani ve stavové zprávě.
+- **Velikost a paměť:** úpravy ušetřily asi 2,2 kB programu a 450 B RAM. Se vším novým zbývá v limitu 14,4 kB. Stránka je uložená ve dvou částech, takže pro ni už neplatí strop 32 767 B.
+- **Nezávislá kontrola kódu** našla a opravily se:
+  - Špatně zadaná kalibrace 5 V mohla trvale zablokovat ukládání, aktualizaci i vlastní opravu.
+  - Stará záložka Ladění na pozadí mohla po změně hesla zamykat přihlášení všem.
+  - Nečekaný restart by se po 49,7 dnech hlásil znovu.
+  - Drobnosti: karta bez nového pokusu po výpadku, 401 místo 429 na konci zámku, odpočet Najít desku při aktualizaci, neplatné číslo v kalibraci ji smazalo.
+- **Do `.8.2` nepatří:** posouzení UX celého webu, převod reléové desky a testovací stav s UniPi. Jsou to samostatné úkoly.
+
 ### Na stůl jde `.8.1` místo dokončení noci s `.8`
 - **Proč:** k vydání je určená `.8.1`. Noc na ní řekne víc než srovnání `.8` s `.7`.
 - **Stav:** noc s `.8` byla zastavená po 54 minutách, v prvním kole. Prošlo 15 z 19 částí, bez pádu a bez ztráty příkazu při běžné zátěži.
@@ -51,4 +68,5 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 - **Co:** společný firmware a stejný web, žádné jiné rozhraní. Nejdřív zkouška na stole, teprve potom desky v provozu.
 
 ### Stavová zpráva přijde ve verzi `.9`
+- **Změněno 1. 1. 2027:** je už ve `.8.2`, viz výš.
 - **Proč:** o problémech za běhu se má dát dozvědět bez otevírání webu. Do `.8.1` se už nepřidává.

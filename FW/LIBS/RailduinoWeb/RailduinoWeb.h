@@ -58,6 +58,9 @@ struct RequestLine {
   bool tooLong, first;
 };
 
+// Number without a sign, stops at the first other character (end). Too big = 4294967295. Smaller than strtoul() and strtol()
+uint32_t readNumber(const char* p, byte base, const char** end = NULL);
+
 class WebSecurity {
   public:
     // Loads the settings, eepromAddr = start of WEB_SEC_EEPROM_SIZE free bytes

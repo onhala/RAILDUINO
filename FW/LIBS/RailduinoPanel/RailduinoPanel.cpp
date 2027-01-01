@@ -26,7 +26,7 @@ void Panel::take(uint8_t s) {
   born = millis();
   step = NULL;
   stepNo = 0;
-  pageLeft = 0;
+  pageLeft = pageLeft2 = 0;
   sending = false;
   used = 0;
   outLen = inPos = inLen = 0;
@@ -193,6 +193,7 @@ void Panel::loop() {
         memcpy_P(part, pageData, n);
         used += Ethernet.socketBufferData(sock, used, part, n);
         pageData += n; pageLeft -= n; sum += n;
+        if (!pageLeft) { pageData = pageData2; pageLeft = pageLeft2; pageLeft2 = 0; }
       }
       if (used + PANEL_PAGE_STEP > 2048 || !pageLeft) send();
       return;
