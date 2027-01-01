@@ -3,24 +3,30 @@
 
   python3 noc_led.py --ip ADRESA_DESKY --hodiny 8 --slozka vysledky
   python3 noc_led.py --ip ADRESA_DESKY --zkouska          zkrácený průchod všech částí, asi 6 minut
+  … --aktualizace firmware                                 úplně nakonec i aktualizace přes web tam a zpět
 
-Pouští se jen na desku na stole: adresa 14 nebo 15 a LED firmware od 22122026.7. Před každou částí se to znovu ověří.
+Pouští se jen na desku na stole: adresa 14 nebo 15 a LED firmware od 22122026.8. Před každou částí se to znovu ověří.
 Konec předem: Ctrl+C, SIGTERM nebo soubor STOP ve složce s výsledky. Na konci vždy vypne výstupy.
+Aktualizace potřebuje vedle sebe railduino_test.py a složku se soubory LED.hex, LED_zkusebni.hex a rele.hex. LED.hex musí být
+přesně firmware, který na desce běží, jinak se nic nenahraje. Když se nepovede, může deska čekat na nahrání přes USB, proto je poslední.
 Výsledky ve složce: souhrn.md (průběžně) a prubeh.log pro čtení, surová data pro další vývoj:
   zaznam.jsonl   měření částí, stav desky /status před každou částí a diagnostika /health po 15 s
   vypis.tsv      ladicí výpis z paměti desky: čas, druh, odesílatel, délka, text, číslo
   zpravy.tsv     všechno, co deska rozeslala po síti
 Při částech „Web zavřený“ a „Klid“ se deska schválně nečte, jinak by neměřily to, co mají.
 """
-import argparse, base64, http.client, json, os, random, re, secrets, signal, socket, sys, threading, time
+import argparse, base64, gzip, http.client, json, os, random, re, secrets, signal, socket, sys, threading, time, urllib.parse
 
 ALLOWED = {14, 15}
-MIN_VER = 22122026.7
+MIN_VER = 22122026.8
 LOOP_MAX, WEB_MAX, RAM_MIN = 250, 12, 350      # ms, ms, B
+VCC_MIN = 4500                                 # mV, pod tím deska nic neukládá
+ALERT = 'gateway|re-init|unexpected|failed|failure|too low|dropped|damaged|missing|default settings'   # události, které se v noci nemají stát
 
 
 class Problem(Exception): pass
 class Stop(BaseException): pass
+class Abort(Exception): pass
 
 
 class Night:
@@ -29,7 +35,7 @@ class Night:
         s.t0 = time.time(); s.end = s.t0 + a.hodiny * 3600
         s.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.lock = threading.Lock(); s.results = []; s.events = []; s.msgs = {}; s.gaps = []; s.since = 0; s.auth = None; s.mac = None
-        s.expect_restart = 0; s.health = []; s.lost_contact = 0; s.silent = False; s.reading = threading.Lock(); s.missed = 0; s.sent = 0; s.stopping = False
+        s.expect_restart = 0; s.health = []; s.lost_contact = 0; s.silent = False; s.reading = threading.Lock(); s.missed = 0; s.sent = 0; s.odd = []; s.stopping = False
         s.pwfile = os.path.join(a.slozka, 'heslo'); s.logf = open(os.path.join(a.slozka, 'prubeh.log'), 'a', buffering=1); s.raw = open(os.path.join(a.slozka, 'zaznam.jsonl'), 'a', buffering=1)
         s.dump = open(os.path.join(a.slozka, 'vypis.tsv'), 'a', buffering=1); s.net = open(os.path.join(a.slozka, 'zpravy.tsv'), 'a', buffering=1)
         if os.path.exists(s.pwfile): s.auth = 'Basic ' + base64.b64encode(b'admin:' + open(s.pwfile, 'rb').read().strip()).decode()   # deska už heslo z minula má
@@ -51,10 +57,13 @@ class Night:
         try: u.bind(('', s.a.port_zprav))
         except OSError as e: s.say(f'Zprávy desky nejdou poslouchat ({e}), čidla se nehodnotí.'); return
         while True:
-            d, a = u.recvfrom(1500); m = re.match(rf'rail{s.a.adresa} 1w(\d) (\S+)', d.decode('latin1'))
+            d, a = u.recvfrom(1500); m = re.match(rf'rail{s.a.adresa} 1w(\d) (\S+)(?: (\S+))?', d.decode('latin1'))
             if a[0] == s.a.ip or s.a.simulator: s.net.write(f'{time.time():.2f}\t{d.decode("latin1").strip()!r}\n')
             if not m or (a[0] != s.a.ip and not s.a.simulator): continue
             now = time.time(); k = m[1] + ' ' + m[2]
+            try: good = -30 < float(m[3]) <= 85
+            except (TypeError, ValueError): good = False
+            if not good: s.odd.append(f'{k}: {m[3]}')
             with s.lock:
                 if k in s.msgs and now - s.msgs[k][0] > 100 * s.k and now - s.expect_restart > 130 * s.k: s.gaps.append((now, k, now - s.msgs[k][0]))
                 s.msgs[k] = (now, s.msgs.get(k, (0, 0))[1] + 1)
@@ -101,6 +110,21 @@ class Night:
         c, _ = s.http('/password', own=True, auth=False, tries=2, headers={'X-New': base64.b64encode(pw.encode()).decode()})
         if c != 200: raise Stop(f'Heslo nejde nastavit ({c}).')
         s.auth = 'Basic ' + base64.b64encode(b'admin:' + pw.encode()).decode(); s.say(f'Nastaveno zkušební heslo, je v souboru {s.pwfile}. Zruší ho 5 stisků resetu (smažou i ostatní nastavení) nebo příkaz password reset přes USB.')
+    def new_password(s):
+        """Změna hesla. Nové je v souboru dřív, než ho deska dostane, takže se neztratí ani při přerušení"""
+        pw = secrets.token_urlsafe(12); f = s.pwfile + '.nove'; d = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(d, pw.encode()); os.close(d)
+        new = 'Basic ' + base64.b64encode(b'admin:' + pw.encode()).decode(); old = s.auth
+        with s.reading:   # čtení diagnostiky by se starým heslem zamklo přihlášení
+            try: c = s.http('/password', own=True, headers={'X-Old': old[6:], 'X-New': base64.b64encode(pw.encode()).decode()})[0]
+            except (OSError, http.client.HTTPException) as e: c = type(e).__name__   # odpověď se mohla ztratit, rozhodne zkouška nového hesla
+            for _ in range(8):
+                r = s.http('/live', auth=False, headers={'Authorization': new}, tries=4)[0]
+                if r != 503: break
+                time.sleep(1.5 * s.k)
+            if r != 200: raise Problem(f'nové heslo neplatí (změna {c}, přihlášení {r})')
+            s.auth = new; os.replace(f, s.pwfile)
+        r = s.http('/live', auth=False, headers={'Authorization': old}, tries=4)[0]
+        if r != 401: raise Problem(f'staré heslo po změně: odpověď {r} místo 401')
     def off(s):
         for i in range(1, 13): s.cmd(f'ao{i} 0'); time.sleep(.03)
         for i in range(1, 17):
@@ -114,8 +138,9 @@ class Night:
             except (OSError, http.client.HTTPException): pass
             time.sleep(1)
         return None
-    def restart(s, how='rst'):
+    def restart(s, how='rst', before=None):
         r0 = s.js('/health')['restarts']; s.expect_restart = time.time()
+        if before: before()
         if how == 'rst': s.cmd('rst')
         else: s.change('/reboot')
         t = time.time(); time.sleep(3 * s.k)
@@ -148,7 +173,7 @@ class Night:
                 if time.time() - t > 5 * s.k: raise Problem(f'příkaz ao1 {v} se do 5 s neprovedl')
             r.append((time.time() - t) * 1000); time.sleep(.1)
         return sorted(r)
-    def measured(s, work, loss=0.0, loop=LOOP_MAX):
+    def measured(s, work, loss=0.0, loop=LOOP_MAX, web=WEB_MAX):
         """Spustí práci s příkazy a zkontroluje, že se nic neztratilo a program nikde nečekal"""
         s.http('/health', tries=4); s.change('/health?clear=1'); a = s.js('/health'); sent0 = s.sent
         extra = work() or {}; time.sleep(1.5 * s.k)
@@ -159,8 +184,10 @@ class Night:
         elif sent - got > sent * loss: bad.append(f'ztraceno {sent - got} z {sent} příkazů')
         elif got > sent: bad.append(f'provedeno o {got - sent} víc, než se poslalo (posílá příkazy ještě někdo jiný?)')
         if h['maxLoop'] > loop * s.k: bad.append(f'program čekal {h["maxLoop"]} ms v části {h["longStage"]}')
-        if h['stages']['web'] > WEB_MAX * s.k: bad.append(f'web zdržel {h["stages"]["web"]} ms v kuse')
+        if h['stages']['web'] > web * s.k: bad.append(f'web zdržel {h["stages"]["web"]} ms v kuse')
         if h['minFree'] < RAM_MIN and h['minFree'] < a['minFree']: bad.append(f'volná paměť klesla na {h["minFree"]} B')
+        if h['flash'][0] == 2: bad.append('firmware v paměti je poškozený')
+        if h['vccMin'] < min(a['vccMin'], VCC_MIN): bad.append(f'5 V kleslo na {h["vccMin"]} mV')
         t = f'{got}/{sent} příkazů, nejdelší průchod {h["maxLoop"]} ms ({h["longStage"]}), web {h["stages"]["web"]} ms, min. RAM {h["minFree"]} B' + ''.join(f', {k} {v}' for k, v in extra.items())
         if bad: raise Problem('; '.join(bad) + ' | ' + t)
         return t
@@ -184,7 +211,7 @@ class Night:
                 s.dump.write('\t'.join(map(str, (round(base + r[1] / 1000, 2), *r[:1], *r[2:]))) + '\n')
                 if r[0] == 6:
                     s.events.append((base + r[1] / 1000, r[4])); s.rec('udalost', text=r[4])
-                    if re.search('gateway|re-init|unexpected|failed', r[4]): s.say('⚠️ Událost desky: ' + r[4])
+                    if re.search(ALERT, r[4]): s.say('⚠️ Událost desky: ' + r[4])
             s.since = max(d['next'], (d['rows'][-1][5] + 1) if d['rows'] else 0)
             if health: h = s.js('/health', tries=1); s.health.append((time.time(), h)); s.rec('stav', **h)
         except (OSError, http.client.HTTPException, ValueError, Problem) as e: s.lost_contact += 1; s.rec('bez_odpovedi', chyba=str(e) or type(e).__name__)
@@ -403,15 +430,282 @@ class Night:
     def p_quiet(s):
         """Nic se neděje: kontrola routeru a čidla musí běžet samy, web nikdo nečte"""
         return s.alone(lambda: s.nap(s.sec(600)) or s.measured(lambda: s.nap(s.sec(60))))
+    def p_self(s):
+        """Co deska ví sama o sobě: kontrolní součet firmwaru a napětí 5 V"""
+        t = time.time(); h = s.js('/health')
+        while h['flash'][0] == 0 and time.time() - t < 120 * s.k: s.nap(2 * s.k); h = s.js('/health')   # po startu se teprve počítá
+        if h['flash'][0] != 1: raise Problem(f'kontrola firmwaru: {h["flash"]}')
+        if h['vccMin'] < VCC_MIN: raise Problem(f'5 V kleslo na {h["vccMin"]} mV')
+        return f'firmware {h["flash"][1]} v pořádku, 5 V: {h["vcc"]} mV, nejméně {h["vccMin"]} mV'
+    def side(s, f, rate, sec):
+        """Příkazy běží a vedle nich se dělá něco jiného, chyba odtamtud se neztratí"""
+        def work():
+            err = []
+            def g():
+                try: f()
+                except (Problem, OSError, http.client.HTTPException, ValueError, KeyError) as e: err.append(str(e) or type(e).__name__)
+            t = threading.Thread(target=g, daemon=True); t.start(); s.pump(rate / s.k, sec)
+            while t.is_alive(): s.pump(rate / s.k, 1)
+            if err: raise Problem(err[0])
+        return work
+    def p_store(s):
+        """Ukládání nastavení a hesla za provozu, po restartu musí všechno platit"""
+        st = s.js('/status'); old, s.cycle = st['desc'], st['cycle']; last = {}
+        def save():
+            for i in range(2 if s.a.zkouska else 6):
+                last.update(desc=f'Nocni zkouska {secrets.token_hex(8)}', cycle=random.randrange(20, 50) * 1000)
+                s.change('/command?desc=' + urllib.parse.quote(last['desc'])); time.sleep(.5 * s.k); s.change(f'/command?oneWireCycle={last["cycle"]}'); time.sleep(.5 * s.k)
+        try:
+            r = s.measured(s.side(save, 10, s.sec(30)))
+            s.measured(s.side(s.new_password, 10, s.sec(15)), loop=700, web=700)   # výpočet nového hesla a dvě přihlášení chvíli trvají
+            hold = s.last['web_krok']; s.restart('rst'); st = s.js('/status'); bad = [f'{k}: {st[k]!r} místo {v!r}' for k, v in last.items() if st[k] != v]
+            if not st['passwordSet']: bad.append('heslo je pryč')
+            if bad: raise Problem('po restartu neplatí ' + ', '.join(bad))
+        finally: s.change('/command?desc=' + urllib.parse.quote(old)); s.restore()
+        return f'nastavení i nové heslo platí i po restartu, změna hesla zdržela {hold} ms; ' + r
+    def p_scan(s):
+        """Hledání čidel za provozu: nic se neztratí, seznam i pořadí zůstane"""
+        def ids(): return [x['sn'] for x in s.js('/status')['sensors']]
+        a = ids(); ev = len(s.events)
+        def scan():
+            for i in range(2 if s.a.zkouska else 6): s.change('/command?scan=1'); time.sleep(5 * s.k)
+        r = s.measured(s.side(scan, 20, s.sec(40))); s.watch(); b = ids(); new = [e for _, e in s.events[ev:] if '1-Wire' in e]
+        if a != b or new: raise Problem(f'seznam čidel se změnil: {a} → {b} {new}')
+        return f'{len(b)} čidel beze změny; ' + r
+    def p_outputs(s):
+        """Každý výstup, každý druh příkazu, i krajní a příliš velké hodnoty"""
+        top = lambda v, m: max(0, min(m, v)); n = 0
+        try:
+            for v in (0, 1, 127, 128, 254, 255, 256, 99999, -5):
+                for i in range(1, 13): s.cmd(f'ao{i} {v if v in (0, 99999, -5) else v - i % 2}'); time.sleep(.03 * s.k)
+                for i in range(1, 17):
+                    c = [(v + i * x) % 256 for x in (1, 5, 9)]; s.cmd(f'led{i} rgb {c[2]:03d}{c[1]:03d}{c[0]:03d}'); time.sleep(.03 * s.k); s.cmd(f'led{i} dim {v}'); time.sleep(.03 * s.k); s.cmd(f'led{i} blk {v * 40}'); time.sleep(.03 * s.k)
+                time.sleep(.5 * s.k); d = s.js('/live'); n += 60
+                bad = [f'ao{i}: {d["ao"][i - 1]}' for i in range(1, 13) if d['ao'][i - 1] != top(v if v in (0, 99999, -5) else v - i % 2, 255)]
+                bad += [f'led{i}: {d["led"][i - 1]}' for i in range(1, 17) if d['led'][i - 1] != [(v + i * x) % 256 for x in (1, 5, 9)] + [top(v, 255), top(v * 40, 9999)]]
+                if bad: raise Problem(f'hodnota {v}: ' + ', '.join(bad[:6]))
+        finally: s.off()
+        return f'{n} příkazů, všech 28 výstupů má správnou hodnotu'
+    def p_web(s):
+        """Totéž z webu: tlačítka, zkušební příkaz, celá stránka a její uložená kopie"""
+        try:
+            for i in range(1, 17): s.change(f'/command?led={i}&rgb={i:02x}{i * 2:02x}{i * 3:02x}&dim={i + 40}&blk={i * 500}')
+            for i in range(1, 13): s.change(f'/command?ao={i}&val={i * 20}')
+            d = s.js('/live')
+            if d['led'] != [[i, i * 2, i * 3, i + 40, i * 500] for i in range(1, 17)] or d['ao'] != [i * 20 for i in range(1, 13)]: raise Problem(f'příkaz z webu se neprovedl: {d["led"]} {d["ao"]}')
+            s.change('/test?c=ao3%2044'); time.sleep(s.k); a = s.js('/live')['ao'][2]
+            if a != 44: raise Problem(f'zkušební příkaz: ao3 = {a}')
+            s.change('/command?test=5'); a = s.js('/live')['testLed']
+            if a != 5: raise Problem(f'zkouška LED 5: {a}')
+            first = None
+            for i in range(3 if s.a.zkouska else 20):
+                c, x = s.http('/', tries=3); x = gzip.decompress(x)
+                if c != 200 or b'</html>' not in x.lower() or first not in (None, x): raise Problem(f'stránka není celá nebo je pokaždé jiná ({c}, {len(x)} B)')
+                first = x
+            c = http.client.HTTPConnection(s.a.ip, s.a.port_web, timeout=8 * s.k); c.request('GET', '/', headers={'Authorization': s.auth}); q = c.getresponse(); q.read(); tag = q.getheader('ETag'); c.close()
+            c, x = s.http('/', tries=3, headers={'If-None-Match': tag})
+            if c != 304 or x: raise Problem(f'uložená stránka se poslala znovu ({c}, {len(x)} B)')
+        finally: s.off()
+        return f'všech 28 výstupů, zkušební příkaz, stránka {len(first)} B vždy stejná'
+    def p_filter(s):
+        """Povolená adresa Miniserveru: cizí příkazy deska odmítne a zapíše"""
+        s.cmd('ao5 11'); time.sleep(s.k); st = s.js('/status'); old, me = st['masterIP'], st['lastCommandIP']
+        try:
+            s.change('/security?masterIP=192.0.2.77'); s.cmd('ao5 99'); time.sleep(s.k); d = s.js('/status')
+            if d['ao'][4] != 11 or d['rejected'] <= st['rejected']: raise Problem(f'cizí adresa: ao5 = {d["ao"][4]}, odmítnuto {d["rejected"] - st["rejected"]}')
+            s.change('/security?masterIP=' + me); s.cmd('ao5 22'); time.sleep(s.k); a = s.js('/live')['ao'][4]
+            if a != 22: raise Problem(f'povolená adresa neprošla: ao5 = {a}')
+            c = s.http('/security?masterIP=nesmysl', own=True, tries=3)[0]
+            if c != 400: raise Problem(f'nesmyslná adresa: odpověď {c} místo 400')
+        finally: s.change('/security?masterIP=' + ('' if old == '0.0.0.0' else old))
+        return 'cizí adresa neprošla, povolená ano'
+    def p_log(s):
+        """Ladicí výpis: každý příkaz jednou, ve správném pořadí a se správným druhem"""
+        n = s.js('/log?since=0')['next']; want = [(0, f'ao6 {i + 1}') for i in range(8)] + [(4, 'ao77 1')]
+        for _, c in want: s.cmd(c); time.sleep(.05 * s.k)
+        time.sleep(.5 * s.k); got = [(r[0], r[4]) for r in s.js(f'/log?since={n}')['rows'] if r[0] in (0, 4)]
+        if got != want: raise Problem(f've výpisu je {got}')
+        return f'{len(want)} příkazů ve správném pořadí'
+    def p_junk(s):
+        """Pokažené příkazy: náhodně změněné znaky, správná adresa desky"""
+        a = s.js('/health'); rnd = random.Random(); n = 0
+        while n < (60 if s.a.zkouska else 3000):
+            s.check_stop(); c = bytearray(rnd.choice((b'led%d rgb %d', b'led%d dim %d', b'led%d blk %d', b'ao%d %d')) % (rnd.randint(0, 20), rnd.choice((0, 5, 255, 256, 65536, 2147483648, 255255255))))
+            for _ in range(rnd.randint(1, 4)):
+                i = rnd.randrange(len(c) + 1); k = rnd.randrange(3)
+                if k == 0: c[i:i] = bytes([rnd.randrange(256)])
+                elif k == 1: c[i:i + 1] = b''
+                else: c[i:i + 1] = bytes([rnd.randrange(256)]) * rnd.choice((1, 1, 60))
+            if b'rst' in c: continue
+            s.udp.sendto(b'rail%d ' % s.a.adresa + bytes(c), (s.a.ip, s.a.port_prikazu)); n += 1; time.sleep(.02 * s.k)
+        h = s.js('/health')
+        if h['restarts'] != a['restarts'] or h['up'] < a['up']: raise Problem(f'deska se restartovala ({h["last"]})')
+        s.off(); time.sleep(s.k); d = s.js('/live')
+        if any(d['ao']) or any(x[:3] != [0, 0, 0] or x[3] or x[4] for x in d['led']): raise Problem('po pokažených příkazech výstupy nejdou vypnout')
+        return f'{n} pokažených příkazů; ' + s.measured(lambda: s.pump(10 / s.k, s.sec(20)) and None)
+    def p_sockets(s):
+        """Víc spojení, než deska umí (4), všechna mlčí. Příkazy musí jít dál a web se potom vrátí"""
+        def f():
+            for _ in range(1 if s.a.zkouska else 5):
+                cs = []
+                for _ in range(30):
+                    c = socket.socket(); c.setblocking(False); c.connect_ex((s.a.ip, s.a.port_web)); cs.append(c)
+                time.sleep(10 * s.k)
+                for c in cs: c.close()
+                t = time.time()
+                if s.back(60) is None: raise Problem('web se po 30 spojeních do minuty nevrátil')
+                late.append((time.time() - t) / s.k)
+        late = []; return s.alone(lambda: s.measured(s.side(f, 20, s.sec(60)))) + f', web zpět nejpozději za {max(late):.0f} s'
+    def p_restart_save(s):
+        """Restart uprostřed ukládání: heslo, interval a firmware musí zůstat, popis smí být starý, nový nebo rozepsaný"""
+        st = s.js('/status'); old, s.cycle = st['desc'], st['cycle']; k = {'starý': 0, 'nový': 0, 'rozepsaný': 0}; was = old
+        try:
+            for i in range(2 if s.a.zkouska else 10):
+                new = f'Preruseni {secrets.token_hex(12)}'; c = random.randrange(20, 50) * 1000; c0 = s.js('/status')['cycle']
+                def before(): s.change(f'/command?oneWireCycle={c}'); s.change('/command?desc=' + urllib.parse.quote(new)); time.sleep(random.uniform(0, .2) * s.k)
+                s.restart('rst', before); d = s.js('/status'); k['nový' if d['desc'] == new else 'starý' if d['desc'] == was else 'rozepsaný'] += 1; was = d['desc']
+                if not d['passwordSet'] or d['cycle'] not in (c, c0): raise Problem(f'po restartu: heslo {d["passwordSet"]}, interval {d["cycle"]} místo {c}')
+        finally: s.change('/command?desc=' + urllib.parse.quote(old)); s.restore()
+        s.p_self(); return 'heslo, interval i firmware v pořádku, popis ' + ', '.join(f'{v}× {n}' for n, v in k.items())
+    def p_calib(s):
+        """Kalibrace 5 V, od .8.1. Skutečnou kalibraci multimetrem nepřepíše"""
+        h = s.js('/health')
+        if 'vccRef' not in h: return 'tahle verze kalibraci nemá'
+        if h['vccRef'] != 1100: return 'deska je zkalibrovaná multimetrem, nechávám ji být'
+        try:
+            want = h['vcc'] - 100; s.change(f'/command?vcc={want}'); time.sleep(s.k); a = s.js('/health'); s.restart('rst'); time.sleep(s.k); b = s.js('/health')
+            if abs(a['vcc'] - want) > 60 or a['vccRef'] == 1100 or b['vccRef'] != a['vccRef'] or abs(b['vcc'] - want) > 60: raise Problem(f'chtěl jsem {want} mV, deska má {a["vcc"]}, po restartu {b["vcc"]} mV')
+            c = s.http('/command?vcc=3000', own=True, tries=3)[0]
+            if c != 400: raise Problem(f'nesmyslná kalibrace: odpověď {c} místo 400')
+        finally: s.change('/command?vcc=0')
+        if s.js('/health')['vccRef'] != 1100: raise Problem('kalibrace nejde zrušit')
+        return f'{h["vcc"]} → {b["vcc"]} mV, platí i po restartu, jde zrušit'
+    def p_random(s):
+        """Náhodný provoz: program si pamatuje, co má být na všech 28 výstupech, a pořád to porovnává s deskou"""
+        seed = secrets.randbits(32); rnd = random.Random(seed); s.rec('nahoda', seed=seed); s.off(); time.sleep(s.k)
+        ao, led, st = [0] * 12, [[0] * 5 for _ in range(16)], {'kontrol': 0, 'z webu': 0, 'pauz': 0, 'hledání': 0, 'intervalů': 0}
+        s.cycle = s.js('/status')['cycle']
+        def one():
+            i, v = rnd.randrange(16), rnd.randrange(256); k = rnd.randrange(4)
+            if k == 0: ao[i % 12] = v; s.cmd(f'ao{i % 12 + 1} {v}')
+            elif k == 1: led[i][3] = v; s.cmd(f'led{i + 1} dim {v}')
+            elif k == 2: led[i][4] = v * 20; s.cmd(f'led{i + 1} blk {v * 20}')
+            else: c = [rnd.randrange(256) for _ in range(3)]; led[i][:3] = c; s.cmd(f'led{i + 1} rgb {c[2]:03d}{c[1]:03d}{c[0]:03d}')
+        def same():
+            for n in range(3):   # poslední příkazy mohou být ještě na cestě
+                time.sleep(.5 * s.k); d = s.js('/live')
+                if d['ao'] == ao and d['led'] == led: st['kontrol'] += 1; return
+            raise Problem(f'výstupy nesedí (náhoda {seed}): ' + ', '.join([f'ao{i + 1} {x} místo {y}' for i, (x, y) in enumerate(zip(d['ao'], ao)) if x != y] + [f'led{i + 1} {x} místo {y}' for i, (x, y) in enumerate(zip(d['led'], led)) if x != y]))
+        def work():
+            stop, stat = threading.Event(), {}; th = [threading.Thread(target=f, args=(stop, stat), daemon=True) for f in [s.browser] * rnd.randint(0, 2) + [s.rude] * rnd.randint(0, 1)]
+            for t in th: t.start()
+            try:
+                end = time.time() + (60 * s.k if s.a.zkouska else 1200)
+                while time.time() < end:
+                    rate, till = rnd.choice((1, 5, 20, 45)) / s.k, time.time() + rnd.uniform(5, 20) * s.k
+                    while time.time() < till: s.check_stop(); one(); time.sleep(1 / rate)
+                    same(); k = rnd.randrange(6)
+                    if k == 0: i, v = rnd.randrange(12), rnd.randrange(256); ao[i] = v; s.change(f'/command?ao={i + 1}&val={v}'); st['z webu'] += 1
+                    elif k == 1:
+                        was = s.js('/live'); s.change('/pause?min=5')
+                        try:
+                            for _ in range(15): one(); time.sleep(.05 * s.k)
+                            time.sleep(.5 * s.k); d = s.js('/live')
+                            if (d['ao'], d['led']) != (was['ao'], was['led']): raise Problem('výstup se během pauzy změnil')
+                        finally: s.change('/pause?min=0')
+                        st['pauz'] += 1
+                    elif k == 2: s.change('/command?scan=1'); st['hledání'] += 1
+                    elif k == 3: s.change(f'/command?oneWireCycle={rnd.choice((5, 10, 30, 60)) * 1000}'); st['intervalů'] += 1
+                    elif k == 4: s.change(f'/command?find={rnd.randrange(2)}')
+                    same()
+            finally:
+                stop.set()
+                for t in th: t.join(15 * s.k)
+            return st
+        try: return s.measured(work)
+        finally: s.change('/command?find=0'); s.restore(); s.off()
+    def tool(s):
+        """Pomocné funkce pro aktualizaci jsou v railduino_test.py"""
+        try: import railduino_test as T
+        except ImportError: raise Problem('vedle programu chybí railduino_test.py')
+        class B(T.Board):   # v simulátoru jde čas pomaleji
+            def http(b, *a, timeout=12, **k): return super().http(*a, timeout=timeout * s.k, **k)
+        return T, B('led', s.a.adresa, s.a.ip, open(s.pwfile).read().strip(), s.a.port_web, s.a.port_prikazu)
+    def p_update(s):
+        T, b = s.tool()
+        try: return s.alone(lambda: s.update(T, b))
+        except T.Fail as e: raise Problem(str(e))
+    def p_cancel(s):
+        """Přerušený přenos firmwaru: zrušení, utržené spojení a restart. Původní firmware se nesmí změnit"""
+        T, b = s.tool()
+        def f():
+            fw = s.files(T, b)[0]; cur = b.info()['fw']; rnd = random.Random()
+            for how in ('zrušení', 'utržené spojení', 'restart'):
+                part = rnd.uniform(.05, .3)
+                def bar(p):
+                    if p >= part: raise Abort()
+                try: raise Problem(f'přenos se neměl dokončit ({T.update(b, fw, bar)})')
+                except Abort: pass
+                if how == 'utržené spojení':
+                    c = socket.create_connection((s.a.ip, s.a.port_web), timeout=8 * s.k); c.sendall(f'POST /update?part={b.info()["received"]} HTTP/1.1\r\nAuthorization: {s.auth}\r\nX-Railduino: 1\r\nContent-Length: 2048\r\n\r\n'.encode() + fw[:700]); time.sleep(.3 * s.k); c.close(); time.sleep(3 * s.k)
+                if how == 'restart': s.restart('rst')
+                elif b.http('POST', '/update?cancel=1', b'', tries=3)[0] != 200: raise Problem(f'{how}: přenos nejde zrušit')
+                i = b.info()
+                if i['fw'] != cur or i['size']: raise Problem(f'{how}: zůstal rozepsaný přenos {i}')
+                s.measured(lambda: s.pump(10 / s.k, s.sec(15)) and None)
+            s.p_self(); return 'zrušení, utržené spojení i restart: firmware zůstal, příkazy jdou dál'
+        try: return s.alone(f)
+        except T.Fail as e: raise Problem(str(e))
+    def crc(s, fw): m = re.search(rb'RAILDUINO-CRC:(.{4})', fw, re.S); return f'{int.from_bytes(m[1], "little"):X}' if m else None
+    def files(s, T, b):
+        """Firmware ze složky. LED.hex musí být přesně ten, který na desce běží"""
+        try: orig, test, alien = (T.load_hex(os.path.join(s.a.aktualizace, n + '.hex')) for n in ('LED', 'LED_zkusebni', 'rele'))
+        except FileNotFoundError as e: raise Problem(f'nic se nenahrálo, chybí soubor {e.filename}')
+        s.p_self(); i, h = b.info(), s.js('/health'); cur = T.marker(i['fw'])[1]
+        ver = lambda m: re.sub(r' \w{3} +\d+ \d{4} [\d:]+$', '', m)   # bez data sestavení, to má zkušební firmware jiné
+        if s.crc(orig) != h['flash'][1] or T.marker(orig) != ('led', cur) or (T.marker(test) or ('', ''))[0] != 'led' or ver(T.marker(test)[1]) != ver(cur) + ' TEST': raise Problem(f'nic se nenahrálo, soubory nejsou k firmwaru na desce ({cur}, {h["flash"][1]})')
+        if i['web'] != 1: raise Problem('nic se nenahrálo, tahle deska aktualizaci přes web neumí')
+        return orig, test, alien
+    def update(s, T, b):
+        """Aktualizace přes web: cizí a poškozený soubor deska odmítne, potom zkušební firmware a zpátky ten původní"""
+        orig, test, alien = s.files(T, b); st = s.js('/status')
+        e = T.update(b, alien[:65536])
+        if not e or 'another module' not in e: raise Problem(f'deska neodmítla firmware pro jinou desku ({e})')
+        e = T.update(b, orig[:20480], crc=1)
+        if not e or 'checksum' not in e: raise Problem(f'deska neodmítla poškozený firmware ({e})')
+        out = []
+        for fw in (test, orig):
+            want = T.marker(fw)[1]; n = [0]; before = s.js('/health')['commands']
+            def bar(p):
+                for _ in range(5): b.cmd(f'ao1 {n[0] % 50}'); n[0] += 1
+                if p >= 1:
+                    time.sleep(1.5 * s.k); got = s.js('/health')['commands'] - before
+                    if got != n[0]: raise Problem(f'během přenosu prošlo {got} příkazů z {n[0]}, firmware se nepřepsal')
+            s.say(f'   nahrávám {want}'); s.expect_restart = time.time(); e = T.update(b, fw, bar); t = s.expect_restart = time.time(); s.since = 0
+            if e: raise Problem(f'{want}: {e}')
+            time.sleep(3 * s.k)
+            while True:
+                try:
+                    if T.marker(b.info()['fw'])[1] == want: break
+                except (OSError, ValueError, http.client.HTTPException, T.Fail): pass
+                if time.time() - t > 180 * s.k: raise Problem(f'{want} se do 3 minut neozval, zkus desku vypnout a zapnout, jinak nahrát přes USB')
+                time.sleep(2)
+            s.expect_restart = time.time(); out.append(f'{(time.time() - t) / s.k:.0f} s'); s.p_self(); x = s.js('/status')
+            if s.js('/health')['flash'][1] != s.crc(fw): raise Problem('na desce je jiný firmware, než se nahrál')
+            if any(x[k] != st[k] for k in ('desc', 'cycle', 'passwordSet', 'modbus')): raise Problem('po aktualizaci se změnilo nastavení')
+            if any(s.js('/live')['ao']): raise Problem('po aktualizaci zůstal zapnutý výstup')
+        r = s.measured(lambda: s.pump(10 / s.k, s.sec(20)) and None)
+        return f'cizí i poškozený soubor odmítla, tam a zpět za {", ".join(out)}, nastavení zůstalo; ' + r
     def sec(s, n): return min(n, 12) if s.a.zkouska else n
 
+    LAST = [('Aktualizace přes web', 'p_update')]   # jen jednou, úplně nakonec
     PARTS = [('Web zavřený, 10 příkazů/s', 'p_closed'), ('Web otevřený, 10 příkazů/s', 'p_open'), ('Tři otevřené stránky', 'p_two'), ('Prázdná a rozbitá spojení', 'p_rude'), ('Rychlost provedení', 'p_lag'),
-             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Různý interval čidel', 'p_cycle'), ('Maximum desky', 'p_max'), ('Všechno naráz', 'p_storm'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Rozmítání napětí', 'p_sweep'), ('Scéna všech výstupů', 'p_scene'), ('Nesmyslné příkazy', 'p_garbage'), ('Přihlašování', 'p_login'), ('Klid', 'p_quiet'), ('Restart po síti', 'p_restart'), ('Restart v provozu', 'p_restart_load'), ('Modbus TCP', 'p_modbus')]
+             ('Nárazy 50 až 400 příkazů/s', 'p_burst'), ('Různý interval čidel', 'p_cycle'), ('Maximum desky', 'p_max'), ('Všechno naráz', 'p_storm'), ('Pozastavení Miniserveru', 'p_pause'), ('Najít desku', 'p_find'), ('Rozmítání napětí', 'p_sweep'), ('Scéna všech výstupů', 'p_scene'), ('Nesmyslné příkazy', 'p_garbage'), ('Přihlašování', 'p_login'), ('Ukládání nastavení a hesla', 'p_store'), ('Hledání čidel', 'p_scan'), ('Klid', 'p_quiet'), ('Kontrola firmwaru a napětí', 'p_self'), ('Každý výstup zvlášť', 'p_outputs'), ('Ovládání z webu', 'p_web'), ('Povolená adresa', 'p_filter'), ('Ladicí výpis', 'p_log'), ('Pokažené příkazy', 'p_junk'), ('Moc spojení najednou', 'p_sockets'), ('Náhodný provoz', 'p_random'), ('Restart při ukládání', 'p_restart_save'), ('Kalibrace 5 V', 'p_calib'), ('Přerušená aktualizace', 'p_cancel'), ('Restart po síti', 'p_restart'), ('Restart v provozu', 'p_restart_load'), ('Modbus TCP', 'p_modbus')]
 
     def part(s, name, f):
         s.check_stop(); s.say(f'── {name}'); t = time.time(); ev = len(s.events)
         try:
-            s.guard(); note = getattr(s, f)(); ok = True; s.watch(); new = [e for _, e in s.events[ev:] if re.search('gateway|re-init|unexpected|failed', e)]
+            odd = len(s.odd); s.guard(); note = getattr(s, f)(); ok = True; s.watch(); new = ['nesmyslná teplota ' + x for x in s.odd[odd:]] + [e for _, e in s.events[ev:] if re.search(ALERT, e)]
             if new: ok = False; note += ' | událost: ' + ', '.join(new)
         except (Problem, OSError, http.client.HTTPException, ValueError, KeyError, IndexError) as e:
             ok, note = False, str(e) or type(e).__name__
@@ -421,7 +715,7 @@ class Night:
 
     def summary(s, done=''):
         L = ['# Noční zkouška LED desky', '', f'Začátek {time.strftime("%d.%m.%Y %H:%M", time.localtime(s.t0))}, běží {(time.time() - s.t0) / 3600:.1f} h. ' + (done or 'Zkouška ještě běží.'), '', '| Část | V pořádku | Poslední výsledek |', '| :--- | :--- | :--- |']
-        for n, _ in s.PARTS:
+        for n, _ in s.PARTS + s.LAST:
             r = [x for x in s.results if x[0] == n]
             if r: L.append(f'| {n} | {sum(x[1] for x in r)}/{len(r)} | {r[-1][2].replace("|", "/")} |')
         bad = [x for x in s.results if not x[1]]; L += ['', f'## Chyby: {len(bad)}', ''] + [f'- {time.strftime("%H:%M:%S", time.localtime(x[3]))} {x[0]}: {x[2]}' for x in bad[-50:]]
@@ -440,12 +734,19 @@ class Night:
         try:
             d = s.guard(); s.say(f'Deska rail{d["addr"]}, {d["ver"]}, {d["ip"]}'); s.password(); s.off(); threading.Thread(target=s.collect, daemon=True).start(); n = 0
             while True:
-                for name, f in s.PARTS:
-                    if f == 'p_modbus' and (s.a.bez_modbus or n % 4): continue
+                parts = list(s.PARTS)
+                if n: random.shuffle(parts)   # první kolo v pevném pořadí, další náhodně
+                for name, f in parts:
+                    if f == 'p_cancel' and not s.a.aktualizace: continue
+                    if s.a.jen and not re.search(s.a.jen, name): continue
+                    if f == 'p_modbus' and (s.a.bez_modbus or n % 2): continue
                     if time.time() > s.end and not s.a.zkouska: break
                     s.part(name, f)
                 n += 1
                 if s.a.zkouska or time.time() > s.end: break
+            for _ in range((1 if s.a.zkouska else s.a.kolikrat) if s.a.aktualizace else 0):
+                s.part(*s.LAST[0])
+                if not s.results[-1][1]: break   # po nepovedené aktualizaci už nic nezkoušet
         except Stop as e: why = str(e) or 'Zkouška byla zastavená předem.'; s.say(why)
         except (Problem, OSError, http.client.HTTPException, ValueError) as e: why = f'Zkouška skončila chybou: {e}'; s.say(why)
         finally:
@@ -462,6 +763,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--ip', required=True); p.add_argument('--adresa', type=int, default=15); p.add_argument('--hodiny', type=float, default=8); p.add_argument('--slozka', default='vysledky')
     p.add_argument('--zkouska', action='store_true'); p.add_argument('--bez-modbus', action='store_true', help='nezapínat Modbus TCP')
+    p.add_argument('--aktualizace', metavar='SLOŽKA', help='nakonec aktualizace přes web, složka se soubory .hex'); p.add_argument('--kolikrat', type=int, default=3, help='kolikrát aktualizaci zopakovat'); p.add_argument('--jen', metavar='VÝRAZ', help='jen části, jejichž název odpovídá')
     for n, d in (('web', 80), ('prikazu', 44444), ('zprav', 55555), ('modbus', 502)): p.add_argument(f'--port-{n}', type=int, default=d)
     p.add_argument('--reg-ao', type=int, default=90, help=argparse.SUPPRESS); p.add_argument('--pomalu', type=float, default=1, help=argparse.SUPPRESS); p.add_argument('--simulator', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()

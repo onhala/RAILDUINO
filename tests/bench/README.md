@@ -66,9 +66,9 @@ Navíc proti rychlému testu:
 
 `python3 railduino_test.py noc` běží 8 hodin (`--hodiny 12` změní délku). Každou minutu zapíše stav desky do `zaznam_….jsonl`.
 
-## Noc bez obsluhy, LED deska od 22122026.7
+## Noc bez obsluhy, LED deska od 22122026.8
 
-`python3 noc_led.py --ip ADRESA_DESKY --zkouska` projde všechno za pár minut, bez `--zkouska` běží 8 hodin (`--hodiny`). Je to jediný soubor, dá se zkopírovat na server ve stejné síti a počítač vypnout. Desku pozná podle adresy na DIP (14 nebo 15) a firmwaru, jinou odmítne.
+`python3 noc_led.py --ip ADRESA_DESKY --zkouska` projde všechno za pár minut, bez `--zkouska` běží 8 hodin (`--hodiny`). První kolo jde v pevném pořadí, další v náhodném. Bez aktualizace stačí jediný soubor, dá se zkopírovat na server ve stejné síti a počítač vypnout. Desku pozná podle adresy na DIP (14 nebo 15) a firmwaru, jinou odmítne.
 
 Střídá zavřený a otevřený web, rozbitá spojení, nárazy příkazů, pauzu, rozmítání, restart, Modbus TCP a klid. Zátěž má tyto části:
 
@@ -77,6 +77,16 @@ Střídá zavřený a otevřený web, rozbitá spojení, nárazy příkazů, pau
 - **Všechno naráz:** 10 minut 50 příkazů/s, každé 2 s scéna na všechny výstupy, čidla po 5 s, tři otevřené stránky a dva nezdvořilí klienti. Povolená ztráta je 1 %.
 - **Přihlašování:** špatná hesla pořád dokola a k tomu příkazy. Ověření hesla nesmí příkazy zdržet a po pěti pokusech se přihlášení musí zamknout.
 - **Scéna všech výstupů:** 28 příkazů najednou bez mezer, 40krát, stav se porovná výstup po výstupu.
+- **Ukládání nastavení a hesla:** za provozu mění popis, interval čidel a heslo, po restartu musí všechno platit. Popis a interval potom vrátí, nové heslo zůstane v souboru `heslo`.
+- **Hledání čidel:** opakované hledání za provozu, seznam čidel ani jejich pořadí se nesmí změnit.
+- **Kontrola firmwaru a napětí:** kontrolní součet firmwaru a nejnižší naměřené 5 V.
+- **Každý výstup zvlášť, Ovládání z webu:** všech 28 výstupů, všechny druhy příkazů, i krajní a příliš velké hodnoty.
+- **Náhodný provoz:** 20 minut náhodných příkazů, pauz, hledání čidel a změn z webu. Program si pamatuje, co má být na každém výstupu, a porovnává to s deskou.
+- **Pokažené příkazy, Moc spojení najednou:** 3000 náhodně změněných příkazů a 30 mlčících spojení najednou.
+- **Povolená adresa, Ladicí výpis, Kalibrace 5 V:** kalibraci zkouší od `.8.1` a jen na desce, která ještě není zkalibrovaná multimetrem.
+- **Restart při ukládání:** 10 restartů uprostřed zápisu, heslo, interval a firmware musí zůstat.
+- **Přerušená aktualizace:** zrušený přenos, utržené spojení a restart v půlce přenosu, jen s volbou `--aktualizace`.
+- **Aktualizace přes web:** jen s volbou `--aktualizace firmware`, úplně nakonec, třikrát (`--kolikrat`). Deska musí odmítnout cizí a poškozený soubor, potom se nahraje zkušební firmware a zpátky ten původní. Vedle programu musí být `railduino_test.py` a složka s `LED.hex`, `LED_zkusebni.hex` a `rele.hex` přesně k firmwaru, který na desce běží, jinak se nic nenahraje. Když se aktualizace nepovede, může deska čekat na nahrání přes USB.
 - **Restart v provozu:** v náhodném okamžiku, když běží příkazy, dvě stránky a nezdvořilý klient.
 
 Původní interval čidel se na konci vrátí.
