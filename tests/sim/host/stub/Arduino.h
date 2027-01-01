@@ -68,6 +68,7 @@ inline void delayMicroseconds(int){}
 #define lowByte(w) ((uint8_t)((w)&0xff))
 #define highByte(w) ((uint8_t)((w)>>8))
 #define isDigit isdigit
+inline bool isHexadecimalDigit(int c) { return isxdigit(c); }
 template<class A,class B>inline auto min(A a,B b)->decltype(a+b){return a<b?a:b;}
 template<class A,class B>inline auto max(A a,B b)->decltype(a+b){return a>b?a:b;}
 

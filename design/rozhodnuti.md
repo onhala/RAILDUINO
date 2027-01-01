@@ -19,6 +19,13 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
   - Stará záložka Ladění na pozadí mohla po změně hesla zamykat přihlášení všem.
   - Nečekaný restart by se po 49,7 dnech hlásil znovu.
   - Drobnosti: karta bez nového pokusu po výpadku, 401 místo 429 na konci zámku, odpočet Najít desku při aktualizaci, neplatné číslo v kalibraci ji smazalo.
+- **Zkoušky v simulátoru (1. 1. 2027):**
+  - Celá rozšířená noc 32/32, web zdržel nejvýš 11 ms. Všechny scénáře a poruchy v pořádku.
+  - Výpadek proudu při aktualizaci: 59 pokusů, 0 nových chyb. Ve 4 byla přerušená nultá stránka, což je známé omezení: deska pak může potřebovat nahrání kabelem.
+  - Dlouhý běh se zrychleným časem a přetečením `millis()` bez chyby na obou deskách.
+  - Náhodné vstupy: osm různých sad po 40 000 krocích na každé desce. Firmware se kvůli nim neměnil, opravily se tři chyby v samotném testu: chybějící `isHexadecimalDigit`, název hlavičky porovnávaný podle velikosti písmen a změna výstupů na konci pozastavení, kterou test přičítal právě zpracovanému dotazu.
+  - **Noc zkouší i novinky z `.8.2`:** nová část Stavová zpráva (každou minutu i při provozu, shoda s `/health`, pozastavení se hlásí a odvolá), v části Přihlašování se ověřuje, že dotaz stránky neotevře přihlašovací okno, a v části Přerušená aktualizace hlášení kontrolky. Na starší verzi se tyto zkoušky přeskočí.
+  - **Co noc na stole nevyzkouší:** zkrat a odpojení čidla, chybějící 24 V a změnu DIP. Ověřuje je jen simulátor, na desce až testovací stav s UniPi.
 - **Do `.8.2` nepatří:** posouzení UX celého webu, převod reléové desky a testovací stav s UniPi. Jsou to samostatné úkoly.
 
 ### Na stůl jde `.8.1` místo dokončení noci s `.8`

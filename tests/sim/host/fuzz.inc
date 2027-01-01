@@ -68,8 +68,8 @@ int main(int c,char**v){long N=atol(v[1]);rs+=atol(v[2])*7919;memset(g_ee,0xff,4
      if(m)r=mut(r);if(r.find(b64("admin:"+pw))!=S::npos)continue;
      g_in.clear();go(3);bool pz=debug.paused();S a=state();long rr=nReset;S o=http(r);nReq++;if((!pz||debug.paused())&&state()!=a||nReset!=rr){printf("pause %d>%d gin %zu\n",pz,debug.paused(),g_in.size());for(auto&h:hist)printf("H %s\n",h.substr(0,150).c_str());printf("CHANGED WITHOUT PASSWORD step %ld resets %ld: %s\n-> %s\n",i,nReset-rr,r.substr(0,60).c_str(),o.substr(0,60).c_str());S b=state();for(size_t q=0;q<a.size();q++)if(a[q]!=b[q])printf("%zu: %d>%d\n",q,(uint8_t)a[q],(uint8_t)b[q]);return 2;}
      if(o.size()>12&&o.substr(9,3)!="401"&&o.substr(9,3)!="429"&&o.find("before the login.")==S::npos){printf("ANSWER WITHOUT PASSWORD: %s\n%s\n",r.c_str(),o.substr(0,200).c_str());return 2;}
-   }else{ if(m)r=mut(r);bool has=r.find("X-Railduino")!=S::npos;g_in.clear();go(3);S a=state();long rr=nReset;S o=http(r);nReq++;if(o.substr(0,12)=="HTTP/1.1 200")nOk++;
-     bool chg=state()!=a||nReset!=rr;nChanged+=chg;if(chg&&!has){printf("CHANGED WITHOUT HEADER: %s\n",r.c_str());return 2;}
+   }else{ if(m)r=mut(r);S rl=r;for(char&c:rl)c=tolower((unsigned char)c);bool has=rl.find("x-railduino")!=S::npos; /* header names are case-insensitive */g_in.clear();go(3);bool pz=debug.paused();S a=state();long rr=nReset;S o=http(r);nReq++;if(o.substr(0,12)=="HTTP/1.1 200")nOk++;
+     bool chg=state()!=a||nReset!=rr;nChanged+=chg;if(chg&&!has&&(!pz||debug.paused()||nReset!=rr)){ /* the end of a pause carries out the waiting commands */ printf("CHANGED WITHOUT HEADER: %s\n",r.c_str());return 2;}
      if(p=="/status"&&!m&&o.substr(0,12)=="HTTP/1.1 200"&&getenv("JSON")&&!R(20))std::cout<<"J|"<<o.substr(o.find("{"))<<"\n";}
    // the password may have been changed by a valid request
    if(http("GET /health HTTP/1.1\r\n"+good+"\r\n").substr(9,3)=="401"){memset(g_ee+3000,0xff,64);security.begin(3000);http("GET /password HTTP/1.1\r\nX-Railduino: 1\r\nX-New: "+b64(pw)+"\r\n\r\n");}
