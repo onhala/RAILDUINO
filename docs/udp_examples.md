@@ -86,6 +86,9 @@
 	![](media/lox_udp_1wire_DS18B20.png)
 	</figure>
 	
+!!! info "LED module"
+	The LED module adds the number of the bus: use "rail1 1w1 ..." or "rail1 1w2 ..." instead of "rail1 1w ...".
+
 !!! example "Example of command recognition settings for measurement of **temperature (sensor DS2438)**"
 	Insert new **Virtual UDP input command** with the command recognition "rail1 1w 264119210200001c \v" (serial number of 1wire sensor)"
 	<figure markdown="span">
@@ -104,3 +107,25 @@
 	![](media/lox_udp_1wire_DS2438_Vcurr.png)
 	</figure>
 
+## Status message example (LED module)
+
+The meaning of all values is in [UDP settings](udp.md#status-message-led-module). The LED module sends the message since firmware 22122026.8.2.
+
+!!! warning "UDP virtual input settings"
+	Please make sure that "Use as digital input" checkbox is UNCHECKED in the UDP virtual input settings!
+
+!!! example "Example of command recognition settings for the **status message** (Railduino address 15)"
+	Insert a new **Virtual UDP input command** for every value you need:
+
+	| Value | Command recognition |
+	|---|---|
+	| fault | `rail15 st \v` |
+	| faulty sensors | `rail15 st \# \v` |
+	| 5 V supply in mV | `rail15 st \# \# \v` |
+	| uptime in s | `rail15 st \# \# \# \v` |
+	| restarts | `rail15 st \# \# \# \# \v` |
+
+!!! tip "What to watch"
+	- **Fault** is not 0 - the module has a problem, the value says which one  
+	- **Uptime** has not changed for 3 minutes - the module is off or disconnected, the message normally comes every minute  
+	- **Restarts** has grown and nobody restarted or updated the module - look at the debug page of its [webserver](webserver.md)  

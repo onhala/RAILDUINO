@@ -10,7 +10,7 @@
 | `LIBS/RailduinoUpdate` | aktualizace firmwaru přes web |
 | `LIBS/ethernet`, `LIBS/MgsModbus`, `LIBS/DS2438` | převzaté knihovny s opravami, nepoužívej místo nich verze ze správce knihoven |
 
-Testy a simulátor jsou ve složce `tests` (samostatný pull request).
+Testy a simulátor jsou ve složce [`tests`](../tests/README.md).
 
 ## Překlad
 
@@ -21,15 +21,15 @@ Do první instalace se firmware nahrává přes USB (`avrdude -c wiring -b 11520
 ## Stránka LED desky
 
 - Po změně čehokoli ve složce `web` spusť `python3 FW/web/build.py`. Vytvoří `LIBS/RailduinoPanel/panel_page.h` (komprimovaná stránka a její ETag). Zastaralý soubor odhalí `tests/sim/run.py build`.
-- **Bez desky:** `python3 FW/web/preview.py` a otevři `http://127.0.0.1:8099`. Adresa `/mode?off` (nebo `busy`, `login`, `restart`, `many`, `ok`) přepne, jak se náhradní deska chová.
+- **Bez desky:** `python3 FW/web/preview.py` a otevři `http://127.0.0.1:8099`. Adresa `/mode?off` (nebo `busy`, `login`, `restart`, `many`, `ok` …) přepne, jak se náhradní deska chová. Všechny režimy jsou vypsané na začátku `preview.py`.
 - **Nový jazyk:** zkopíruj `lang/en.json` a přelož texty vpravo. Sám přibude do výběru, chybějící text nahradí angličtina. Jen některé jazyky: `build.py cs en`.
 - Odpovědi desky mají v hlavičce `X-Code` kód, větu k němu má stránka v textech `c_…`.
 - Síťový čip W5100 má 4 spojení: 2 pro příkazy a zprávy, 2 pro web. Se zapnutým Modbus TCP má web i Modbus po jednom.
-- Jeden krok webu trvá na desce nejvýš asi 9 ms, výjimkou je ověření hesla (asi 50 ms při prvním přihlášení po startu).
+- Jeden krok webu trvá na desce nejvýš asi 12 ms, výjimkou je ověření hesla (asi 50 ms při prvním přihlášení po startu).
 
 ## Kontrolky a napájení LED desky
 
-Od 22122026.6. Stejný přehled je na webu v Nastavení, zvýrazněný je řádek, který právě platí.
+Od 22122026.6. Stejný přehled je na webu v Nastavení. Řádek, který právě platí, je zvýrazněný, od 22122026.8.4 má i štítek „teď“ a kontrolky jsou vedle sebe jako na desce (modrá vlevo, zelená vpravo).
 
 | Modrá kontrolka | Význam |
 |---|---|
@@ -38,7 +38,7 @@ Od 22122026.6. Stejný přehled je na webu v Nastavení, zvýrazněný je řáde
 | 2 bliknutí | router nepřidělil adresu, deska to zkouší dál |
 | 3 bliknutí | router neodpovídá |
 | 4 bliknutí | síť funguje, ale od startu nepřišel žádný příkaz (od 22122026.8) |
-| 5 bliknutí | závada čidla, sběrnice 1-Wire nebo 24 V, podrobnosti na webu (od 22122026.8) |
+| 5 bliknutí | závada čidla, sběrnice 1-Wire nebo 24 V, nízké napětí 5 V nebo poškozený firmware, podrobnosti na webu (od 22122026.8) |
 | pomalu svítí a zhasíná | Miniserver je pozastavený |
 | střídá se se zelenou | Najít desku 30 s, po 5 stiscích resetu rychleji 3 s |
 | nesvítí, bliká jen zelená | nahrává se nebo instaluje nová verze přes web, nevypínat (od 22122026.8.2 už od začátku nahrávání) |
@@ -114,12 +114,13 @@ LED deska od 22122026.8.
 ## Než změníš firmware
 
 - **Zvedni verzi** (`FW_VERSION`, u LED `fwVer`). Podle ní stránka `/update` pozná, že nový firmware běží. Verze nesmí obsahovat středník.
-- **Velikost:** firmware smí mít nejvýš 121 856 B, jinak nepůjde nahrát přes web. LED verzi zbývá asi 14 kB, reléové asi 0,6 kB.
+- **Velikost:** firmware smí mít nejvýš 121 856 B, jinak nepůjde nahrát přes web. LED verzi zbývá asi 14 kB, reléové necelých 0,5 kB.
 - **Texty stránek** (`PROGMEM`) musí ležet v prvních 64 kB flash.
 - **Obsluha `WDT_vect`** v `RailduinoUpdate.cpp` a soubor `layout.h` se nesmí změnit. Používá je i kopírka ze staršího firmwaru.
 - **Odpověď po síti nikdy neposílej přes `EthernetClient::write()`** v hlavní smyčce. U klienta, který data nečte, čeká bez konce a desku restartuje hlídač. Vzor je `sendReply()` v `MgsModbus.cpp`. Výsledek bezpečnostní kontroly je v [../design/bezpecnostni-kontrola.md](../design/bezpecnostni-kontrola.md).
 - Příkaz se vykonává na jednom místě, ve funkci `executeCommand`. Mění jen registry `Mb.MbData`, výstupy se nastaví v dalším průchodu `loop()`.
 - LED deska ověřuje heslo po krocích asi 3 ms, přihlášení k webu proto nezdrží příkazy a samo trvá asi 0,4 s. Jen uložení nového hesla ji zdrží asi o 0,25 s.
+- **Zápis do EEPROM trvá 3,4 ms na bajt.** Víc bajtů najednou zdrží web i příkazy, proto se interval čidel od 22122026.8.4 ukládá po jednom bajtu v průchodu (`saveCycleByte()`). Před restartem se zbytek dopíše ve `finishCycle()`.
 - RAM je málo. Zprávy čidel se skládají rovnou do odesílacího bufferu, skládání přes `String` bralo přes 400 B.
 - Program nesmí nikde čekat déle než pár sekund. Watchdog desku po 8 s restartuje.
 
@@ -129,6 +130,7 @@ LED deska od 22122026.8.
 |---|---|
 | reléová 0–2987 | nastavení a názvy (konstanty `EEPROM_…` ve skice) |
 | LED 1, 10–13, 91, 200–1347 | Modbus TCP, interval 1-Wire, popis, názvy |
+| LED 3060–3063 | kalibrace měření 5 V, základní nastavení ji nemaže |
 | 3000–3051 | heslo (solený SHA-256) a IP Miniserveru, na obou deskách |
 
 ## Jak funguje aktualizace přes web
@@ -153,7 +155,7 @@ Do flash ATmega2560 smí zapisovat jen kód v zavaděči. Původní zavaděč Ar
 
 **Podmínky a omezení**
 
-- **Zamčený zavaděč z roku 2013** (`Compiled on Mar 7 2013`, zámek `0xCF`, běžný u továrních desek) nedovolí přerušení. Podporuje ho verze od 22122026.8, viz `boot2013.h`: zavaděč po zápisu sám skočí na adresu 0 a začátek firmwaru pozná návrat podle `GPIOR2`. Jedna stránka zdrží desku o 61 ms. Ověřeno v simulátoru, **na skutečné desce zatím ne**. Starší firmware to neumí, na takové desce v něm `/update` nespouštěj.
+- **Zamčený zavaděč z roku 2013** (`Compiled on Mar 7 2013`, zámek `0xCF`, běžný u továrních desek) nedovolí přerušení. Podporuje ho verze od 22122026.8, viz `boot2013.h`: zavaděč po zápisu sám skočí na adresu 0 a začátek firmwaru pozná návrat podle `GPIOR2`. Jedna stránka zdrží desku o 61 ms. Ověřeno v simulátoru i na desce na stole, tam i zpět a jednou s výpadkem napájení, viz [zkouška na stole](../design/zkouska-aktualizace-pres-web.md). Starší firmware to neumí, na takové desce v něm `/update` nespouštěj.
 - Zamčený zavaděč firmware přečíst nemůže, předpokládá verzi z roku 2013 a pozná omyl podle zkušebního zápisu na volnou stránku. Čitelný zavaděč ověří předem, zná dvě verze `stk500boot_v2_mega2560`.
 - Výpadek proudu ve špatné chvíli desku zastaví, viz tabulka níž.
 - Při nízkém napětí procesoru (pod 4,5 V) deska aktualizaci odmítne. Náhlému výpadku během instalace to nezabrání.
@@ -180,6 +182,6 @@ Po změně `copier.c` nebo `layout.h` spusť `LIBS/RailduinoUpdate/copier/build.
 - RS485 je jedna linka pro oba směry. Příkaz, který přijde ve chvíli, kdy deska sama posílá hodnotu čidla, se ztratí.
 - Když neodpovídá DHCP, čeká deska při obnově adresy až 4 s, nejvýš jednou za minutu. Příkazy se opozdí.
 - LED deska čte nejvýš 10 čidel na každé ze dvou sběrnic 1-Wire.
-- Vstupní napětí ani odběr deska měřit neumí. Údaj o 5 V procesoru je s nepřesností asi 10 %, vypovídá hlavně o poklesu.
+- Vstupní napětí ani odběr deska měřit neumí. Údaj o 5 V procesoru je bez kalibrace s nepřesností asi 10 %, vypovídá hlavně o poklesu.
 - Čtení jednoho čidla DS2438 zdrží program asi o 150 ms.
 - Pravidelné obnovení stavu výstupů z Loxone nezahrnuje vypnutí. Příkaz, který se ztratí v síti, deska sama nepozná.
