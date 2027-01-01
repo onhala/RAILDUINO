@@ -21,9 +21,16 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
   - **Při úpravě pohlídat:** po zrušené nebo nedokončené aktualizaci se kontrolky musí vrátit k běžnému stavu.
 - **Co dál:** napodobit to v prohlížeči se stránkou otevřenou před změnou hesla. Návrh opravy: na dotazy stránky (hlavička `X-Railduino`) deska pošle 401 bez `WWW-Authenticate`, okno tak nevyskočí, a stránka sama nabídne přihlášení tlačítkem a přestane se do té doby ptát.
 
+### Noc s `.8.1`, stav po 4,5 h
+- **Bez pádu** a bez nečekaného restartu, při běžném provozu beze ztráty příkazu.
+- **Proti `.7`:** beze ztráty 250 příkazů/s místo 200, nejvíc asi 330/s místo 247, volná paměť nejméně 1331 B místo 477 B, provedení příkazu 61 ms místo 68 ms.
+- **Horší než `.7`:** jen zdržení webu, viz níže.
+- **Pád simulované desky při přerušené aktualizaci nebyl chybou firmwaru.** Simulátor neuměl říct, jaký zavaděč deska má, a firmware použil postup pro jiný. Noc v simulátoru teď běží se zavaděčem z roku 2013 a zámkem 0xCF, jako deska na stole.
+
 ### Limit 12 ms pro web se nezvedá
 - **Proč:** `.8` ho překročila ve čtyřech částech (13–19 ms, nejvíc Přihlašování), `.7` měla nejvýš 12 ms. Příčina není známá.
 - **Na `.8.1` je to stejné:** Přihlašování 19 ms, rozbitá spojení a Všechno naráz 13 ms. Simulátor to napodobí (18 a 13 ms), takže se oprava dá zkoušet bez desky.
+- **Potvrdila to noc s `.8.1`** (prvních 4,5 h, šest kol): Přihlašování 19–20 ms, rozbitá spojení a Všechno naráz 13 ms, pokaždé stejně. Celá noc s `.7` byla ve všech třech pod limitem (10–11 ms), takže zhoršení přišlo s `.8`. Příkazy to nezdrželo, v těchto částech se žádný neztratil.
 - **Pravděpodobná příčina u přihlašování:** poslední krok ověření hesla (asi 3 ms) a celá dlouhá odpověď na špatné heslo běží v jednom průchodu programu (`Panel::loop()`, stav `LOGIN`).
 - **Co dál:** rozdělit to na dva průchody, odpověď posílat po částech a ověřit v simulátoru. Příčina 13 ms u rozbitých spojení je zatím neznámá.
 
