@@ -8,12 +8,15 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 - **Proč:** k vydání je určená `.8.1`. Noc na ní řekne víc než srovnání `.8` s `.7`.
 - **Stav:** noc s `.8` byla zastavená po 54 minutách, v prvním kole. Prošlo 15 z 19 částí, bez pádu a bez ztráty příkazu při běžné zátěži.
 - **Jak:** aktualizaci přes web dělá majitel ručně, aby si ji vyzkoušel jako uživatel. Poznámky k ní patří sem.
-- **Test:** první noc s `.8.1` běží s původním skriptem, rozšířený ještě není celý ověřený v simulátoru.
+- **Test:** první noc s `.8.1` začala 1. 1. v 1:31 na 8 hodin, běží s původním skriptem, rozšířený ještě není celý ověřený v simulátoru.
 
 ### Poznámky z ruční aktualizace na `.8.1`
 - **Staré heslo přestalo platit** po obnovení výchozího nastavení a přihlašovací okno neřekne proč.
 - **Přihlášení se opakovalo:** po zadání správného hesla byla stránka načtená, ale okno vyskakovalo dál a povolilo až po několika pokusech. Web nebyl otevřený nikde jinde. Pravděpodobná příčina podle kódu, zatím nenapodobená: stránka se na pozadí ptá na stav a na 401 prohlížeč otevře přihlašovací okno. `send()` v `app.js` ale dotaz po 5 s zruší, takže rozepsané přihlášení propadne a další dotaz otevře okno znovu. Každý dotaz se starým heslem se navíc počítá jako špatný pokus, po pěti se přihlášení na 30 s zamkne.
-- **Kontrolky během nahrávání nic neukazují.** Majiteli to chybí. Dnes bliká zelená až při samotném přepisování, asi 20 s na konci, a legenda o tom je schovaná na jiné stránce. Návrh pro další verzi: už od začátku nahrávání blikají obě kontrolky společně jednou za sekundu, při přepisování dál jen zelená, a stránka Aktualizace to rovnou vysvětlí. Čeká na schválení.
+- **Aktualizace proběhla na první pokus.** Po ní sedí verze i kontrolní součet, heslo a nastavení zůstaly.
+- **Kontrolky během nahrávání nic neukazují.** Dnes bliká jen zelená při samotném přepisování, asi 20 s na konci, a legenda je schovaná na jiné stránce.
+  - **Rozhodnuto:** aktualizace firmwaru musí mít vlastní, naprosto jednoznačný signál, který neznamená nic jiného. Platí od začátku nahrávání až do restartu a stránka Aktualizace ho vysvětlí.
+  - **Zbývá navrhnout** přesný vzor. Obsazené jsou: střídání obou (Najít desku), rychlé blikání obou (výchozí nastavení), pomalé blikání modré (pauza) a 1 až 5 bliknutí modré (stav). Ověřit, které kontrolky jde ovládat i během přepisování.
 - **Co dál:** napodobit to v prohlížeči se stránkou otevřenou před změnou hesla. Návrh opravy: na dotazy stránky (hlavička `X-Railduino`) deska pošle 401 bez `WWW-Authenticate`, okno tak nevyskočí, a stránka sama nabídne přihlášení tlačítkem a přestane se do té doby ptát.
 
 ### Limit 12 ms pro web se nezvedá
