@@ -1,0 +1,34 @@
+# Rozhodnutí
+
+Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou v odkazovaných dokumentech.
+
+## 1. 1. 2027
+
+### Na stůl jde `.8.1` místo dokončení noci s `.8`
+- **Proč:** k vydání je určená `.8.1`. Noc na ní řekne víc než srovnání `.8` s `.7`.
+- **Stav:** noc s `.8` byla zastavená po 54 minutách, v prvním kole. Prošlo 15 z 19 částí, bez pádu a bez ztráty příkazu při běžné zátěži.
+- **Jak:** aktualizaci přes web dělá majitel ručně, aby si ji vyzkoušel jako uživatel. Poznámky k ní patří sem.
+- **Test:** první noc s `.8.1` běží s původním skriptem, rozšířený ještě není celý ověřený v simulátoru.
+
+### Limit 12 ms pro web se nezvedá
+- **Proč:** `.8` ho překročila ve čtyřech částech (13–19 ms, nejvíc Přihlašování), `.7` měla nejvýš 12 ms. Příčina není známá.
+- **Co dál:** změřit totéž na `.8.1` a najít příčinu, teprve potom rozhodnout.
+
+### Noční test se rozšíří co nejvíc
+- **Proč:** deska na stole se má využít naplno, to je samostatný cíl.
+- **Co přibylo:** každý výstup zvlášť, ovládání z webu, ukládání nastavení a hesla, povolená adresa, náhodný provoz, restart při ukládání, kalibrace 5 V, přerušená a opakovaná aktualizace. Popis je v `tests/bench/README.md`.
+- **Podmínka:** na desku jde až po celém průchodu simulátorem.
+
+### Testovací stav s UniPi
+- **Co:** Raspberry Pi s deskou UniPi bude natrvalo dělat testované desce okolí: výpadky 24 V, podpětí, RS485, skutečné měření výstupů a později vstupy reléové desky.
+- **Proč:** noční test vidí jen to, co si deska myslí. UniPi změří, co opravdu udělala.
+- **Zamítnuto:** spínání zdroje Wi-Fi zásuvkou (jen dlouhé výpadky, závislé na Wi-Fi) a RS232 modul do 15pinového konektoru zdroje (jiné úrovně napětí).
+- **Stav:** čeká, až se UniPi najde. Kartu v Raspberry je možné celou smazat. Plán je ve větvi `local/hil-unipi`, soubor `design/testovaci-stav-unipi.md`.
+
+## 31. 12. 2026
+
+### Reléové desky převezmou vše z LED verze
+- **Co:** společný firmware a stejný web, žádné jiné rozhraní. Nejdřív zkouška na stole, teprve potom desky v provozu.
+
+### Stavová zpráva přijde ve verzi `.9`
+- **Proč:** o problémech za běhu se má dát dozvědět bez otevírání webu. Do `.8.1` se už nepřidává.
