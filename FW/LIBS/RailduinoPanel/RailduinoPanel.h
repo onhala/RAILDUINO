@@ -73,6 +73,7 @@ class Panel : public Print {
     uint16_t since[PANEL_SOCKETS];     // time of the last change of the socket
     byte kind[PANEL_SOCKETS];
 
+    static bool refusal(Panel& out, unsigned int n); // the rest of the reply to a wrong password
     void scan();
     void take(uint8_t s);
     void drop();

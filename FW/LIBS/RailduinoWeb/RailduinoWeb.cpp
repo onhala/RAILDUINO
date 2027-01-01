@@ -321,6 +321,7 @@ void WebSecurity::beginRequest(RequestLine& l, String& request) {
   authHeader[0] = oldHeader[0] = newHeader[0] = 0;
   ownPage = false;
   samePage = false;
+  refused = 0;
   request = "";
 }
 
@@ -364,6 +365,13 @@ bool WebSecurity::readRequest(BufferedClient& client, String& request) {
   return false;
 }
 
+bool WebSecurity::refusal(Print& client, byte n) {
+  if (n == 0) { if (refused == 2) client.println(F("Too many wrong passwords, attempts from all devices are counted together. Wait 30 s, then the page loads by itself and you can log in.")); }
+  else if (n == 3) client.println(F("\r\nUSB (115200 Bd): password reset"));
+  else if (forgotten) client.println((const __FlashStringHelper*)(n == 1 ? forgotten : forgotten + strlen_P(forgotten) + 1));
+  return n < 3;
+}
+
 bool WebSecurity::authorize(Print& client, const String& request) {
   bool password = request.indexOf(F("GET /password")) != -1;
   bool security = request.indexOf(F("GET /security?")) != -1;
@@ -373,18 +381,15 @@ bool WebSecurity::authorize(Print& client, const String& request) {
                 || request.indexOf(F(" /update?")) != -1;
 
   if (passSet && !verify(authHeader)) {
-    if (locked()) {
+    refused = locked() ? 2 : 1;
+    if (refused == 2) {
       // Shown by the browser itself when the page is not open yet, it tries again when the lock is over
-      reply(client, F("429 Too Many Requests\r\nRefresh: 31"), F("pwLocked"), F("Špatné heslo 5x, pokusy ze všech zařízení se sčítají. Počkej 30 s, stránka se pak načte sama a půjde se přihlásit.\r\nToo many wrong passwords, attempts from all devices are counted together. Wait 30 s, then the page loads by itself and you can log in."));
+      reply(client, F("429 Too Many Requests\r\nRefresh: 31"), F("pwLocked"), F("Špatné heslo 5x, pokusy ze všech zařízení se sčítají. Počkej 30 s, stránka se pak načte sama a půjde se přihlásit."));
     } else {
       sendHeader(client, F("401 Unauthorized"));
-      client.println(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));
-      client.println(F("Přihlas se jménem admin. / Log in as admin."));
+      client.println(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n\r\nPřihlas se jménem admin. / Log in as admin."));
     }
-    // The five presses work only in the LED module, which has the page with a tag
-    if (pageTag) client.println(F("\r\nZapomenuté heslo: stiskni na desce 5x reset, vždy až se kontrolka znovu rozsvítí, nejpozději do 10 s. Smaže heslo i ostatní nastavení."
-      "\r\nForgotten password: press reset on the module 5 times, each time when its light comes on again, within 10 s. It deletes the password and the other settings."));
-    client.println(F("\r\nUSB (115200 Bd): password reset"));
+    if (!split) for (byte n = 0; refusal(client, n); n++) ;
     return false;
   }
   if (!change) return true;

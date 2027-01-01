@@ -1,13 +1,14 @@
 #include "RailduinoPanel.h"
 #include <utility/w5100.h>
 
-enum { READING, LOGIN, REPLYING, CLOSING };
+enum { READING, LOGIN, ANSWER, REPLYING, CLOSING };
 enum { K_NONE, K_IDLE, K_ENDING };     // kinds of connections with a time limit
 
 void Panel::begin(EthernetServer* s, uint16_t p, WebSecurity* sec, Handler h) {
   server = s;
   port = p;
   security = sec;
+  security->split = true;
   handler = h;
   served = dropped = 0;
   afterReply = NULL;
@@ -94,6 +95,8 @@ void Panel::send() {
   sending = true;
 }
 
+bool Panel::refusal(Panel& out, unsigned int n) { return out.security->refusal(out, n); }
+
 // ---------------------------------------------------------------- input
 int Panel::available() {
   if (inPos < inLen) return inLen - inPos;
@@ -157,9 +160,16 @@ void Panel::loop() {
   }
 
   if (state == LOGIN) { // the headers are stored, the memory of the last line is free
-    if (security->loginStep(line.sha, loginNo)) return;
+    if (!security->loginStep(line.sha, loginNo)) state = ANSWER;
+    return;
+  }
+
+  if (state == ANSWER) { // not in the same pass as the last step of the login
     state = REPLYING;
-    if (!(guard && guard(*this, request)) && security->authorize(*this, request)) handler(*this, request);
+    if (!(guard && guard(*this, request))) {
+      if (security->authorize(*this, request)) handler(*this, request);
+      else if (security->refused) step = refusal;
+    }
     request = (const char*)NULL;
     flushOut();
     return;

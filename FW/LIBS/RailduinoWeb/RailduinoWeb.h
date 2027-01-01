@@ -78,6 +78,8 @@ class WebSecurity {
     bool feed(char c, RequestLine& l, String& request);
     // ETag of the page in flash; hasPage() = the browser already has this version
     void setPageTag(PGM_P tag) { pageTag = tag; }
+    // What to do about a forgotten password, shown with a refused login: two texts separated by zero
+    void setForgotten(PGM_P texts) { forgotten = texts; }
     bool hasPage() { return samePage; }
     void reply(Print& client, const __FlashStringHelper* status, const __FlashStringHelper* code, const __FlashStringHelper* text);
     // Checks the password of the request in steps of about 3 ms, returns true if it has to be called again (n starts from 0).
@@ -85,6 +87,11 @@ class WebSecurity {
     bool loginStep(Sha& x, byte& n) { return passSet && verifyStep(authHeader, x, n); }
     // Checks the password and handles /password and /security. Returns true if the sketch should process the request.
     bool authorize(Print& client, const String& request);
+    // The text about a wrong password is long, writing it at once takes over 10 ms. With split = true authorize() writes only
+    // its beginning and sets refused, the caller then sends parts n = 0, 1, ... by refusal(), which returns false after the last one.
+    bool split = false;
+    byte refused;                   // 1 = wrong password, 2 = lock, which may end while the reply is being sent
+    bool refusal(Print& client, byte n);
 
     // Parts of the web page and of /status
     void printStatus(Print& out);   // "passwordSet":1,...   (without a comma at the end)
@@ -117,6 +124,7 @@ class WebSecurity {
     bool ownPage;                   // request has header X-Railduino, foreign web pages cannot send it
 
     PGM_P pageTag = NULL;
+    PGM_P forgotten = NULL;
     bool samePage;
 
     bool locked();

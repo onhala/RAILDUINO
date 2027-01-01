@@ -89,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.8.1"
+#define fwVer "LED 1.1 22122026.8.2"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -382,6 +382,8 @@ void setup() {
       udpSend.begin(sendPort);
       server.begin();
       security.setPageTag(panelTag);
+      security.setForgotten(PSTR("\r\nZapomenuté heslo: stiskni na desce 5x reset, vždy až se kontrolka znovu rozsvítí, nejpozději do 10 s. Smaže heslo i ostatní nastavení.\0"
+        "Forgotten password: press reset on the module 5 times, each time when its light comes on again, within 10 s. It deletes the password and the other settings."));
       panel.begin(&server, 80, &security, handleWebRequest);
       panel.guard = refuseLowVoltage;
 
