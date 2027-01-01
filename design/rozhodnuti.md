@@ -23,7 +23,9 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 
 ### Limit 12 ms pro web se nezvedá
 - **Proč:** `.8` ho překročila ve čtyřech částech (13–19 ms, nejvíc Přihlašování), `.7` měla nejvýš 12 ms. Příčina není známá.
-- **Co dál:** změřit totéž na `.8.1` a najít příčinu, teprve potom rozhodnout.
+- **Na `.8.1` je to stejné:** Přihlašování 19 ms, rozbitá spojení a Všechno naráz 13 ms. Simulátor to napodobí (18 a 13 ms), takže se oprava dá zkoušet bez desky.
+- **Pravděpodobná příčina u přihlašování:** poslední krok ověření hesla (asi 3 ms) a celá dlouhá odpověď na špatné heslo běží v jednom průchodu programu (`Panel::loop()`, stav `LOGIN`).
+- **Co dál:** rozdělit to na dva průchody, odpověď posílat po částech a ověřit v simulátoru. Příčina 13 ms u rozbitých spojení je zatím neznámá.
 
 ### Noční test se rozšíří co nejvíc
 - **Proč:** deska na stole se má využít naplno, to je samostatný cíl.
