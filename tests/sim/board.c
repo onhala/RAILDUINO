@@ -232,7 +232,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    if(loop_==2)q[4]=0; // a broken wire
    if(refresh_){refresh_=0;for(int i=0;i<24;i++)pv[i]=0;}for(int i=0;i<24;i++)if(q[i]!=pv[i]){pv[i]=q[i];EXT(inm[i],!q[i]);}
    double a1=(A->data[0x90]>>3&1)?A->data[0x9c]/255.0:(A->data[0x2e]>>5&1),a2=(A->data[0x90]>>5&1)?A->data[0x9a]/255.0:(A->data[0x2e]>>4&1);
-   static double f1,f2;f1+=(a1*5000-f1)*.05;f2+=(a2*5000-f2)*.05;static int cnt;if((++cnt&63)==0){if(E_ADBG&&(cnt&0xffff)==0)printf("AD %f %f f %f %f tccr3a %x ocr %x %x loop %d\n",a1,a2,f1,f2,A->data[0x90],A->data[0x9c],A->data[0x9a],loop_);A->io[0x78-0x20].r.c=adcl;A->io[0x79-0x20].r.c=adch;if(!w51){anaV[10]=loop_?f1/1000:inV[0]/2;anaV[9]=loop_?f2/1000:inV[1]/2;}}
+   static double f1,f2;f1+=(a1*5000-f1)*.05;f2+=(a2*5000-f2)*.05;static int cnt;if((++cnt&63)==0){if(E_ADBG&&(cnt&0xffff)==0)printf("AD %f %f f %f %f tccr3a %x ocr %x %x loop %d\n",a1,a2,f1,f2,A->data[0x90],A->data[0x9c],A->data[0x9a],loop_);if(!w51){A->io[0x78-0x20].r.c=adcl;A->io[0x79-0x20].r.c=adch;anaV[10]=loop_?f1/1000:inV[0]/2;anaV[9]=loop_?f2/1000:inV[1]/2;}}
   }
   {static int inCopy=0;unsigned pc=A->pc;
    if(pc==0x3bb00&&!inCopy){inCopy=1;printf("%9.1f  COPIER starts\n",ms());if(!copierSeen++&&E_SNAP){FILE*q=fopen(E_SNAP,"w");fwrite(A->flash,1,0x3e000,q);fclose(q);if(E_SNAPEND)break;}}

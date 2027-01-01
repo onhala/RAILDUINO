@@ -135,9 +135,10 @@ def faults(only=()):
     T['f_flick'] = ([f'2500 {PW}', f'3000 req /command?desc=Test{H}'] + [e for t in range(6000, 21000, 3000) for e in (f'{t - 120} vcc 3900', f'{t} reset 2', f'{t + 40} vcc 5000')] + [f'33000 req /status{AU}'], 33500)
     for n, ms in (('f_dip', 5), ('f_push', 0)):
         T[n] = ([f'2500 {PW}', f'3000 req /command?desc=Test{H}'] + [e for t in range(6000, 21000, 3000) for e in ([f'{t - ms} vcc 4600'] if ms else []) + [f'{t} reset 2', f'{t + 40} vcc 5000']] + [f'33000 req /status{AU}', f'34500 req /log?since=0{AU}'], 35000)
+    # Požadavky jdou po půl vteřině: první přihlášení po startu a čidla zdrží odpověď až 0,35 s a další požadavek by se ztratil
     # Kalibrace 5 V: přepočet, hranice podpětí podle ní, restart ji nezmění, nesmysl se odmítne, 0 ji zruší
-    T['f_cal'] = ([f'2500 {PW}', f'3500 req /health{AU}', f'3700 req /command?vcc=4850{H}', f'4000 req /health{AU}', f'4200 req /command?vcc=4000{H}', f'4400 req /command?vcc=x{H}', '4500 vcc 4600', f'5000 req /command?desc=Zle{H}', '5100 vcc 5000',
-                   '9000 reset 2', f'14000 req /health{AU}', f'14300 req /command?vcc=0{H}', f'14600 req /health{AU}', f'14900 req /command?vcc=5500{H}', f'15200 req /health{AU}'], 15700)
+    T['f_cal'] = ([f'2500 {PW}', f'3500 req /health{AU}', f'4300 req /command?vcc=4850{H}', f'5000 req /health{AU}', f'5800 req /command?vcc=4000{H}', f'6500 req /command?vcc=x{H}', '7000 vcc 4600', f'7500 req /command?desc=Zle{H}', '8200 vcc 5000',
+                   '12000 reset 2', f'17000 req /health{AU}', f'17800 req /command?vcc=0{H}', f'18500 req /health{AU}', f'19300 req /command?vcc=5500{H}', f'20000 req /health{AU}'], 20800)
     # Výpadek uprostřed ukládání hesla: simulátor zapisuje do EEPROM hned, proto se rozepsaný záznam připraví předem
     # f_save0 = značka rozepsaného hesla, f_save1 = značka je, ale obsah nesedí s kontrolním součtem
     for i in (0, 1): ee[3000:3042] = bytes([0x5A if i else 0xA5]) + bytes(range(1, 42)); open(out(f'tmp/save{i}.eep'), 'wb').write(ee); T[f'f_save{i}'] = (['3000 req /status', '4000 req /command?desc=Zle|X-Railduino: 1', f'5000 {PW}', '7000 req /status', f'8500 req /status{AU}'], 9500)
@@ -181,6 +182,7 @@ def faults(only=()):
         h, s2, v = js('f_49d', 0), js('f_49d', 1), js('f_49d', 2); check(f"přetečení hodin po 49 dnech: {h['commands']}/200 příkazů", h['commands'] == 200 and s2['up'] < 60 and v['ao'] == [i % 200 + 1 for i in (192, 193, 194, 195, 196, 197, 198, 199, 188, 189, 190, 191)] and all(x['ok'] for x in s2['sensors']))
         v, h = js('f_net0', 0), js('f_net0', 1); check(f"výpadek sítě na 57 s: potom se příkaz i web povedou, nejdelší průchod {h['maxLoop']} ms", v['ao'][0] == 55 and h['restarts'] == 0 and h['maxLoop'] < 200)
         h, a, b = js('f_flash', 0), js('f_flash2', 0), js('f_flash2', 1); check(f"kontrola firmwaru v paměti: v pořádku {h['flash']}, změněný bit pozná {a['flash']}", h['flash'][0] == 1 and a['flash'][0] == 2 and b['fwBad'] == 1 and b['ao'][0] == 55 and 'fwBad' not in js('f_flash', 1) and b'firmware in memory is damaged' in open(out('run', 'f_flash2', 'http02.out'), 'rb').read())
+        if only and 'f_chip' not in only: return bad
         v, h = js('f_chip', 0), js('f_chip', 1); check('síťový čip ztratil nastavení: deska ho obnoví bez restartu a příkaz projde', 'CHIP LOST' in o['f_chip'] and v['ao'][0] == 55 and h['restarts'] == 0 and b'module re-initialized' in open(out('run', 'f_chip', 'http02.out'), 'rb').read())
         if only and 'f_lock' not in only: return bad
     if 'f_modbus' in T:
