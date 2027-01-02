@@ -34,7 +34,7 @@ q('swc').click();ok('nastavení zkoušky vidět',vis(q('swf')));put('swf','8');p
 put('swf','2');ok('tlačítko ukazuje napětí',/2.*8/.test(q('swb').textContent),q('swb').textContent);q('swb').click();ok('zkouška se ptá',q('dlg').open);q('dy').click();
 ok('při zkoušce je místo spuštění zastavení',await until(()=>vis(q('swr'))&&!vis(q('swi'))));wide('při zkoušce');tab('set');ok('zkouška je vidět i jinde',vis(q('swn')));tab('home');
 document.querySelector('#swr [data-a=swoff]').click();ok('zkouška jde zastavit',await until(()=>vis(q('swi'))));
-const s=document.querySelector('#sens select');ok('typ čidla nevybraný',s.value==''&&!/ lx/.test(document.querySelector('#sens .s').lastChild.parentNode.children[4].textContent));s.value='hl';s.dispatchEvent(new Event('change'));ok('typ čidla ukáže světlo i vzorec',/84 lx/.test(q('sens').innerText)&&/4000/.test(q('sens').innerText));
+const s=document.querySelector('#sens select');ok('typ čidla nevybraný',s.value==''&&!/ lx/.test(document.querySelector('#sens .s').lastChild.parentNode.children[4].textContent));s.value='hl';s.dispatchEvent(new Event('change'));ok('typ čidla ukáže světlo i vzorec',/84\u00a0lx/.test(q('sens').innerText)&&/4000/.test(q('sens').innerText));
 await mode('wire');ok('zkrat',await until(()=>q('sens').innerText.includes(t('bus1'))));ok('neznámý čip',q('sens').innerText.includes('DS2413'));ok('mlčící čidlo',q('sens').innerText.includes(t('dNone',12)));ok('rušení',q('sens').innerText.includes(t('dNoise')));ok('85 °C',q('sens').innerText.includes(t('dHot',3)));ok('jedna chyba neplaší',document.querySelectorAll('#sens .er').length==4,document.querySelectorAll('#sens .er').length);wide('závady');raw('závady');
 await mode('open');ok('nikdo neodpovídá',await until(()=>q('sens').innerText.includes(t('bus2'))));
 await mode('quiet');ok('bez příkazu',await until(()=>q('msl').className=='er'));
@@ -50,7 +50,7 @@ await mode('dip');ok('změněný přepínač nahoře',await until(()=>vis(q('dip
 await mode('no5v');ok('čidla bez 5 V',await until(()=>q('sens').innerText.includes(t('bus4'))&&!vis(q('dipn'))));raw('čidla bez 5 V');
 await mode('ok');ok('varování po odeznění zmizí',await until(()=>!vis(q('lowV'))&&!vis(q('fwBad'))&&!vis(q('noPass'))));
 await mode('ok');await until(()=>!q('ax').disabled);
-tab('dbg');ok('ladění: první je záznam zpráv',document.querySelector('#dbg h2').textContent==t('log'));ok('záznam se načte',await until(()=>q('lb').children.length>1));ok('konec pauzy jen při pauze',!vis(q('pzr')));ok('popis jen v Přehledu',!vis(q('noDesc')));wide('Ladění');raw('Ladění');
+tab('dbg');{const[a,b,c]=['fk','ft','stop'].map(i=>q(i).getBoundingClientRect());ok('záznam: výběr, pole a tlačítko jsou na jednom řádku',Math.abs(a.top-b.top)<3&&Math.abs(b.top-c.top)<3&&b.width>=75,[a.top,b.top,c.top,b.width])}{const bad=Object.keys(LANGS[l]).filter(k=>/\d (s|ms|min|h|V|%|°C)(?![\wá-ž])/.test(t(k,1,2,3,4,5)));ok('číslo se neláme od jednotky v žádném textu',!bad.length&&/15\u00a0s/.test(t('lt9'))&&/\u00a0V$/.test(volt(9)),bad)}ok('ladění: první je záznam zpráv',document.querySelector('#dbg h2').textContent==t('log'));ok('záznam se načte',await until(()=>q('lb').children.length>1));ok('konec pauzy jen při pauze',!vis(q('pzr')));ok('popis jen v Přehledu',!vis(q('noDesc')));wide('Ladění');raw('Ladění');
 document.querySelector('[data-a=pause]').click();q('dy').click();ok('pauza',await until(()=>vis(q('pzr'))));q('pzr').click();ok('konec pauzy',await until(()=>!vis(q('pzr'))));
 tab('upd');ok('výběr souboru není omezený příponou (iPhone .hex nezná)',!q('uf').hasAttribute('accept')&&!q('uf').disabled);
 const pick=async(n,d)=>{const x=new DataTransfer();x.items.add(new File([d],n));q('uf').files=x.files;q('un').textContent=q('um').textContent='';await load()},fwt=k=>new TextEncoder().encode('....RAILDUINO-FW:1:'+k+':LED 9.9 zkouska;....');
@@ -66,9 +66,42 @@ await mode('light6');await is('nahrává někdo jiný','ltu');ok('kontrolky: př
 document.querySelector('[data-a=found]').click();await is('po hledání zase běžný stav','lt4');
 D.find=1;D.at=Date.now();next=Date.now()+9e3;view();ok('kontrolky: hledání vidět hned',lit()==t('ltf'));await w(1700);ok('kontrolky: po vypršení hledání hned běžný stav',lit()==t('lt4'),lit());
 await mode('ok');await fetch('/pause?min=1');next=0;await is('pozastavený Miniserver','lt0');D.pause=1;D.at=Date.now();next=Date.now()+9e3;await w(1700);ok('kontrolky: po vypršení pauzy se stav netvrdí',lit()=='',lit());await fetch('/pause?min=0');next=0;await is('po pauze','lt1');
-updating=true;view();ok('kontrolky: nahrávání z tohoto prohlížeče',lit()==t('ltu'),lit());updating=false;view();ok('kontrolky: po nahrávání',lit()==t('lt1'),lit());
+updating=true;view();ok('kontrolky: nahrávání z tohoto prohlížeče',lit()==t('ltu'),lit());ok('nahrávání: ovládání zamčené a hodnoty označené jako staré',old&&q('acy').disabled&&q('ar').disabled&&q('ec').disabled&&!vis(q('wait'))&&q('lt').textContent==t('stUpd'),q('lt').textContent);updating=false;view();await until(()=>!q('ar').disabled);ok('kontrolky: po nahrávání',lit()==t('lt1'),lit());
 q('lang').value=LANGQ=='cs'?'en':'cs';q('lang').onchange();ok('kontrolky: změna jazyka',lit()==t('lt1')&&document.querySelectorAll('#lights .lt').length==12,lit());q('lang').value=LANGQ;q('lang').onchange()}
 await mode('off');ok('výpadek: karta a zamčené ovládání',await until(()=>vis(q('wait'))&&q('de').disabled,2e4));ok('kontrolky: bez spojení se nic netvrdí',await until(()=>!document.querySelector('#lights [aria-current]')));await mode('ok');ok('po výpadku se odemkne',await until(()=>!q('de').disabled,4e4));
+tab('home');await mode('ok');await until(()=>!q('ax').disabled);
+{const H=i=>[document.querySelector('[data-o="'+i+'"] .fill'),document.querySelector('#v'+i+' .fill')].map(e=>[+e.getAttribute('height'),+e.getAttribute('y')+ +e.getAttribute('height')-e.dataset.y]),s=D.ao.slice();D.ao[1]=255;D.ao[2]=0;D.ao[3]=51;aos();board();
+ok('sloupec napětí: plný, prázdný a 2 V, v dlaždici i kresbě stejně',JSON.stringify([H(1),H(2),H(3)])=='[[[32,0],[26,0]],[[0,0],[0,0]],[[6.4,0],[5.2,0]]]',JSON.stringify([H(1),H(2),H(3)]));ok('sloupec napětí: dlaždice má číslo i napětí',document.querySelector('[data-o="1"]').textContent.startsWith('AO 2'+volt(255)),document.querySelector('[data-o="1"]').textContent);ok('sloupec napětí: číslo je výrazné, ne zašedlé',!old&&getComputedStyle(document.querySelector('[data-o="1"] b')).color==getComputedStyle(document.querySelector('[data-o="1"]')).color);if(innerWidth>1000){const[b,n,m]=['.tube','.le','.nm'].map(k=>document.querySelector('#v1 '+k).getBBox());ok('sloupec v kresbě se nedotýká čísel',b.y-78>=5&&m.y+m.height*.2-(b.y+b.height)>=0,[b.y,b.height,n.y,m.y,m.height])}D.ao=s;aos();board();wide('sloupce napětí')}
+{const sent=[],F=window.fetch;window.fetch=(u,...a)=>{if(/ao=|\/test/.test(u))sent.push(String(u));return F(u,...a)};
+const A=q('ar'),sl=async(v,how='finger')=>{if(how=='finger')A.dispatchEvent(new Event('pointerdown'));A.value=v;A.dispatchEvent(new Event('input',{bubbles:true}));await w(60);const during=sent.length;if(how=='scroll')A.dispatchEvent(new Event('pointercancel'));A.dispatchEvent(new Event('change',{bubbles:true}));await w(250);return during},
+key=(e,k)=>e.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true})),n=()=>sent.length,out=i=>document.querySelector('[data-o="'+i+'"]').click();
+out(2);await sl(100);ok('neptat se: bez volby posuvník jen připraví',n()==0&&vis(q('ac'))&&vis(q('acq'))&&vis(q('acw')));wide('dotaz s volbami');raw('dotaz s volbami');
+q('acq').click();await w(300);ok('neptat se: volba nastaví i tuto hodnotu',n()==1&&/ao=3&val=100/.test(sent[0])&&vis(q('fr'))&&!vis(q('ac'))&&!vis(q('frn')),sent);
+const d=await sl(150);ok('neptat se: při tažení nic, po puštění jednou',d==1&&n()==2&&/val=150/.test(sent[1]),sent);
+A.dispatchEvent(new Event('pointerdown'));await sl(200,'scroll');ok('neptat se: rolování prstem nic nepošle',n()==2&&want==null,sent);
+key(A,'End');await sl(255,'key');ok('neptat se: klávesy jen připraví',n()==2&&vis(q('ac'))&&!vis(q('acq')),sent);key(A,'Enter');await w(200);ok('neptat se: Enter odešle',n()==3&&/val=255/.test(sent[2]),sent);
+put('ax','1');await w(80);put('ax','10');await w(80);ok('neptat se: rozepsané číslo se neposílá',n()==3);put('ax','11');ok('neptat se: 11 V nejde poslat',!vis(q('ac')));put('ax','5');ok('neptat se: číslo má tlačítko Nastavit',q('acy').textContent==t('frS'));q('acy').click();await w(200);ok('neptat se: tlačítko odešle číslo',n()==4&&/val=128/.test(sent[3]),sent);wide('bez ptaní');raw('bez ptaní');
+ok('neptat se: platí pro klíč výstupu a dotaz ho jmenuje',free=='a2'&&q('frt').textContent.startsWith('AO 3'),free);free='s2';till=Date.now()+6e5;aos();await sl(140);ok('neptat se: povolení pro jiný druh výstupu na AO neplatí',n()==4&&vis(q('ac'))&&vis(q('acq'))&&!vis(q('fr')),sent);q('acn').click();free='a2';aos();out(3);ok('neptat se: jiný výstup se zase ptá',!free&&!vis(q('fr')));await sl(50);ok('neptat se: jiný výstup nic neposlal',n()==4&&vis(q('ac')),sent);
+q('acq').click();await w(200);tab('set');ok('neptat se: jiná stránka volbu u výstupu ukončí',!free);tab('home');
+await sl(60);q('acw').click();ok('bez ptaní u všech: nejdřív varuje',q('dlg').open&&q('dp').textContent==t('frP')&&n()==5,sent);wide('varování');q('dn').click();ok('bez ptaní u všech: zrušení nic nezapne',!free&&n()==5);
+q('acw').click();q('dy').click();await w(200);ok('bez ptaní u všech: zapnuto a hodnota nastavená',free=='*'&&n()==6&&vis(q('frn')),sent);wide('bez ptaní u všech');raw('bez ptaní u všech');
+out(5);await sl(70);ok('bez ptaní u všech: platí i pro jiný výstup',n()==7&&/ao=6&val=70/.test(sent[6]),sent);
+tab('dbg');ok('bez ptaní u všech: pruh je i na jiné stránce',vis(q('frn')));
+for(const[c,v]of[['ao3 255',255],['ao3  255',255],['ao3',0],['ao12 999',255],['AO3 7',7]]){q('tcv').value=c;document.querySelector('[data-a=tc]').click();ok('zkušební příkaz „'+c+'“ se vždy ptá',q('dlg').open&&q('dp').textContent.includes('('+v+')')&&n()==7,q('dp').textContent);q('dn').click()}
+tab('home');q('swf').value='0';q('swt').value='10';q('swb').click();ok('bez ptaní u všech: zkouška rozsahu se ptá',q('dlg').open);q('dn').click();
+document.querySelector('#frn [data-a=ask]').click();ok('bez ptaní u všech: jde ukončit',!free&&!vis(q('frn'))&&!vis(q('fr')));
+await sl(80);q('acw').click();q('dy').click();await w(200);till=Date.now()-1;view();ok('bez ptaní: čas vyprší',!free);
+await sl(90);q('acq').click();await w(200);const k=n();await sl(95);ok('bez ptaní: čas se změnou prodlouží',n()==k+1&&till-Date.now()>598000);
+Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'));ok('bez ptaní: skrytá stránka volbu ukončí',!free);delete document.hidden;
+await sl(97);q('acw').click();q('dy').click();await w(200);ok('bez ptaní: znovu zapnuto',free=='*');await mode('off');ok('bez ptaní: výpadek volbu ukončí',await until(()=>old&&!free,2e4));await mode('ok');await until(()=>!q('de').disabled,4e4);ok('bez ptaní: po výpadku se sama nevrátí',!free&&want==null);window.fetch=F}
+tab('home');await until(()=>!q('ax').disabled);
+{const F=window.fetch;let bad=true,hold=false;window.fetch=(u,...a)=>/ao=/.test(u)&&bad?Promise.reject(new Error('x')):hold&&/live|status/.test(u)?Promise.reject(new Error('x')):F(u,...a);
+document.querySelector('[data-o="4"]').click();const was=D.ao[4],v=was==200?100:200,mine=()=>q('ar').dispatchEvent(new Event('input',{bubbles:true}));hold=true;q('ar').value=v;mine();q('acy').click();await w(300);ok('nepotvrzené napětí se nevydává za skutečné',D.ao[4]===was&&q('av').textContent.includes('('+was+')'),[was,D.ao[4],q('av').textContent]);
+bad=hold=false;next=0;await until(()=>!q('ar').disabled,2e4);q('ar').value=v;mine();q('acy').click();await w(300);ok('potvrzené napětí zůstane',D.ao[4]===v,D.ao[4]);
+q('ar').value=50;mine();await F('/command?ao=5&val=77',{headers:{'X-Railduino':'1'}});next=0;ok('novější příkaz zruší připravené napětí a web to řekne',await until(()=>want==null&&q('acx').textContent==t('aoNew',aoN(),volt(77))),[want,q('acx').textContent]);wide('zrušené napětí');
+q('ar').value=60;mine();ok('nová příprava hlášku smaže',want==60&&!q('acx').textContent);next=0;await w(900);ok('beze změny připravené napětí zůstane',want==60);q('acn').click();
+ok('stáří se neláme a otázka se ohlásí čtečce',t('agoS',51).includes('51\u00a0s')&&q('acs').getAttribute('role')=='status');
+ok('posuvník bez okraje, zaškrtávátko se nesmrští',getComputedStyle(q('ar')).marginLeft=='0px'&&getComputedStyle(q('mb')).flexShrink=='0');window.fetch=F}
 tab('home');await mode('login');ok('nepřijaté heslo: karta s tlačítkem',await until(()=>vis(q('wait'))&&q('wh').textContent==t('authH')&&q('again').textContent==t('authB')&&q('de').disabled));
 {const n=()=>fetch('/asked').then(r=>r.text());const a=await n();await w(7000);const b=await n();ok('stránka se do přihlášení přestane ptát',a==b,a+' > '+b)}wide('přihlášení');raw('přihlášení');
 }catch(e){ok('test doběhl',false,e.stack)}
@@ -93,7 +126,7 @@ def one(lang, w, h):
     s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), S); threading.Thread(target=s.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         p = browser(f'http://127.0.0.1:{s.server_port}/', w, h, d)
-        done.wait(200); p.terminate(); p.wait(); s.shutdown()
+        done.wait(260); p.terminate(); p.wait(); s.shutdown()
     return res or [['prohlížeč odpověděl', False, CHROME]]
 
 

@@ -6,7 +6,9 @@ try{l=localStorage.lang||''}catch(e){l=''}
 if(!LANGS[l])l=(navigator.languages||[navigator.language]).map(x=>x.slice(0,2)).map(x=>x=='sk'&&!LANGS.sk?'cs':x).find(x=>LANGS[x])||'en';
 // Text by its key, {0} {1} are replaced by the arguments, {addr} by the address of the module
 const has=k=>LANGS[l][k]??LANGS.en[k];
-const t=(k,...a)=>(has(k)??k).replace(/\{(\w+)\}/g,(m,n)=>n=='addr'?D.addr??'':a[n]??m);
+// A number stays on one line with its unit, so the texts can be written with a common space
+const nb=s=>s.replace(/(\d) (?=(?:s|ms|min|h|d|V|B|lx|%|°C)(?![\wá-ž]))/g,'$1\u00a0');
+const t=(k,...a)=>nb((has(k)??k).replace(/\{(\w+)\}/g,(m,n)=>n=='addr'?D.addr??'':a[n]??m));
 const loc=()=>t('_locale'),num=(v,d=0)=>v.toLocaleString(loc(),{minimumFractionDigits:d,maximumFractionDigits:d});
 const tm=(d,ms)=>new Date(d).toLocaleTimeString(loc())+(ms?'.'+String(d%1000).padStart(3,'0'):'');
 const ago=s=>s<60?t('agoS',Math.round(s)):s<5400?t('agoM',Math.round(s/60)):t('agoH',Math.round(s/3600));
@@ -130,32 +132,62 @@ function editor(){
   set('en',N['l'+sel]||'');set('ec',hex(x));set('ej',x[3]);set('ejn',x[3]);breath(x[4]);
   $('ejv').textContent=Math.round(x[3]/2.55)+' % ('+x[3]+')';
   $('dark').hidden=x[3]>0;
-  const o=others(),d=o.map(i=>'LED '+(i+1)+': '+num(D.led[i][4]/500,1)+' s').join(', ');
+  const o=others(),d=o.map(i=>'LED '+(i+1)+': '+num(D.led[i][4]/500,1)+'\u00a0s').join(', ');
   $('bs').hidden=!o.length;
   $('bst').textContent=t('bsT',num(x[4]/500,1),d);$('bsb').textContent=t('bsB',num(x[4]/500,1));
   $('tested').hidden=Date.now()>testTill;
   $('eu').textContent=[p+' rgb '+udp(x),p+' dim '+x[3],p+' blk '+x[4]].join('  |  ');
 }
-// A wrong voltage may damage the connected device, so a value is only prepared and sent after a confirmation
-let ao=0,want=null;
-const pick=i=>{ao=i;want=null;$('swe').textContent='';aos()};
-const volt=v=>num(v/25.5,1)+' V';
+// A wrong voltage may damage the connected device, so a value is only prepared and sent after a confirmation.
+// A person may turn the question off for the selected output (free = its key, 'a0' is AO 1) or for all of them (free='*'). It is kept only in this page and ends by itself
+let ao=0,want=null,from=0,sure={},free='',till=0,hand=false; // hand = the slider is held by a finger or a mouse, its keys only prepare the value
+const FREE=6e5,aoN=()=>'AO '+(ao+1)+(N['a'+ao]?' · '+N['a'+ao]:'');
+const isFree=(k='a'+ao)=>free=='*'||free==k; // the key says which output, so another kind of outputs can share this
+const askAgain=()=>{if(free){free='';want=null;$('say').textContent=t('frE');aos()}};
+const put=()=>{
+  const v=want;
+  if(v==null)return;
+  // The new value is shown at once. When the module does not confirm it, the last confirmed one returns
+  const i=ao;
+  if(!(i in sure))sure[i]=D.ao[i];
+  want=null;D.ao[i]=v;$('acx').textContent='';
+  if(isFree())till=Date.now()+FREE;
+  aos();cmd('ao='+(i+1)+'&val='+v).then(ok=>{
+    if(ok&&i in sure)sure[i]=v;
+    if(D.ao[i]!==v)return;
+    if(!ok&&i in sure)D.ao[i]=sure[i];
+    delete sure[i];aos();board();
+  });
+};
+// Somebody else changed the voltage since the value was prepared, so a confirmation would overwrite a newer command
+const newer=()=>{
+  if(want==null||hand||D.ao[ao]==from)return;
+  if((D.sweep||[])[0]==ao+1){from=D.ao[ao];return}
+  want=null;$('acx').textContent=t('aoNew',aoN(),volt(D.ao[ao]));
+};
+const pick=i=>{if(free=='a'+ao&&i!=ao)askAgain();ao=i;want=null;$('swe').textContent=$('acx').textContent='';aos()};
+const volt=v=>num(v/25.5,1)+'\u00a0V';
 function aos(){
   const g=$('aos'),v=D.ao[ao],w=D.sweep||[0],left=w[0]?w[3]-(Date.now()-D.at)/1e3:0,run=left>0;
   if(v==null)return;
-  if(!g.children.length)D.ao.forEach((x,i)=>{const b=E(g,'button');b.dataset.o=i;['span','b','small'].forEach(k=>E(b,k))});
+  if(!g.children.length)D.ao.forEach((x,i)=>{const b=E(g,'button');b.dataset.o=i;b.innerHTML='<svg viewBox="0 0 36 34" aria-hidden="true">'+tubeOf(18,17)+'</svg>';['span','b','small'].forEach(k=>E(b,k))});
   D.ao.forEach((x,i)=>{
-    const b=g.children[i],[n,u,nt]=b.children;
+    const b=g.children[i],[p,n,u,nt]=b.children;
+    level(p.lastChild,x);
     b.setAttribute('aria-pressed',i==ao);
     n.textContent='AO '+(i+1);u.textContent=volt(x);nt.textContent=nt.title=run&&w[0]==i+1?t('swU'):N['a'+i]||'';
   });
-  $('aoh').textContent='AO '+(ao+1)+(N['a'+ao]?' · '+N['a'+ao]:'');
+  $('aoh').textContent=aoN();
   set('an',N['a'+ao]||'');
   $('av').textContent=(old?t('aoWas')+' ':'')+volt(v)+' ('+v+')';
   $('ar').value=want??v;$('ax').setAttribute('aria-label',t('aoV'));$('ar').setAttribute('aria-label','AO '+(ao+1));
   if(document.activeElement!=$('ax'))$('ax').value=Math.round((want??v)/2.55)/10;
-  $('ac').hidden=want==null;
-  if(want!=null)$('acs').textContent=t('aoAsk',ao+1,num(want/25.5,1),want);
+  // Without the question a released slider sends the voltage at once, a typed number waits for Enter or the button
+  $('ac').hidden=want==null||isFree()&&hand;
+  $('acq').hidden=$('acw').hidden=isFree();$('acy').textContent=t(isFree()?'frS':'aoYes');
+  const q=want==null?'':t(isFree()?'frV':'aoAsk',aoN(),volt(want),want);
+  if(q&&$('acs').textContent!=q)$('acs').textContent=q; // a screen reader says every change
+  freeLeft();
   // The running test replaces the button which started it
   $('swr').hidden=!run;$('swi').hidden=run;
   if(run)$('swl').textContent=t('swX',w[0],num(D.ao[w[0]-1]/25.5,1),Math.floor(left/60),String(Math.floor(left%60)).padStart(2,0));
@@ -163,7 +195,12 @@ function aos(){
   $('swb').textContent=t('swB',num(a),num(b));
   $('sww').textContent=t('swW',ao+1,num(a),num(b),s,m);
 }
-const prep=v=>{want=v==D.ao[ao]?null:v;aos()};
+function freeLeft(){
+  const m=Math.ceil((till-Date.now())/6e4);
+  $('fr').hidden=!isFree();$('frn').hidden=free!='*';
+  if(free){$('frt').textContent=free=='*'?t('frA',m):t('frO',aoN(),m);$('frh').textContent=t('frA',m)}
+}
+const prep=v=>{want=v==D.ao[ao]?null:v;from=D.ao[ao];$('acx').textContent='';aos()};
 // What the voltages of DS2438 mean. The module cannot tell the type, a person chooses it. A new type is one line here
 const hum=s=>num(Math.min(100,Math.max(0,Math.round(25*s.vad-12.5))))+' %',HF=()=>'25 × VAD − '+num(12.5,1);
 const TYPES={
@@ -199,7 +236,7 @@ function sensors(){
       Object.keys(TYPES).forEach(x=>E(e,'option',t('ty_'+x)).value=x);
       e.value=k;e.onchange=()=>{note('t'+s.sn,e.value);e.blur();sensors()};
       if(k)E(d,'div',TYPES[k](s));
-      E(d,'div','VAD '+num(s.vad,2)+' V · VSENS '+num(s.vsens,3)+' V','m d');
+      E(d,'div',nb('VAD '+num(s.vad,2)+' V · VSENS '+num(s.vsens,3)+' V'),'m d');
     }
     if(s.ok)E(d,'div',known?t('measured',ago(a),tm(Date.now()-a*1000)):t('measuredLong'),'age');
     if(s.err)E(d,'div',t(none>bad?'dNone':'dBad',s.err>254?'255+':s.err),'er');
@@ -220,7 +257,7 @@ function heard(){
   $('msn').textContent=(yes?t('msYd'):t('msXd'))+(D.rejected?' '+t('msR',D.rejected,D.lastRejectedIP):'');
 }
 function values(full){
-  leds();editor();aos();sensors();heard();
+  sure={};newer();leds();editor();aos();sensors();heard();
   $('noPwr').hidden=D.supply!==0;$('lowV').hidden=!D.lowV;$('fwBad').hidden=!D.fwBad;$('nph').textContent=t(D.passLost?'nlH':'npH');$('npp').textContent=t(D.passLost?'nlP':'npP');
   if(full){
     set('de',D.desc);set('cy',D.cycle/1000);$('mb').checked=D.modbus==1;set('mi',D.masterIP=='0.0.0.0'?'':D.masterIP);
@@ -425,10 +462,11 @@ const A={
   pause:()=>ask(t('pz'),t('askPause',$('pm').value),t('pzB'),()=>act('/pause?min='+$('pm').value)),
   resume:()=>act('/pause?min=0'),
   tc:()=>{const v=$('tcv').value.trim();if(v=='rst')A.reboot();else if(v){
-    const go=()=>act('/test?c='+encodeURIComponent(v)).then(()=>{logAt=0}),m=v.match(/^ao(\d+) (\d+)$/i);
-    if(m)ask(t('tc'),t('aoAsk',m[1],num(m[2]/25.5,1),m[2]),t('aoYes'),go);else go();
+    // Read the same way as the firmware does (executeCommand): spaces do not matter, no value is 0, more than 255 is 255
+    const go=()=>act('/test?c='+encodeURIComponent(v)).then(()=>{logAt=0}),m=v.match(/^ao([1-9]\d?)/i),x=m&&Math.min(255,Math.max(0,parseInt(v.slice(4))||0));
+    if(m)ask(t('tc'),t('aoAsk','AO '+m[1],volt(x),x),t('aoYes'),go);else go();
   }},
-  find:()=>cmd('find=1'),found:()=>cmd('find=0'),
+  ask:askAgain,find:()=>cmd('find=1'),found:()=>cmd('find=0'),
   scan:async()=>{if(await cmd('scan=1')){$('scn').textContent=t('scanR');setTimeout(()=>$('scn').textContent=t('scanD'),2e4)}},
   oldDel:()=>ask(t('askNames'),t('askNamesP'),t('oldDel'),()=>cmd('deleteNames=1').then(ok=>{if(ok)$('olds').hidden=true;D.stale=true})),
   clear:()=>{rows=[];lost=0;log()},
@@ -468,6 +506,7 @@ const A={
   reboot:()=>ask(t('rst'),t('rstD'),t('rst'),()=>act('/reboot').then(ok=>{if(ok){rebootAt=Date.now();D.stale=true;next=Date.now()+3e3}}))
 };
 function show(p){
+  if(free&&free!='*'&&p!='home')askAgain();
   page=p;
   ['home','dbg','upd','set'].forEach(i=>$(i).hidden=i!=p);
   Q('nav button').forEach(b=>b.dataset.p==p?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
@@ -509,7 +548,14 @@ $('an').onchange=e=>{note('a'+ao,e.target.value);aos()};
 $('ar').oninput=e=>prep(+e.target.value);
 $('ax').oninput=e=>{const x=e.target;if(x.value&&x.checkValidity())prep(Math.round(+x.value*25.5));else{want=null;aos()}};
 $('ax').onblur=aos;
-$('acy').onclick=()=>{const v=want;want=null;D.ao[ao]=v;$('ar').focus();aos();cmd('ao='+(ao+1)+'&val='+v)};
+$('ar').onpointerdown=()=>{hand=true};
+$('ar').onpointercancel=()=>{hand=false;want=null;aos()}; // the finger scrolls the page
+$('ar').onchange=()=>{if(isFree()&&hand)put();hand=false;aos()};
+$('ar').onkeydown=$('ax').onkeydown=e=>{hand=false;if(e.key=='Enter'&&isFree())put()};
+$('acy').onclick=()=>{$('ar').focus();put()};
+$('acq').onclick=()=>{free='a'+ao;$('ar').focus();put()};
+$('acw').onclick=()=>ask(t('frW'),t('frP'),t('frW'),()=>{if(old||want==null)return;free='*';put()});
+document.addEventListener('visibilitychange',()=>document.hidden&&askAgain());
 $('acn').onclick=()=>{want=null;$('ar').focus();aos()};
 ['swf','swt','sws','swm'].forEach(i=>$(i).oninput=aos);
 $('en').onchange=e=>{note('l'+sel,e.target.value);leds()};

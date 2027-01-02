@@ -4,6 +4,29 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 
 ## 1. 1. 2027
 
+### `.8.5`: nálezy z posouzení společného webu
+Našlo je posouzení makety reléové desky, platí pro obě desky. Každý hlídá kontrola v `web_click.py`.
+- **Během nahrávání firmwaru z téhle stránky** web tvrdil „Spojeno“ a dovolil měnit výstupy, i když stav nečetl. Teď píše „Nahrává se firmware“, hodnoty označí jako staré a ovládání zamkne.
+- **Nepotvrzené napětí** se ukazovalo jako skutečné. Když deska příkaz nepotvrdí, vrátí se poslední potvrzená hodnota.
+- **Připravené napětí mohlo přebít novější příkaz** z Miniserveru. Když se napětí mezitím změní, příprava se zruší a web to řekne. Samotný výpadek ji nezruší: pokud se hodnota nezměnila, dotaz pořád platí.
+- **Drobnosti:** posuvník lícuje s popiskem, zaškrtávátko se nesmrští a dotaz na napětí přečte i čtečka. V Ladění se na telefonu vejde výběr, pole i Zastavit na jeden řádek.
+- **Číslo se neláme od jednotky:** pevnou mezeru doplňuje `t()` ve všech textech, v souborech `lang` se píše obyčejná.
+
+### `.8.5`: sloupec napětí v dlaždicích analogových výstupů
+- **Rozhodnutí majitele, platí pro obě desky:** každá dlaždice má svislý sloupec plněný odspodu podle napětí, stejný jako v kresbě desky. Číslo výstupu, napětí i poznámka zůstaly.
+- Kresba i dlaždice používají stejné funkce `tubeOf()` a `level()`. V kresbě je sloupec nižší (26 místo 32), aby se nedotýkal čísel nad ním a pod ním.
+
+### `.8.5`: nastavování analogových výstupů bez ptaní
+- **Přání majitele:** při zkoušení a zprovozňování se web nemá u každé změny napětí ptát.
+- **Rozhodnutí:** v dotazu jsou dvě další volby, „Nastavit a u tohoto výstupu se neptat“ a „Neptat se u žádného výstupu“. Druhá nejdřív ukáže varování a pak je na všech stránkách červený pruh s tlačítkem Zase se ptát.
+- **Samo skončí** 10 minut po poslední změně, při výpadku spojení, po obnovení stránky a když se stránka skryje. Volba u jednoho výstupu navíc při výběru jiného výstupu a jiné záložky webu. Nikam se neukládá a pro ostatní lidi neplatí.
+- **Kdy se napětí odešle:** posuvník po puštění, nikdy během tažení. Číslo po Enter nebo tlačítku Nastavit, protože z „10“ by jinak nejdřív odešla 1. Klávesy na posuvníku jen připraví. Když prst posouvá stránku, nepošle se nic.
+- **Vždy se ptá:** zkouška rozsahu, příkaz `ao` v Ladění, restart, pauza, mazání názvů, neznámá adresa Miniserveru, aktualizace a základní nastavení.
+- **Zamítnuto majitelem:** tlačítka s pevnými skoky napětí (0, 5, 10 V). **Nepřevzato:** dotaz při každém skoku nad 2 V, vrátil by ptaní právě při zkoušení.
+- **Reléová deska** převezme stejné chování pro analogové výstupy a PWM. Relé zůstává na „vyber a přepni“.
+- **Opravená chyba:** zkušební příkaz `ao3  255` se dvěma mezerami nebo `ao3` bez hodnoty prošel bez dotazu, deska ho přitom provedla. Web teď příkaz čte stejně jako firmware.
+- **Zbývá:** zkusit na iPhonu, že posuvník při posouvání stránky nezmění napětí.
+
 ### `.8.4.1`: legenda kontrolek ukazovala jiný stav než deska
 - **Nález majitele při ruční zkoušce `.8.4`:** po klepnutí na Najít desku se na desce střídaly obě kontrolky, ale v Nastavení byl dál zvýrazněný řádek „4 bliknutí“. Chyba jen ve webu, deska blikala i hlásila stav správně.
 - **Příčina:** deska posílá běžný stav (`light`) a hledání (`find`) zvlášť a legenda četla jen první z nich.

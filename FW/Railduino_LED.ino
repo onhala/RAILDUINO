@@ -89,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.8.4.1"
+#define fwVer "LED 1.1 22122026.8.5"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>

@@ -1,5 +1,8 @@
 // ---------------------------------------------------------------- drawing of the module
 // 6 terminal blocks of 12 as on the module: LED 1-4, 5-8, analog outputs / LED 9-12, 13-16, 1-Wire + RS485 + power
+// Column of a voltage filled from the bottom, the same in the drawing and in the tiles of the outputs. x, y = its middle, h = its height
+const tubeOf=(x,y,h=32)=>`<rect x="${x-6}" y="${y-h/2}" width="12" height="${h}" rx="2" class="tube"/><rect x="${x-6}" width="12" rx="2" class="fill" data-y="${y+h/2}" data-h="${h}"/>`;
+const level=(f,v)=>{const h=f.dataset.h*Math.min(1,v/255);f.setAttribute('height',h);f.setAttribute('y',f.dataset.y-h)};
 const TW=28,X0=b=>38+b*354;
 function draw(){
   const s=[],T=(x,y,c,v,a='')=>s.push(`<text x="${x}" y="${y}" class="${c}" ${a}>${v}</text>`);
@@ -17,7 +20,7 @@ function draw(){
   }
   for(let i=0;i<12;i++){
     const x=X0(2)+i*TW;
-    group('v'+i,x,TW,0,'',()=>{T(x+14,78,'le',i+1);s.push(`<rect x="${x+8}" y="83" width="12" height="30" rx="2" class="tube"/><rect x="${x+8}" width="12" rx="2" class="fill"/>`)});
+    group('v'+i,x,TW,0,'',()=>{T(x+14,78,'le',i+1);s.push(tubeOf(x+14,97,26))});
   }
   T(X0(2)+168,152,'cap','AO 1–12 · 0–10 V');
   const x=X0(2);
@@ -51,8 +54,8 @@ function board(){
     g.setAttribute('aria-label','LED '+(i+1)+', '+t((old?'ledWas':'ledState')+(on?x[4]?2:1:0))+(N['l'+i]?', '+N['l'+i]:''));
   });
   D.ao.forEach((v,i)=>{
-    const g=$('v'+i),f=g.querySelector('.fill'),h=v/255*30;
-    f.setAttribute('height',h);f.setAttribute('y',113-h);
+    const g=$('v'+i);
+    level(g.querySelector('.fill'),v);
     g.querySelector('.nm').textContent=num(v/25.5,1);
     g.setAttribute('aria-label','AO '+(i+1)+', '+num(v/25.5,1)+' V');
   });
@@ -66,10 +69,10 @@ function board(){
 }
 
 // ---------------------------------------------------------------- state of the connection
-// kind: ok, wait (header only), check (first failure), off, pc, busy, rst, auth, back
+// kind: ok, wait (header only), upd (this page sends a firmware, header only), check (first failure), off, pc, busy, rst, auth, back
 let kind='ok',kind0='',old=false,wasUp=0,back=null,lockTill=0,stopGame=null,frozen=false;
-const time=ms=>{const x=Math.max(0,Math.round(ms/1e3));return x<60?x+' s':x<3600?Math.floor(x/60)+' min '+x%60+' s':Math.floor(x/3600)+' h '+Math.floor(x%3600/60)+' min'};
-const HEAD={wait:'stWait',check:'stCheck',off:'stOff',pc:'stPc',busy:'stBusy',rst:'stRst',auth:'stAuth',lim:'stLim'};
+const time=ms=>{const x=Math.max(0,Math.round(ms/1e3));return nb(x<60?x+' s':x<3600?Math.floor(x/60)+' min '+x%60+' s':Math.floor(x/3600)+' h '+Math.floor(x%3600/60)+' min')};
+const HEAD={wait:'stWait',check:'stCheck',off:'stOff',pc:'stPc',busy:'stBusy',rst:'stRst',auth:'stAuth',lim:'stLim',upd:'stUpd'};
 const RED=['off','pc','auth','lim'];
 function connected(){ // called after every reply
   if(kind=='off'||kind=='pc')back={ms:Date.now()-outage,restart:D.up<wasUp};
@@ -81,7 +84,7 @@ function lock(on){
   const no=built&&!old&&!D.passwordSet,pw=on;
   on=on||no;
   // Notes and the choice of an output work without the module as well
-  Q('#home input:not(#an):not(#en),#ebs,#bsb,#swb,[data-a=scan],[data-a=reboot],[data-a=swoff],#pm,.cf .p,#et,#set input,#vc input,#vc button:not(.lk),#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
+  Q('#home input:not(#an):not(#en),#ebs,#bsb,#swb,[data-a=scan],[data-a=reboot],[data-a=swoff],#pm,.cf .p,#acq,#acw,#et,#set input,#vc input,#vc button:not(.lk),#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
   Q('.lk').forEach(e=>{e.hidden=!no});
   $('ug').disabled=on||!fw||!D.webUpdate||!D.passwordSet||updating;
 }
@@ -89,9 +92,9 @@ function view(){
   const now=Date.now(),failed=tries>0;
   if(!failed)outage=last;
   const offline=navigator.onLine===false;
-  kind=updating?'ok':offline||why=='pc'?'pc':rebootAt&&now-rebootAt<6e4?'rst':why=='login'?'auth':why=='lim'?'lim':why=='busy'?tries>1?'busy':'wait':failed?tries>1?'off':'check':asked&&now-asked>1e3?'wait':back?'back':'ok';
+  kind=updating?'upd':offline||why=='pc'?'pc':rebootAt&&now-rebootAt<6e4?'rst':why=='login'?'auth':why=='lim'?'lim':why=='busy'?tries>1?'busy':'wait':failed?tries>1?'off':'check':asked&&now-asked>1e3?'wait':back?'back':'ok';
   if(kind!='back'&&RED.includes(kind))back=null;
-  const was=old,red=RED.includes(kind),card=!['ok','wait','check'].includes(kind),W=$('wait'),h0=W.offsetHeight;
+  const was=old,red=RED.includes(kind),card=!['ok','wait','check','upd'].includes(kind),W=$('wait'),h0=W.offsetHeight;
   old=!['ok','wait','back'].includes(kind)&&(kind!='busy'||now-last>1e4);
   if(was&&!old)lockTill=now+1e3; // a tap meant for the card must not hit a control
   R.classList.toggle('bad',red);R.classList.toggle('warn',['check','busy','rst'].includes(kind));R.classList.toggle('back',kind=='back');R.classList.toggle('old',old);
@@ -130,6 +133,8 @@ function view(){
   if(p>0)$('pt').textContent=t('pausedT',Math.floor(p/6e4),Math.floor(p%6e4/1e3));
   $('finding').hidden=!(f>0)||updating||D.light==6; // an update ends it
   if(built)lights();
+  if(free&&(old||now>till||!D.passwordSet))askAgain();
+  freeLeft();
   if(f>0)$('fdt').textContent=t('findT',Math.ceil(f/1e3));
   const w=D.sweep||[0],l=w[3]-(now-D.at)/1e3;
   $('swn').hidden=!(w[0]&&l>0);
