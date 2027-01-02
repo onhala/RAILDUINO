@@ -7,7 +7,7 @@
 
 Upravený firmware pro desky **Railduino**, vzdálené vstupy a výstupy pro Loxone a další řídicí systémy. Vychází z projektu [PavSedl/RAILDUINO](https://github.com/PavSedl/RAILDUINO), jehož autorem je Ing. Pavel Sedláček. Tohle je nezávislá odbočka, ne oficiální firmware výrobce.
 
-> **In English:** An independent fork of the Railduino firmware (Arduino Mega 2560 I/O modules for Loxone). It adds a password-protected web interface, a live message log, firmware updates over the network and many reliability fixes, all tested in a board simulator. The LED module web is in English too, and so is the [user manual](https://onhala.github.io/RAILDUINO/).
+> **In English:** An independent fork of the Railduino firmware (Arduino Mega 2560 I/O modules for Loxone). It adds a password-protected web interface, a live message log, firmware updates over the network and many reliability fixes, tested in a board simulator. The LED firmware is also tested on a real module, the relay firmware not yet. The LED module web is in English too, and so is the [user manual](https://onhala.github.io/RAILDUINO/).
 
 ![Webová stránka LED desky s ukázkovými daty](docs/media/led_web_prehled.png)
 
@@ -56,7 +56,7 @@ Podrobnosti a omezení, která zůstávají, jsou v [bezpečnostní kontrole](de
 | Deska | Verze v `master` | Vyzkoušeno |
 |---|---|---|
 | LED | `22122026.8.4.1` | v simulátoru i na skutečné desce na stole, osmihodinová noční zkouška bez chyby (194 ze 194 částí) |
-| Reléová | `22122026.6` | v simulátoru, záznam o zkoušce na skutečné desce zatím není |
+| Reléová | `22122026.6` | zatím jen v simulátoru, zkouška na stole se chystá |
 
 Cílem je společný firmware a stejný web pro obě desky. Používáš ho na vlastní odpovědnost, **vyzkoušej ho nejdřív na stole, ne v rozvaděči**.
 
