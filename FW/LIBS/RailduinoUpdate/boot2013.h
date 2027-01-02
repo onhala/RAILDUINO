@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Locked bootloader of Arduino (stk500boot_v2_mega2560, Mar 7 2013, lock bits 0xCF): interrupts never come while it runs.
 // Its command for writing a page ends by a jump to address 0 when r7 is not 0 ("leave the bootloader"), RAM and the stack stay.
 // The start of the firmware (.init1) and the copier recognize this return by GPIOR2, any reset clears it.

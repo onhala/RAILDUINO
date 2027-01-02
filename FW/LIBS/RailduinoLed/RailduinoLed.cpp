@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "RailduinoLed.h"
 
 void sendLed(byte pin, byte red, byte green, byte blue) {

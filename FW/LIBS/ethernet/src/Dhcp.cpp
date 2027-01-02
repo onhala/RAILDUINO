@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, December 2026: https://github.com/onhala/RAILDUINO
 // DHCP Library v0.3 - April 25, 2009
 // Author: Jordan Terrell - blog.jordanterrell.com
 

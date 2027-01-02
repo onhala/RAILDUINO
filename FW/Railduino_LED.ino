@@ -1,5 +1,7 @@
 /*
     Copyright (C) 2021  Ing. Pavel Sedlacek
+    Copyright (C) 2026-2027  Ondřej Hala
+    Modified version, changes since December 2026: https://github.com/onhala/RAILDUINO
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or

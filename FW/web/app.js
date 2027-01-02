@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Page of the LED module. Texts are in lang/*.json, build.py puts everything into one compressed file.
 // LANGS = {cs:{key:text},en:{...}} is added by build.py
 const $=i=>document.getElementById(i),R=document.documentElement,Q=s=>document.querySelectorAll(s);

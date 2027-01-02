@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, December 2026: https://github.com/onhala/RAILDUINO
 /* Copyright 2018 Paul Stoffregen
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy of this

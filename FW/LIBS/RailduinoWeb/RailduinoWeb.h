@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
   RailduinoWeb - common parts of the Railduino webserver (relay module FW 2.1 and LED module)
 

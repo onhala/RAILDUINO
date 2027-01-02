@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 // ---------------------------------------------------------------- drawing of the module
 // 6 terminal blocks of 12 as on the module: LED 1-4, 5-8, analog outputs / LED 9-12, 13-16, 1-Wire + RS485 + power
 // Column of a voltage filled from the bottom, the same in the drawing and in the tiles of the outputs. x, y = its middle, h = its height

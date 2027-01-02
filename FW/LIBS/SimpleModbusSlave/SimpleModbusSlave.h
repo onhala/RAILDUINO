@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, January 2027: https://github.com/onhala/RAILDUINO
 #ifndef SIMPLE_MODBUS_SLAVE_H
 #define SIMPLE_MODBUS_SLAVE_H
 

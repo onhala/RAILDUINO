@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
   RailduinoUpdate - update of the firmware over the web without a change of the bootloader and without an ISP programmer
 

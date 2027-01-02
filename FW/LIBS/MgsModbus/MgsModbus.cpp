@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, December 2026 and January 2027: https://github.com/onhala/RAILDUINO
 #include "MgsModbus.h"
 #include <SPI.h>
 #include <utility/w5100.h>

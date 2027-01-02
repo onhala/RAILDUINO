@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
   RailduinoDebug - diagnostics of Railduino modules over the web, without USB
 
