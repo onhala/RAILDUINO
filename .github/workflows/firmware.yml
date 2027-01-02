@@ -84,3 +84,5 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tests/sim/${{ matrix.zkouska }}
+        env:
+          CHROME: /usr/bin/google-chrome   # Chromium z Ubuntu se na strojích GitHubu nespustí
