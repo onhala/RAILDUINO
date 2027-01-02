@@ -11,4 +11,6 @@
 | `FastLED` | FastLED | [MIT](FastLED/LICENSE) | ne |
 | `WiFiManager` | tzapu | [MIT](WiFiManager/LICENSE) | ne, firmware ji nepoužívá |
 
-**Známý problém:** podmínka knihovny `DS2438` se neslučuje s GPL. Knihovna je už v původním projektu a bude se nahrazovat.
+**Známý problém:** knihovna `DS2438` dovoluje jen nekomerční použití a to se neslučuje s GPL. Je už v původním projektu. Plánuje se náhrada vlastním kódem nebo knihovnou se svobodnou licencí, do té doby platí omezení pro firmware obou desek.
+
+**Nová knihovna** musí mít licenci slučitelnou s GPL-3.0, třeba MIT, BSD, Apache-2.0 nebo LGPL. Přidej ji do tabulky, a když ji změníš, napiš to i do záhlaví změněných souborů.
