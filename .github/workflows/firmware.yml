@@ -2,16 +2,13 @@ name: firmware
 # Překlad firmwarů a testy v simulátoru. Nic nepublikuje, dokumentaci má na starosti ci.yml.
 # Veřejný repozitář má běžné stroje GitHubu zdarma, proto se pouští všechno, co jde bez skutečné desky.
 on:
-  pull_request:
-    paths:
-      - 'FW/**'
-      - 'tests/**'
-      - '.github/workflows/firmware.yml'
+  pull_request:              # bez paths: povinné kontroly se musí ohlásit i u změny dokumentace, jinak by nešla sloučit
   schedule:
     - cron: '17 1 * * 0'   # v neděli v noci, s jinými náhodnými vstupy a delším během. Běží jen nad hlavní větví
   workflow_dispatch:
 permissions:
   contents: read
+  checks: read
 concurrency:
   group: firmware-${{ github.ref }}
   cancel-in-progress: true
@@ -21,8 +18,41 @@ env:
   KROKY: ${{ github.event_name == 'schedule' && '400000' || '40000' }}
   SOAK: ${{ github.event_name == 'schedule' && '600' || '60' }}
 jobs:
+  zmeny:
+    name: co se změnilo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      simulator: ${{ steps.zmeny.outputs.simulator }}
+      deska: ${{ steps.zmeny.outputs.deska }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: zmeny
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UDALOST: ${{ github.event_name }}
+          ZAKLAD: ${{ github.event.pull_request.base.sha }}
+          HLAVA: ${{ github.event.pull_request.head.sha }}
+          MINULE: ${{ github.event.before }}
+        run: |
+          simulator=true; deska=false
+          if [ "$UDALOST" = pull_request ]; then
+            git diff --quiet "$ZAKLAD...$HLAVA" -- FW tests .github/workflows/firmware.yml ':!tests/protokoly' && simulator=false
+            git diff --quiet "$ZAKLAD...$HLAVA" -- FW ':!FW/**/*.md' ':!FW/*.md' || deska=true
+            # přibyl jen protokol nebo text a předchozí stav simulátorem prošel: nepouštět ho znovu
+            if [ $simulator = true ] && [ -n "$MINULE" ] && git cat-file -e "$MINULE^{commit}" 2>/dev/null && git diff --quiet "$MINULE" "$HLAVA" -- . ':!tests/protokoly' ':!*.md'; then
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$MINULE/check-runs?check_name=simulator" --jq '.check_runs[0].conclusion')" = success ] && simulator=false
+            fi
+          fi
+          echo "simulátor: $simulator, zkouška na desce: $deska"
+          echo "simulator=$simulator" >> "$GITHUB_OUTPUT"; echo "deska=$deska" >> "$GITHUB_OUTPUT"
   simulator:
     name: ${{ matrix.cast }}
+    needs: zmeny
+    if: needs.zmeny.outputs.simulator == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
@@ -81,6 +111,8 @@ jobs:
           retention-days: 7
   prohlizec:
     name: web v prohlížeči (${{ matrix.jadro }})
+    needs: zmeny
+    if: needs.zmeny.outputs.simulator == 'true'
     runs-on: ${{ matrix.stroj }}
     timeout-minutes: 30
     strategy:
@@ -96,3 +128,31 @@ jobs:
       - run: python3 tests/sim/${{ matrix.zkouska }}
         env:
           CHROME: /usr/bin/google-chrome   # Chromium z Ubuntu se na strojích GitHubu nespustí
+  # Dvě povinné kontroly pro sloučení. Jména musí souhlasit s pravidlem „Ochrana masteru“.
+  vysledek:
+    name: simulator
+    needs: [zmeny, simulator, prohlizec]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Všechny části prošly, nebo nebyly potřeba
+        env:
+          VYSLEDKY: ${{ needs.zmeny.result }} ${{ needs.simulator.result }} ${{ needs.prohlizec.result }}
+        run: |
+          echo "$VYSLEDKY"
+          case " $VYSLEDKY " in *" failure "*|*" cancelled "*) exit 1;; esac
+  deska:
+    name: zkouška na desce
+    needs: [zmeny, vysledek]
+    if: needs.zmeny.outputs.deska == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: deska   # čeká na ruční schválení: firmware prošel zkouškou na stole
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Změněná verze má vyhovující protokol
+        run: python3 tests/bench/protokol.py --kontrola "${{ github.event.pull_request.base.sha }}"
