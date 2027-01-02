@@ -1,0 +1,40 @@
+name: Chyba / Bug
+description: Něco nefunguje, jak má / Something does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nepiš sem hesla ani adresy své sítě. English is fine too.
+        Bezpečnostní chyby nahlas [soukromě](https://github.com/onhala/RAILDUINO/security/advisories/new).
+  - type: dropdown
+    id: deska
+    attributes:
+      label: Deska / Module
+      options: [LED, Reléová / Relay]
+    validations:
+      required: true
+  - type: input
+    id: verze
+    attributes:
+      label: Verze firmwaru / Firmware version
+      description: Je na webu desky / Shown on the module web page
+      placeholder: "22122026.8.4.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: spojeni
+    attributes:
+      label: Připojení / Connection
+      options: [UDP, Modbus TCP, RS485 text, Modbus RTU, jen web / web only]
+  - type: textarea
+    id: popis
+    attributes:
+      label: Co se stalo a co mělo / What happened and what was expected
+    validations:
+      required: true
+  - type: textarea
+    id: zaznam
+    attributes:
+      label: Záznam zpráv z Ladění / Log from the Debug page
+      render: text

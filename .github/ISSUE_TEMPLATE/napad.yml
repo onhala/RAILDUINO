@@ -1,0 +1,10 @@
+name: Nápad / Idea
+description: Návrh nové funkce nebo změny / Suggestion for a feature or a change
+labels: [enhancement]
+body:
+  - type: textarea
+    id: popis
+    attributes:
+      label: Co by mělo jít a k čemu / What should be possible and why
+    validations:
+      required: true
