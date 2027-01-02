@@ -43,6 +43,14 @@ jobs:
             prikaz: $SIM soak relay $SOAK 1 && $SIM soak relay $SOAK $SEED
           - cast: výpadky proudu při aktualizaci
             prikaz: $SIM cuts
+          - cast: přechod mezi verzemi
+            prikaz: $SIM upgrades
+          - cast: výpadky při ukládání nastavení
+            prikaz: $SIM settings led && $SIM settings relay
+          - cast: opotřebení EEPROM
+            prikaz: $SIM wear led $SOAK && $SIM wear relay $SOAK
+          - cast: RAM, velikost a zdržení
+            prikaz: $SIM limits
           - cast: zkrácená noc LED
             prikaz: $SIM release && $SIM noc
           - cast: zkouška ze stolu relé
@@ -84,3 +92,5 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tests/sim/${{ matrix.zkouska }}
+        env:
+          CHROME: /usr/bin/google-chrome   # Chromium z Ubuntu se na strojích GitHubu nespustí

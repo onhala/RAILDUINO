@@ -61,13 +61,16 @@ static void csn(avr_irq_t*i,uint32_t v,void*p){cs=v;if(!v)fp=0;}
 static char ub[256];static int un;static void ser(avr_irq_t*i,uint32_t v,void*p){if(v=='\n'){ub[un]=0;printf("%9.1f  RS485 '%s'\n",ms(),ub);un=0;}else if(v!='\r'&&un<250)ub[un++]=v;}
 static void ser0(avr_irq_t*i,uint32_t v,void*p){static char b[256];static int n;if(v=='\n'){b[n]=0;printf("%9.1f  USB '%s'\n",ms(),b);n=0;}else if(v!='\r'&&n<250)b[n++]=v;}
 #include <signal.h>
+/* Kolikrát se zapsal který bajt EEPROM, na konci se vypíše */
+static avr_io_write_t eeW;static void*eeP;static long eeN[4096];
+static void eecr(avr_t*a,avr_io_addr_t d,uint8_t v,void*p){if((a->data[0x3f]&6)==4&&v&2)eeN[(a->data[0x41]|a->data[0x42]<<8)&4095]++;eeW(a,d,v,eeP);}
 int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] */
  signal(SIGPIPE,SIG_IGN);setvbuf(stdout,0,_IOLBF,0);int addr=atoi(v[2]);double end=atof(v[3]);unsigned la=strtoul(v[5],0,16);
  A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
  elf_firmware_t f={0};if(strstr(v[1],".bin")){FILE*q=fopen(v[1],"r");fread(A->flash,1,262144,q);A->codeend=A->flashend;A->pc=A->reset_pc=0x3e000;}else if(strstr(v[1],".hex")){uint32_t dz,st;u8*d=read_ihex_file(v[1],&dz,&st);memcpy(A->flash+st,d,dz);A->codeend=A->flashend;A->pc=0;}else{elf_read_firmware(v[1],&f);avr_load_firmware(A,&f);A->frequency=16000000;}
  A->avcc=A->aref=A->vcc=5000;
  u8 ee[4096];memset(ee,255,4096);FILE*e=strcmp(v[4],"-")?fopen(v[4],"r"):0;if(e){fread(ee,1,4096,e);fclose(e);}
- avr_eeprom_desc_t ed={ee,0,4096};avr_ioctl(A,AVR_IOCTL_EEPROM_SET,&ed);
+ avr_eeprom_desc_t ed={ee,0,4096};avr_ioctl(A,AVR_IOCTL_EEPROM_SET,&ed);eeW=A->io[0x3f-0x20].w.c;eeP=A->io[0x3f-0x20].w.param;A->io[0x3f-0x20].w.c=eecr;
  uint32_t fl=0;for(char*q="03";*q;q++){avr_ioctl(A,AVR_IOCTL_UART_GET_FLAGS(*q),&fl);fl&=~AVR_UART_FLAG_STDIO;avr_ioctl(A,AVR_IOCTL_UART_SET_FLAGS(*q),&fl);}
  avr_irq_register_notify(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('3'),UART_IRQ_OUTPUT),ser,0);
  avr_irq_register_notify(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('0'),UART_IRQ_OUTPUT),ser0,0);
@@ -95,8 +98,10 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  if(led)for(int i=0;i<16;i++)model[i*5+3]=255;
  const char*AU="Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==";
  double t00=getenv("T0")?atof(getenv("T0")):0;
- const char*E_OVERWRITE=getenv("OVERWRITE");const char*E_TRACE=getenv("TRACE");
+ const char*E_JUMPS=getenv("JUMPS");double nextJ=5000;const char*E_OVERWRITE=getenv("OVERWRITE");const char*E_TRACE=getenv("TRACE");
  while(ms()<end){
+  // JUMPS=1: čas poskočí každou půlvteřinu až o 4 hodiny, za minutu tak projde několik dní
+  if(E_JUMPS&&!first&&!paused&&httpsock<0&&ms()>nextJ&&A->sreg[7]){nextJ=ms()+500;uint32_t j=1000+rand()%14400000;WR32(aMil,RD32(aMil)+j);jumped+=j;nJump++;}
   if(soak&&ms()>nextEv){
    if(first){first=0;if(t00>0&&A->sreg[7]){WR32(aMil,(uint32_t)t00);}else if(t00>0)first=1;}
    nextEv=ms()+15+rand()%60; int busy=httpsock>=0;
@@ -166,4 +171,5 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
   if(c>7){unsigned b=strtoul(v[7],0,16);unsigned q=A->data[b]|A->data[b+1]<<8;if(q>hb&&q<0x2200)hb=q;}
  }
  avr_eeprom_desc_t g={0,0,4096};g.ee=ee;avr_ioctl(A,AVR_IOCTL_EEPROM_GET,&g);FILE*o=fopen("ee.out","w");fwrite(g.ee,1,4096,o);fclose(o);
+ printf("EEPROM settings %ld days %.2f writes",nSet,(ms()+jumped)/864e5);for(int i=0;i<4096;i++)if(eeN[i])printf(" %d:%ld",i,eeN[i]);puts("");
  printf("%9.1f  END\n",ms());}

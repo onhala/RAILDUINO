@@ -9,6 +9,10 @@
   python3 run.py cuts                     výpadky proudu při aktualizaci
   python3 run.py soak relay 60            dlouhý běh, 60 s simulovaného času (relay|led)
   python3 run.py fuzz 40000 1             náhodné vstupy s kontrolou paměti (počet kroků, semínko)
+  python3 run.py upgrades                 každá vydaná verze -> nová -> zpátky, nastavení zůstane (i jen led, relay nebo číslo verze)
+  python3 run.py settings led             výpadek napájení při každém zápisu hesla a nastavení (relay|led)
+  python3 run.py wear led 60              kolikrát se za dlouhý běh zapisuje do EEPROM (relay|led)
+  python3 run.py limits                   RAM, velikost a nejdelší průchod proti meze.json, `limits ulozit` je přepíše
   python3 run.py release                  zkopíruje přeložené firmwary do ../bench/firmware
 """
 import json, os, random, re, shutil, struct, subprocess, sys, zlib
@@ -449,6 +453,9 @@ if __name__ == '__main__':
     elif a[0] == 'faults': sys.exit(faults(a[1:]))
     elif a[0] == 'cuts': sys.exit(cuts())
     elif a[0] == 'soak': sys.exit(soak(*a[1:]))
+    elif a[0] in ('upgrades', 'settings', 'wear', 'limits'):
+        import robust
+        sys.exit(bool(robust.upgrades(a[1:]) if a[0] == 'upgrades' else robust.limits(save=a[1:] == ['ulozit']) if a[0] == 'limits' else getattr(robust, a[0])(*a[1:])))
     elif a[0] == 'release': release()
     elif a[0] == 'bench': sys.exit(subprocess.run([sys.executable, '-u', os.path.join(HERE, 'bench_sim.py'), *a[1:]]).returncode)
     elif a[0] == 'noc': sys.exit(subprocess.run([sys.executable, '-u', os.path.join(HERE, 'noc_sim.py'), *a[1:]]).returncode)
