@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, December 2026: https://github.com/onhala/RAILDUINO
 /*
  *   DS2438.h
  *

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
   Copier for the locked bootloader, see ../boot2013.h. The order of writes is the same as in copier.c.
 

@@ -26,8 +26,8 @@
 >      11 - LSB: analog output 1  
 >      12 - LSB: analog output 2  
 >      13 - bits 208-215: digital inputs 1-8  
->      14 - bits 216-223: digital inputs 9-16  
->      15 - bits 224-231: digital inputs 17-24  
+>      14 - bits 224-231: digital inputs 9-16  
+>      15 - bits 240-247: digital inputs 17-24  
 >      16 - analog input 1 (0-1023)  
 >      17 - analog input 2 (0-1023)  
 >      18 - bit 288: reset (bit 0)  

@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Shared by the firmware and the copier - flash layout and the call of the bootloader
 #ifndef RAILDUINO_UPDATE_LAYOUT_H
 #define RAILDUINO_UPDATE_LAYOUT_H

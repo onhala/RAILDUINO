@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, December 2026 and January 2027: https://github.com/onhala/RAILDUINO
 #include "SimpleModbusSlave.h"
 #include "HardwareSerial.h"
 
@@ -19,6 +20,7 @@ unsigned int errorCount;
 unsigned long T1_5; // inter character time out
 unsigned long T3_5; // frame delay
 HardwareSerial* ModbusPort;
+bool (*modbus_write_filter)() = 0;
 
 // function definitions
 void exceptionResponse(unsigned char exception);
@@ -152,6 +154,8 @@ unsigned int modbus_update()
 					  else
 						  exceptionResponse(2); // exception 2 ILLEGAL DATA ADDRESS
 				  }
+					else if ((function == 6 || function == 16) && modbus_write_filter && !modbus_write_filter())
+						exceptionResponse(6); // exception 6 SLAVE DEVICE BUSY, nothing for a broadcast
 					else if (function == 6)
 					{
 						if (startingAddress < holdingRegsSize) // check exception 2 ILLEGAL DATA ADDRESS

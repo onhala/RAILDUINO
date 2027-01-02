@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, December 2026 and January 2027: https://github.com/onhala/RAILDUINO
 /*
   MgsModbus.h - an Arduino library for a Modbus TCP master and slave.
   V-0.1.1 Copyright (C) 2013  Marco Gerritse

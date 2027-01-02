@@ -70,6 +70,7 @@ Sady spuštěné s `-e PROF=0,1e9` nechají `prof.out` ve složce každého běh
 - `dhcpbad 1..5`: odpověď DHCP uříznutá, pro jiný dotaz, s vadnou délkou, odmítnutá, poslaná dvakrát, `6` náhodný obsah, `0` zase v pořádku
 - `from 192.168.50.66`: další požadavky a příkazy přijdou z této adresy
 - `mb 00 01 …`: dotaz Modbus TCP po bajtech. S `lag 900000 900000` se chová jako klient, který nečte odpovědi
+- `rtu 03 06 00 5a 00 78`: dotaz Modbus RTU na RS485, kontrolní součet doplní simulátor. Chce přepínač 6, ve `faults` to dělá `f_rtu`
 - `vcc 3800`: napětí procesoru v mV, `flip ADRESA`: poškozený bit firmwaru
 - `chip x`: síťový čip zapomene nastavení, procesor běží dál
 - `net0 x`, `net1 x`: výpadek a návrat sítě, `poke ADRESA HODNOTA`: 32bitová proměnná v RAM (test přetečení `millis()`)

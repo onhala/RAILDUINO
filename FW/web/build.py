@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Builds the page of the LED module: index.html + app.js + view.js + lang/*.json -> ../LIBS/RailduinoPanel/panel_page.h
 
   python3 build.py            all languages

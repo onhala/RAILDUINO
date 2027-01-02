@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
   Copier of a new firmware - the second stage of the update over the web
 

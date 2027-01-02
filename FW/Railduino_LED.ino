@@ -1,5 +1,7 @@
 /*
     Copyright (C) 2021  Ing. Pavel Sedlacek
+    Copyright (C) 2026-2027  Ondřej Hala
+    Modified version, changes since December 2026: https://github.com/onhala/RAILDUINO
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -89,7 +91,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.8.4.1"
+#define fwVer "LED 1.1 22122026.8.5.1"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -182,7 +184,7 @@ const byte ledOutPins[numOfLEDControllers] = {29, 27, 25, 23, 21, 20, 19, 18, 47
 const byte anaOutPins[numOfAnaOuts] = {44, 45, 46, 2, 3, 5, 6, 7, 8, 9, 11, 12};
 #define numOfDipSwitchPins 7
 const byte dipSwitchPins[numOfDipSwitchPins] = {57, 58, 59, 62, 56, 55, 54};
-byte dipAtStart;                // bit 0 = switch 1, only 7 switches are connected to the processor
+byte dipAtStart;                // bits 0 to 3 = switches 4 to 1 (address 1, 2, 4, 8), bits 4 to 6 = switches 5 to 7, only 7 switches are connected to the processor
 #define numOfLedPins 2
 const byte ledPins[numOfLedPins] = {13, 17};
 int boardAddress = 0;
@@ -238,6 +240,8 @@ bool gatewayDown = false;        // gateway does not answer, but commands are co
 unsigned long lastCommandTime = 0;
 unsigned long lastWebTime = 0;   // last request, 0 = none
 unsigned long commandCount = 0;  // commands for this module received over LAN since start
+unsigned long heardTime = 0;     // last command of the master by any way: UDP, text on RS485, a write over Modbus
+bool heard = false;
 word commandsNow = 0, commandsPerSecond = 0;
 IPAddress ethIP, ethSubnet, ethGateway, ethDns; // last known IP configuration (restored after re-init)
 
@@ -344,7 +348,8 @@ void setup() {
     security.begin(EEPROM_SECURITY);
     Mb.MbsFilter = [](IPAddress ip) -> boolean { return security.commandAllowed(ip); };
     Mb.MbsSingle = true;
-    Mb.MbsWriteFilter = []() -> boolean { return !debug.paused(); }; // registers can be read during the pause
+    Mb.MbsWriteFilter = []() -> boolean { heardMaster(); return !debug.paused(); }; // registers can be read during the pause
+    modbus_write_filter = []() -> bool { heardMaster(); return !debug.paused(); };  // the same for Modbus RTU
     // 5 presses of the reset button in a row = default settings. Both lights blink fast for 3 s first, another reset cancels it
     if (debug.pressed(5)) {
       for (byte i = 0; i < 30; i++) {
@@ -1028,6 +1033,11 @@ void statusMsg() {
   sendMsg();
 }
 
+void heardMaster() {
+  heard = true;
+  heardTime = millis();
+}
+
 unsigned long updateSeen = 0;    // last request of a running update, 0 = none
 #define updateSilence 20000      // ms, then the page has been closed, an unfinished update does not hold the lights
 bool updateLight() { return updateSeen && update.running() && millis() - updateSeen < updateSilence; }
@@ -1038,7 +1048,7 @@ byte lightState() {
   if (ethOn && !dhcpSuccess) return 2;
   if (ethOn && pingFailCount > 0) return 3;
   if (moduleFault()) return 5;
-  return ethOn && !commandCount ? 4 : 1;
+  return ethOn && !heard ? 4 : 1;
 }
 
 unsigned long trafficStart = 0;
@@ -1605,7 +1615,7 @@ bool liveSteps(Panel& out, unsigned int n) {
   }
   out.print(F("],\"up\":")); out.print(millis() / 1000);
   out.print(F(",\"cmdAge\":")); // seconds since the last command, -1 = none since the start
-  if (commandCount) out.print((millis() - lastCommandTime) / 1000); else out.print(-1);
+  if (heard) out.print((millis() - heardTime) / 1000); else out.print(-1);
   out.print(F(",\"supply\":")); out.print(supply);
   out.print(F(",\"dipNow\":")); out.print(readDip());
   if (vccBad) out.print(F(",\"lowV\":1"));
@@ -1947,7 +1957,7 @@ boolean receivePacket(String *cmd) {
     commandFromWeb = debug.takeTestCommand(cmd);
     if (commandFromWeb) return true;
 
-    if (!rtuOn && receiveRS485(cmd)) return true;
+    if (!rtuOn && receiveRS485(cmd)) { heardMaster(); return true; }
     
     if (ethOn) {
       int packetSize = udpRecv.parsePacket();
@@ -1964,6 +1974,7 @@ boolean receivePacket(String *cmd) {
           commandReceived = true;
           lastCommandTime = millis();
           commandCount++;
+          heardMaster();
           commandsNow++;
           *cmd = String(inputPacketBuffer + boardAddressRailStr.length());
           cmd->trim();

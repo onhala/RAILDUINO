@@ -109,7 +109,7 @@ LED deska od 22122026.8.
   - Pokles asi o 6 % pod obvyklé napětí deska zapíše do záznamu událostí s časem a nejnižší hodnotou, nejvýš jednou za minutu. Záznam vznikne 3 s po návratu napětí, nebo hned po startu, když RAM výpadek přežila.
   - Start po takovém poklesu se nepočítá jako stisk resetu. Krátký výpadek, který RAM přežije, totiž jinak vypadá stejně jako tlačítko.
 
-- **Výpadek při ukládání hesla** (zápis trvá asi 0,14 s): neplatí staré ani nové heslo, web je jen pro čtení a nahoře píše, že se heslo nestihlo uložit a má se nastavit znovu. Pozná se podle značky `SEC_WRITING` v EEPROM. Do nastavení nového hesla ho může nastavit kdokoli v síti, stejně jako u nové desky. Ostatní nastavení zůstane. Reléová deska ukáže jen obecné upozornění, že heslo není nastavené.
+- **Výpadek při ukládání hesla** (zápis trvá asi 0,14 s): neplatí staré ani nové heslo, web je jen pro čtení a nahoře píše, že se heslo nestihlo uložit a má se nastavit znovu. Pozná se podle značky `SEC_WRITING` v EEPROM. Výpadek přesně při zápisu značky ji nechá smazanou (0xFF): když součet záznamu sedí, platí dál uložené heslo, jinak deska hlásí ztrátu. Celý záznam 0xFF = heslo nikdy nebylo nastavené. Do nastavení nového hesla ho může nastavit kdokoli v síti, stejně jako u nové desky. Ostatní nastavení zůstane. Reléová deska ukáže jen obecné upozornění, že heslo není nastavené.
 
 ## Než změníš firmware
 

@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, January 2027: https://github.com/onhala/RAILDUINO
 #ifndef SIMPLE_MODBUS_SLAVE_H
 #define SIMPLE_MODBUS_SLAVE_H
 
@@ -54,6 +55,7 @@
 
 // function definitions
 unsigned int modbus_update();
+extern bool (*modbus_write_filter)(); // optional: returns false when registers must not be written now, the master gets exception 6 (busy)
 void modbus_update_comms(long baud, unsigned char byteFormat, unsigned char _slaveID);
 void modbus_configure(HardwareSerial *SerialPort,
 											long baud,

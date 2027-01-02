@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Compiles the copier and stores it as an array to ../copier.h
 set -e; cd "$(dirname "$0")"; T=$(mktemp -d)
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wno-main -fno-jump-tables -ffunction-sections -nostartfiles -Wl,--gc-sections \

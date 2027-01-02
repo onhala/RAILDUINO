@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Page of the LED module without a module: python3 preview.py [port], then http://127.0.0.1:8099
 State of the pretended module: http://127.0.0.1:8099/mode?ok | off | busy | login | restart | many (20 sensors) | usb (without 24 V) | wire (faults of 1-Wire) | open (nobody on 1-Wire) | quiet (no command yet) | nopw (no password) | lost (password was not saved) | damaged (firmware) | lowv (5 V too low) | dip (switch changed) | no5v (sensors without 5 V)"""
 import http.server, json, os, runpy, sys, time

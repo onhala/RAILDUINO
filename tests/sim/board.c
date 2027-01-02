@@ -71,7 +71,8 @@ static void spi(avr_irq_t*i,uint32_t v,void*p){u8 o=0;if(!cs&&w51){spi51(v,&o);a
 static void access_(int wr,u8 v,u8*o){u8*m=mem(wr);if(wr){int b=h[2]>>3;if(b==0&&ad==0&&(v&0x80)){memset(sr,0,sizeof sr);memset(com,0,64);com[0x39]=4,com[0x19]=7,com[0x1a]=0xd0,com[0x1b]=8;if(w51){com[0x1a]=0x55;com[0x1b]=0x55;com[0x17]=7;com[0x18]=0xd0;com[0x19]=8;}}
      else if(b==0&&ad==0x39);else if((b&3)==1&&(ad&255)==1)cmd(b>>2,v);else if((b&3)==1&&(ad&255)==2)*m&=~v;else *m=v;}else *o=*m;ad++;}
 static void csn(avr_irq_t*i,uint32_t v,void*p){cs=v;if(!v)fp=0;}
-static char ub[256];static int un;static void ser(avr_irq_t*i,uint32_t v,void*p){if(v=='\n'){ub[un]=0;printf("%9.1f  RS485 '%s'\n",ms(),ub);un=0;}else if(v!='\r'&&un<250)ub[un++]=v;}
+static char ub[256];static int un;static int rsn=-1,rtu; /* rtu = binary bytes on RS485 (Modbus RTU), rsn = length of a binary request */
+static void ser(avr_irq_t*i,uint32_t v,void*p){if(rtu){printf("%9.1f  RTU TX %02x\n",ms(),(unsigned)v&255);return;}if(v=='\n'){ub[un]=0;printf("%9.1f  RS485 '%s'\n",ms(),ub);un=0;}else if(v!='\r'&&un<250)ub[un++]=v;}
 static void ser0(avr_irq_t*i,uint32_t v,void*p){static char b[256];static int n;if(v=='\n'){b[n]=0;printf("%9.1f  USB '%s'\n",ms(),b);n=0;}else if(v!='\r'&&n<250)b[n++]=v;}
 
 // ---------------- 1-Wire slaves
@@ -216,8 +217,9 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"from")){int q[4];sscanf(a,"%d.%d.%d.%d",q,q+1,q+2,q+3);for(int z=0;z<4;z++)CIP[z]=q[z];}
    else if(!strcmp(k,"vanish")){for(int q=0;q<8;q++)if(q==httpsock)vanish=q;printf("%9.1f  client vanished (sock %d)\n",ms(),vanish);}
    else if(!strcmp(k,"rs")){rsp=0;strcpy(rss,a);int l=strlen(rss);if(l&&rss[l-1]=='~')rss[l-1]=0;else strcat(rss,"\n");printf("%9.1f  RS485 IN '%s'\n",ms(),a);} // ~ at the end = no line ending
+   else if(!strcmp(k,"rtu")){int o,x,n=0;unsigned c=0xffff;while(sscanf(a,"%x%n",&x,&o)==1&&n<440){rss[n++]=x;a+=o;c^=x;for(int j=0;j<8;j++)c=c&1?c>>1^0xa001:c>>1;}rss[n++]=c;rss[n++]=c>>8;rsn=n;rsp=0;rtu=1;printf("%9.1f  RTU RX %d bytes\n",ms(),n);} // request of Modbus RTU in hex, the checksum is added
    else if(!strcmp(k,"part")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);u8 d[900];memset(d,'x',sizeof d);memcpy(d,"GET /",5);push(q,d,atoi(a));printf("%9.1f  unfinished request of %d bytes, sock %d\n",ms(),atoi(a),q);break;}} // the module waits for the rest
-   else if(!strcmp(k,"hang")){u8*f=A->flash;for(x=0x200;f[x]!=0xff||f[x+1]!=0xcf;x+=2);A->pc=x;printf("%9.1f  HANG at %x\n",ms(),x);} // endless loop, the watchdog has to help
+   else if(!strcmp(k,"hang")){u8*f=A->flash;for(x=0x200;f[x]!=0xff||f[x+1]!=0xcf;x+=2);A->pc=x;A->sreg[7]=1;printf("%9.1f  HANG at %x\n",ms(),x);} // endless loop with interrupts on, the watchdog has to help (with interrupts off millis() stops and the module takes it for the reset button)
    else if(!strcmp(k,"reset")){rstby=atoi(a);ie++;printf("%9.1f  RESET BY %d\n",ms(),rstby);goto powercut;} // keeps RAM
    else if(!strcmp(k,"idle")){int q;for(q=0;q<8;q++)if(sr[q][3]==0x14&&g16(sr[q]+4)==80){sr[q][3]=0x17;memcpy(sr[q]+0x0c,CIP,4);printf("%9.1f  idle connection, sock %d\n",ms(),q);break;}if(q==8)printf("%9.1f  idle: no LISTEN 80 socket\n",ms());}
    else if(!strcmp(k,"usb")){usbp=0;strcpy(usbs,a);strcat(usbs,"\n");}
@@ -226,7 +228,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
    else if(!strcmp(k,"stat")){printf("%9.1f  pc=%x\n",ms(),A->pc);printf("%9.1f  STAT loops=%ld maxgap=%.1f ms minSP=0x%04x heapEnd=0x%04x ao1OCR=%d ao2OCR=%d\n",ms(),loops,mx,sp,hb,A->data[0x9c]|A->data[0x9d]<<8,A->data[0x9a]|A->data[0x9b]<<8);mx=0;loops=0;}
    ie++;}
   if(usbp>=0&&ms()>usbt+0.2){if(usbs[usbp]){avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('0'),UART_IRQ_INPUT),(u8)usbs[usbp++]);usbt=ms();}else usbp=-1;}
-  if(rsp>=0&&ms()>rst_+0.1){if(rss[rsp]){avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('3'),UART_IRQ_INPUT),(u8)rss[rsp++]);rst_=ms();}else rsp=-1;}
+  if(rsp>=0&&ms()>rst_+0.1){if(rsn<0?rss[rsp]:rsp<rsn){avr_raise_irq(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('3'),UART_IRQ_INPUT),(u8)rss[rsp++]);rst_=ms();}else rsp=rsn=-1;}
   if(now_)owStep();
   if((bt&255)==0&&E_UDPIN){static int pv[24];int q[24];const char*P[]={"C0","C2","C4","C6","A7","A5","G2","G0","L6","L4","L2","L0"};
    #define OUTP(a) (A->data[(a)[0]=='A'?0x22:(a)[0]=='C'?0x28:(a)[0]=='G'?0x34:0x10b]>>((a)[1]-'0')&1)

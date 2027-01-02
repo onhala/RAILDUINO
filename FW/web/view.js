@@ -1,5 +1,10 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 // ---------------------------------------------------------------- drawing of the module
 // 6 terminal blocks of 12 as on the module: LED 1-4, 5-8, analog outputs / LED 9-12, 13-16, 1-Wire + RS485 + power
+// Column of a voltage filled from the bottom, the same in the drawing and in the tiles of the outputs. x, y = its middle, h = its height
+const tubeOf=(x,y,h=32)=>`<rect x="${x-6}" y="${y-h/2}" width="12" height="${h}" rx="2" class="tube"/><rect x="${x-6}" width="12" rx="2" class="fill" data-y="${y+h/2}" data-h="${h}"/>`;
+const level=(f,v)=>{const h=f.dataset.h*Math.min(1,v/255);f.setAttribute('height',h);f.setAttribute('y',f.dataset.y-h)};
 const TW=28,X0=b=>38+b*354;
 function draw(){
   const s=[],T=(x,y,c,v,a='')=>s.push(`<text x="${x}" y="${y}" class="${c}" ${a}>${v}</text>`);
@@ -10,14 +15,15 @@ function draw(){
     for(let i=0;i<12;i++)s.push(`<circle cx="${x+TW*i+14}" cy="${y+20}" r="8" class="screw"/><path d="M${x+TW*i+9} ${y+25}l10-10" class="slot"/>`);
   }
   const letters=(x,r,l)=>l.forEach((v,i)=>T(x+TW*i+14,r?262:76,'le',v));
-  const group=(id,x,w,r,label,body)=>{s.push(`<g id="${id}" class="hit r${r}" role="button" tabindex="0"><rect x="${x+2}" y="${r?200:64}" width="${w-4}" height="${r?66:66}" rx="8" class="box2"/>`);body();T(x+w/2,r?216:126,'nm',label);s.push('</g>')};
+  // The terminals belong to the target as well, a finger needs more than the small picture
+  const group=(id,x,w,r,label,body)=>{s.push(`<g id="${id}" class="hit r${r}" role="button" tabindex="0"><rect x="${x}" y="${r?165:8}" width="${w}" height="157" fill="transparent"/><rect x="${x+2}" y="${r?200:64}" width="${w-4}" height="${r?66:66}" rx="8" class="box2"/>`);body();T(x+w/2,r?216:126,'nm',label);s.push('</g>')};
   for(let i=0;i<16;i++){
     const r=i>7?1:0,x=X0(Math.floor(i%8/4))+i%4*TW*3;
     group('g'+i,x,84,r,`<tspan class="sm">LED </tspan>${i+1}`,()=>{letters(x,r,['R','G','B']);s.push(`<circle cx="${x+42}" cy="${r?236:97}" r="13" class="lamp"/>`)});
   }
   for(let i=0;i<12;i++){
     const x=X0(2)+i*TW;
-    group('v'+i,x,TW,0,'',()=>{T(x+14,78,'le',i+1);s.push(`<rect x="${x+8}" y="83" width="12" height="30" rx="2" class="tube"/><rect x="${x+8}" width="12" rx="2" class="fill"/>`)});
+    group('v'+i,x,TW,0,'',()=>{T(x+14,78,'le',i+1);s.push(tubeOf(x+14,97,26))});
   }
   T(X0(2)+168,152,'cap','AO 1–12 · 0–10 V');
   const x=X0(2);
@@ -29,11 +35,11 @@ function draw(){
   const go=e=>{
     const g=e.target.closest('.hit');
     if(!g)return;
-    const n=+g.id.slice(1),k=g.id[0];
-    if(k=='g'){sel=n;testTill=0;leds();editor()}
-    else if(g.id=='rs')show('set');
-    else if(k=='v'){pick(n);$('aoh').scrollIntoView({block:'center',behavior:'smooth'})}
-    else $('sens').scrollIntoView({block:'center',behavior:'smooth'});
+    const n=+g.id.slice(1),k=g.id[0],phone=innerWidth<=640;
+    if(k=='g'){sel=n;testTill=0;leds();editor();reveal($('ledh'))}
+    else if(g.id=='rs'){show('set');$('dipS').scrollIntoView()} // RS485 is set by the switches
+    else if(k=='v'){pick(n);if(phone)$('aos').scrollIntoView({behavior:'smooth'});else reveal($('aoh'))} // 12 outputs are too narrow for a finger, so the tiles are shown
+    else $('sens').closest('section').scrollIntoView({behavior:'smooth'});
   };
   $('board').onclick=go;
   $('board').onkeydown=e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();go(e)}};
@@ -44,15 +50,16 @@ function board(){
   $('bme').textContent=me();$('pwr').textContent=t('pwr');
   D.led.forEach((x,i)=>{
     const g=$('g'+i),c=g.querySelector('.lamp'),on=x[3]&&(x[0]||x[1]||x[2]),white=D.testLed==i+1;
-    g.classList.toggle('sel',i==sel);
+    g.classList.toggle('sel',i==sel);g.setAttribute('aria-pressed',i==sel);
     c.classList.toggle('br',!!(on&&x[4]&&!white&&!old));
     c.style.setProperty('--t',x[4]*2+'ms');
     c.style.fill=white?'#fff':on?`color-mix(in srgb,${hex(x)} ${30+x[3]/3.65}%,transparent)`:'';
     g.setAttribute('aria-label','LED '+(i+1)+', '+t((old?'ledWas':'ledState')+(on?x[4]?2:1:0))+(N['l'+i]?', '+N['l'+i]:''));
   });
   D.ao.forEach((v,i)=>{
-    const g=$('v'+i),f=g.querySelector('.fill'),h=v/255*30;
-    f.setAttribute('height',h);f.setAttribute('y',113-h);
+    const g=$('v'+i);
+    g.classList.toggle('sel',i==ao);g.setAttribute('aria-pressed',i==ao);
+    level(g.querySelector('.fill'),v);
     g.querySelector('.nm').textContent=num(v/25.5,1);
     g.setAttribute('aria-label','AO '+(i+1)+', '+num(v/25.5,1)+' V');
   });
@@ -66,10 +73,10 @@ function board(){
 }
 
 // ---------------------------------------------------------------- state of the connection
-// kind: ok, wait (header only), check (first failure), off, pc, busy, rst, auth, back
+// kind: ok, wait (header only), upd (this page sends a firmware, header only), check (first failure), off, pc, busy, rst, auth, back
 let kind='ok',kind0='',old=false,wasUp=0,back=null,lockTill=0,stopGame=null,frozen=false;
-const time=ms=>{const x=Math.max(0,Math.round(ms/1e3));return x<60?x+' s':x<3600?Math.floor(x/60)+' min '+x%60+' s':Math.floor(x/3600)+' h '+Math.floor(x%3600/60)+' min'};
-const HEAD={wait:'stWait',check:'stCheck',off:'stOff',pc:'stPc',busy:'stBusy',rst:'stRst',auth:'stAuth',lim:'stLim'};
+const time=ms=>{const x=Math.max(0,Math.round(ms/1e3));return nb(x<60?x+' s':x<3600?Math.floor(x/60)+' min '+x%60+' s':Math.floor(x/3600)+' h '+Math.floor(x%3600/60)+' min')};
+const HEAD={wait:'stWait',check:'stCheck',off:'stOff',pc:'stPc',busy:'stBusy',rst:'stRst',auth:'stAuth',lim:'stLim',upd:'stUpd'};
 const RED=['off','pc','auth','lim'];
 function connected(){ // called after every reply
   if(kind=='off'||kind=='pc')back={ms:Date.now()-outage,restart:D.up<wasUp};
@@ -81,24 +88,36 @@ function lock(on){
   const no=built&&!old&&!D.passwordSet,pw=on;
   on=on||no;
   // Notes and the choice of an output work without the module as well
-  Q('#home input:not(#an):not(#en),#ebs,#bsb,#swb,[data-a=scan],[data-a=reboot],[data-a=swoff],#pm,.cf .p,#et,#set input,#vc input,#vc button:not(.lk),#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
+  Q('#home input:not(#an):not(#en),#ebs,#bsb,#swb,[data-a=scan],[data-a=reboot],[data-a=swoff],#pm,.cf .p,#acq,#acw,#et,#set input,#vc input,#vc button:not(.lk),#set button:not(.lk),#tcv,[data-a=tc],[data-a=pause],[data-a=resume],[data-a=find],[data-a=found],#uf').forEach(e=>{e.disabled=e.closest('#pws')?pw:on;if(no&&e.disabled)e.title=t('npL');else e.removeAttribute('title')});
   Q('.lk').forEach(e=>{e.hidden=!no});
+  if(built&&!D.webUpdate)$('uf').disabled=true;
   $('ug').disabled=on||!fw||!D.webUpdate||!D.passwordSet||updating;
 }
-function view(){
+// Keeps the page where it is when a message above it appears or goes away, nothing may jump under the finger
+let steadyIn=false;
+function steady(f){
+  if(steadyIn)return f();
+  // Measured is the first line under the heading of the section in the middle of the screen, a heading may get longer by its label
+  const c=[...$(page).children].find(e=>e.offsetParent&&e.getBoundingClientRect().bottom>innerHeight/2)||$(page),e=[...c.children].find(x=>x.tagName!='H2'&&x.offsetParent)||c,y=()=>e.getBoundingClientRect().top,a=y(),s=scrollY;
+  steadyIn=true;
+  try{f()}finally{steadyIn=false}
+  if(s>40&&e.offsetParent&&Math.abs(y()-a)>1)scrollBy(0,y()-a);
+}
+const view=()=>steady(viewNow);
+function viewNow(){
   const now=Date.now(),failed=tries>0;
   if(!failed)outage=last;
   const offline=navigator.onLine===false;
-  kind=updating?'ok':offline||why=='pc'?'pc':rebootAt&&now-rebootAt<6e4?'rst':why=='login'?'auth':why=='lim'?'lim':why=='busy'?tries>1?'busy':'wait':failed?tries>1?'off':'check':asked&&now-asked>1e3?'wait':back?'back':'ok';
+  kind=updating?'upd':offline||why=='pc'?'pc':rebootAt&&now-rebootAt<6e4?'rst':why=='login'?'auth':why=='lim'?'lim':why=='busy'?tries>1?'busy':'wait':failed?tries>1?'off':'check':asked&&now-asked>1e3?'wait':back?'back':'ok';
   if(kind!='back'&&RED.includes(kind))back=null;
-  const was=old,red=RED.includes(kind),card=!['ok','wait','check'].includes(kind),W=$('wait'),h0=W.offsetHeight;
+  const was=old,red=RED.includes(kind),card=!['ok','wait','check','upd'].includes(kind),W=$('wait');
   old=!['ok','wait','back'].includes(kind)&&(kind!='busy'||now-last>1e4);
   if(was&&!old)lockTill=now+1e3; // a tap meant for the card must not hit a control
   R.classList.toggle('bad',red);R.classList.toggle('warn',['check','busy','rst'].includes(kind));R.classList.toggle('back',kind=='back');R.classList.toggle('old',old);
-  ['home','dbg','set'].forEach(i=>$(i).classList.toggle('stale',old));
+  ['home','dbg','set','upd'].forEach(i=>$(i).classList.toggle('stale',old&&(i!='upd'||!updating)));
   if(old){
-    Q('#home h2,#dbg section:first-child h2,#dbg section:last-child h2').forEach(h=>h.dataset.old=t('asOf',tm(last)));
-    Q('#set h2,#dbg section:not(:first-child):not(:last-child) h2').forEach(h=>h.dataset.old=t('locked'));
+    Q('#home h2,#dbg section:first-child h2,#dbg section:last-child h2,#set .st').forEach(h=>h.dataset.old=t('asOf',tm(last)));
+    Q('#set h2:not(.st),#upd h2,#dbg section:not(:first-child):not(:last-child) h2').forEach(h=>h.dataset.old=t('locked'));
   }
   if(was!=old&&built){leds();aos()}
   lock(!built||old||now<lockTill);
@@ -122,14 +141,16 @@ function view(){
   if(stopGame&&!canPlay&&!frozen){stopGame();frozen=true}
   if(frozen&&kind!='back'){$('game').textContent='';stopGame=null;frozen=false}
   $('play').hidden=!canPlay||!!stopGame;
-  const h1=W.offsetHeight,dh=h1-h0+(h1?h0?0:14:h0?-14:0);
-  if(dh&&scrollY>40)scrollBy(0,dh); // the content does not jump under the finger
   $('noPass').hidden=!built||kind=='auth'||kind=='lim'||!!D.passwordSet;
   const p=D.pause*1e3-(now-D.at),f=D.find*1e3-(now-D.at);
   $('paused').hidden=$('pzr').hidden=!(p>0);
-  if(p>0)$('pt').textContent=t('pausedT',Math.floor(p/6e4),Math.floor(p%6e4/1e3));
-  $('finding').hidden=!(f>0)||updating||D.light==6; // an update ends it
+  $('pzt').hidden=!(p>0);$('pzs').hidden=p>0;
+  if(p>0)$('pt').textContent=$('pzt').textContent=t('pausedT',Math.floor(p/6e4),Math.floor(p%6e4/1e3));
+  const fd=f>0&&!updating&&D.light!=6; // an update ends it
+  $('finding').hidden=!fd;$('find').dataset.a=fd?'found':'find';$('find').textContent=fd?t('found')+' ('+Math.ceil(f/1e3)+')':t('find');
   if(built)lights();
+  if(free&&(old||now>till||!D.passwordSet))askAgain();
+  freeLeft();
   if(f>0)$('fdt').textContent=t('findT',Math.ceil(f/1e3));
   const w=D.sweep||[0],l=w[3]-(now-D.at)/1e3;
   $('swn').hidden=!(w[0]&&l>0);
@@ -139,13 +160,18 @@ function view(){
   $('oldp').hidden=!D.passwordSet;
   if(built&&!D.webUpdate&&!$('um').textContent)um(t('uNo'));
   if(built&&$('tested').hidden==(now<testTill))editor();
+  refocus();
 }
+// A button which hides itself (the end of the pause, Found it) would leave the keyboard at the beginning of the page
+let lastF=null;
+const refocus=()=>{if(lastF&&document.activeElement==document.body){if(lastF.isConnected&&!lastF.offsetParent)$('live').focus({preventScroll:true});lastF=null}};
+document.addEventListener('focusin',e=>{lastF=e.target});
 $('again').onclick=()=>{
   if(kind=='back'){back=null;view()}
   else if(kind=='auth')location.reload();
   else{next=0;tick()}
 };
-$('live').onclick=()=>{if(!$('wait').hidden)$('wait').scrollIntoView({block:'center'})};
+$('live').onclick=()=>{if(!$('wait').hidden)$('wait').scrollIntoView()};
 
 // ---------------------------------------------------------------- game for waiting: 9 windows, a tap flips a window and its neighbours
 function game(el){

@@ -1,15 +1,15 @@
 {
  "relay": {
-  "flash": 121376,
+  "flash": 121444,
   "staticka_ram": 5353,
   "nejmene_volne_ram": 2050,
   "nejdelsi_pruchod_ms": 588
  },
  "led": {
-  "flash": 108440,
-  "staticka_ram": 5675,
-  "nejmene_volne_ram": 1965,
-  "nejdelsi_pruchod_ms": 12,
+  "flash": 112820,
+  "staticka_ram": 5682,
+  "nejmene_volne_ram": 1958,
+  "nejdelsi_pruchod_ms": 11,
   "prikazu": 200
  }
 }

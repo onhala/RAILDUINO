@@ -38,7 +38,6 @@ SET = {'led': (['desc=Puvodni', 'oneWireCycle=30000', 'modbus=0'], ['desc=Druhy'
        'relay': (['description=Puvodni', 'oneWireCycle=30000', 'anaInputCycle=7000'], ['description=Druhy', 'oneWireCycle=45000', 'anaInputCycle=9000'])}
 FIELD = {'led': dict(desc=('Puvodni', 'Druhy'), cycle=(30000, 45000), modbus=(0, 1)),
          'relay': dict(description=('Puvodni', 'Druhy'), oneWireCycle=(30000, 45000), anaInputCycle=(7000, 9000))}
-# Značka hesla smazaná na 0xFF vypadá jako deska, která heslo nikdy neměla. Až to firmware opraví, výjimku smazat
 KNOWN = 'známé'
 LIMIT = dict(cycle=(5000, 60000), oneWireCycle=(5000, 60000), anaInputCycle=(2000, 60000))
 # Napůl zapsaný interval může být až 65535 ms, reléová deska ho po startu neomezí. Neškodí, stačí ho uložit znovu
@@ -80,7 +79,7 @@ def settings(k='led', every=1):
         if c == ['200'] * 3: pw = 'ztracené' if s.get('passLost') or k == 'relay' and not s['passwordSet'] else 'žádné'
         else: pw = {('401', '200', '401'): 'staré', ('401', '401', '200'): 'nové'}.get(tuple(c), f'?{c}')
         if pw[0] == '?': e.append(f'heslo {c}')
-        if pw == 'žádné': e.append(KNOWN + ': výpadek přesně při mazání značky, deska je bez hesla a nehlásí to' if x == 3000 and how == 'smazaný' else 'deska je bez hesla a nehlásí to')
+        if pw == 'žádné': e.append('deska je bez hesla a nehlásí to')
         if s['masterIP'] not in ('192.168.50.10', '192.168.50.20', '0.0.0.0'): e.append(f'cizí adresa Miniserveru {s["masterIP"]}')
         for y, (u, v) in FIELD[k].items():
             g = s.get(y)
@@ -97,7 +96,26 @@ def settings(k='led', every=1):
             kinds[pw] = kinds.get(pw, 0) + 1
             if len(e) == 1 and e[0].startswith(KNOWN): known += 1; print('      ', k, f'zápis {i} adresa {x}:', e[0], flush=True)
             elif e: bad += 1; print('CHYBA', k, f'zápis {i} adresa {x} {how}:', '; '.join(e), flush=True)
+    bad += marks(k, base)
     print(f'{len(uniq)} výpadků, {bad} chyb, {known}× známé, heslo po výpadku {kinds}'); return bad
+
+
+def marks(k, base):
+    """Smazaná značka hesla (0xFF): prázdná paměť = heslo nebylo, celý záznam platí dál, porušený nebo dřív zrušený neplatí"""
+    bad = 0; t = 3000
+    def look(name, mem):
+        p = R.out('tmp', f'marks_{k}_{name}.eep'); open(p, 'wb').write(mem)
+        o, a = run_board(k, f'marks_{k}_{name}', [f'{t} req /status', f'{t + 400} req /status{AUTH(PA)}'], t + 900, p, dict(FAST='1')); s = json.loads(a[1][1]); return a[0][0], s['passwordSet'], s.get('passLost', 0)
+    def put(mem, *xv):
+        m = bytearray(mem)
+        for x, v in xv: m[x] = v
+        return bytes(m)
+    o, a = run_board(k, f'marks_{k}_zruseni', [f'{t} req /password?reset=1{OWN}|X-Old: {b64("admin:" + PA)}{AUTH(PA)}'] if k == 'led' else [f'{t} usb password reset'], t + 3500, R.out('tmp', f'settings_{k}.eep')); gone = open(R.out('run', f'marks_{k}_zruseni', 'ee.out'), 'rb').read()
+    L = 1 if k == 'led' else 0   # reléová deska ztrátu hesla nehlásí
+    for name, mem, want in (('prazdna', put(base, *((x, 255) for x in range(3000, 3042))), ('200', 0, 0)), ('cely', put(base, (3000, 255)), ('401', 1, 0)), ('porusena_sul', put(base, (3000, 255), (3001, base[3001] ^ 1)), ('200', 0, L)),
+                            ('zruseno', gone, ('200', 0, 0)), ('zruseno_a_vypadek', put(gone, (3000, 255)), ('200', 0, L))):
+        g = look(name, mem); bad += g != want; print('OK   ' if g == want else 'CHYBA', k, 'značka hesla:', name, g, '' if g == want else f'má být {want}', flush=True)
+    return bad
 
 
 # ---------------------------------------------------------------- opotřebení EEPROM

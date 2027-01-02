@@ -1,3 +1,4 @@
+// Modified for Railduino by Ondřej Hala, December 2026: https://github.com/onhala/RAILDUINO
 /*
  *  Udp.cpp: Library to send/receive UDP packets with the Arduino ethernet shield.
  *  This version only offers minimal wrapping of socket.cpp
