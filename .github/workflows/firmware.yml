@@ -141,7 +141,11 @@ jobs:
           VYSLEDKY: ${{ needs.zmeny.result }} ${{ needs.simulator.result }} ${{ needs.prohlizec.result }}
         run: |
           echo "$VYSLEDKY"
-          case " $VYSLEDKY " in *" failure "*|*" cancelled "*) exit 1;; esac
+          # Projde jen to, co známe jako dobré. GitHub umí vrátit i jiný stav než failure a cancelled,
+          # třeba „abandoned“, když na úlohu nesežene stroj.
+          for v in $VYSLEDKY; do
+            case "$v" in success|skipped) ;; *) echo "::error::Některá část neprošla ($v)"; exit 1;; esac
+          done
   deska:
     name: zkouška na desce
     needs: [zmeny, vysledek]
