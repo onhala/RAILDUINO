@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cast: [zbytek, web, faults]
+        cast: [zbytek, led_extra, web, faults]
     env:
       SIM: docker run --rm -v ${{ github.workspace }}:/repo railduino-sim
     steps:
