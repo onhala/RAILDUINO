@@ -32,6 +32,10 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 
 `web_safari.py` dělá totéž v jádru Safari (WebKit) a přidává dvě věci: kolikrát se při práci otevře přihlašovací okno a skutečný výběr souboru `.hex` a `.bin` z disku. Jen na Macu s nástroji příkazové řádky od Applu, asi 2 minuty. Safari se nemusí povolovat ani otvírat, okno není vidět a uložená hesla ani historie se nepoužijí. Pomocný program `safari.swift` si přeloží sám. Nabídku souborů a přihlašovací okno přímo v iPhonu ověří jen telefon. `web_safari.py prihlaseni URL heslo` projde přihlášení na simulované nebo zkušební desce, nic na ní nemění.
 
+## Na GitHubu
+
+Každý pull request, který mění firmware nebo testy, pustí všechny sady z tabulky souběžně, zkrácenou noc LED desky a web v Chrome i v jádru Safari. V neděli v noci běží totéž nad hlavní větví s delším během. Náhodné vstupy používají číslo běhu, zopakuješ je třeba `fuzz 40000 57`. Seznam je v `.github/workflows/firmware.yml`.
+
 ## Soubory
 
 - `board.c`: deska a její okolí. Parametry: firmware, DIP adresa, konec v ms, EEPROM nebo `-`, `0`, scénář, `0`, port webu.

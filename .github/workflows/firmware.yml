@@ -1,27 +1,52 @@
 name: firmware
 # Překlad firmwarů a testy v simulátoru. Nic nepublikuje, dokumentaci má na starosti ci.yml.
+# Veřejný repozitář má běžné stroje GitHubu zdarma, proto se pouští všechno, co jde bez skutečné desky.
 on:
   pull_request:
     paths:
       - 'FW/**'
       - 'tests/**'
       - '.github/workflows/firmware.yml'
+  schedule:
+    - cron: '17 1 * * 0'   # v neděli v noci, s jinými náhodnými vstupy a delším během. Běží jen nad hlavní větví
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: firmware-${{ github.ref }}
   cancel-in-progress: true
+env:
+  SIM: docker run --rm -v ${{ github.workspace }}:/repo railduino-sim
+  SEED: ${{ github.run_number }}   # každý běh zkouší něco jiného a podle čísla jde zopakovat
+  KROKY: ${{ github.event_name == 'schedule' && '400000' || '40000' }}
+  SOAK: ${{ github.event_name == 'schedule' && '600' || '60' }}
 jobs:
   simulator:
+    name: ${{ matrix.cast }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        cast: [zbytek, web, faults]
-    env:
-      SIM: docker run --rm -v ${{ github.workspace }}:/repo railduino-sim
+        include:
+          - cast: scénáře
+            prikaz: $SIM scenarios zbytek
+          - cast: web desky
+            prikaz: $SIM web
+          - cast: poruchy
+            prikaz: $SIM faults
+          - cast: náhodné vstupy
+            prikaz: $SIM fuzz 40000 1 && $SIM fuzz $KROKY $SEED
+          - cast: dlouhý běh LED
+            prikaz: $SIM soak led $SOAK 1 && $SIM soak led $SOAK $SEED
+          - cast: dlouhý běh relé
+            prikaz: $SIM soak relay $SOAK 1 && $SIM soak relay $SOAK $SEED
+          - cast: výpadky proudu při aktualizaci
+            prikaz: $SIM cuts
+          - cast: zkrácená noc LED
+            prikaz: $SIM release && $SIM noc
+          - cast: zkouška ze stolu relé
+            prikaz: $SIM bench relay rychly
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,22 +55,32 @@ jobs:
         timeout-minutes: 10
         run: docker build -t railduino-sim tests/sim
       - name: Překlad a kontrola velikosti
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: $SIM build
-      - name: Scénáře
-        timeout-minutes: 75
-        run: $SIM ${{ matrix.cast == 'zbytek' && 'scenarios zbytek' || matrix.cast }}
-      - name: Náhodné vstupy
-        if: matrix.cast == 'zbytek'
-        timeout-minutes: 10
-        run: $SIM fuzz 20000 1
+      - name: ${{ matrix.cast }}
+        run: ${{ matrix.prikaz }}
       - name: Výpisy při chybě
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: simulator-logs-${{ matrix.cast }}
+          name: vypisy-${{ strategy.job-index }}
           path: |
             tests/sim/out/*.log
             tests/sim/out/run/*/log
           if-no-files-found: ignore
           retention-days: 7
+  prohlizec:
+    name: web v prohlížeči (${{ matrix.jadro }})
+    runs-on: ${{ matrix.stroj }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {jadro: Chrome, stroj: ubuntu-24.04, zkouska: web_click.py}
+          - {jadro: Safari, stroj: macos-15, zkouska: web_safari.py}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 tests/sim/${{ matrix.zkouska }}
