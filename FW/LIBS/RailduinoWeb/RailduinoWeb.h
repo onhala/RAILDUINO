@@ -109,6 +109,7 @@ class WebSecurity {
     void factoryReset() { clearPassword(); saveMaster(IPAddress(0, 0, 0, 0)); }
 
   private:
+    bool blank();
     int addr;
     bool passSet;
     byte salt[8];

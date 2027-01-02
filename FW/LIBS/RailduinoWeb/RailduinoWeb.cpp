@@ -175,7 +175,9 @@ void WebSecurity::begin(int eepromAddr) {
   byte rec[40];
   memcpy(rec, salt, 8);
   memcpy(rec + 8, hash, 32);
-  passSet = EEPROM.read(addr + SEC_PASS) == SEC_MARK && EEPROM.read(addr + 41) == crc8(rec, 40);
+  // A power failure during the write of the mark leaves it erased (0xFF). The old or the new record is complete then, so it stays valid.
+  byte mark = EEPROM.read(addr + SEC_PASS);
+  passSet = (mark == SEC_MARK || (mark == 0xFF && !blank())) && EEPROM.read(addr + 41) == crc8(rec, 40);
   for (byte i = 0; i < 5; i++) ip[i] = EEPROM.read(addr + SEC_FILTER + 1 + i);
   if (EEPROM.read(addr + SEC_FILTER) == SEC_MARK && ip[4] == crc8(ip, 4)) master = IPAddress(ip[0], ip[1], ip[2], ip[3]);
   else master = IPAddress(0, 0, 0, 0);
@@ -200,10 +202,16 @@ bool WebSecurity::hashStep(Sha& x, byte& n) {
   return true;
 }
 
-// The power failed while the password was being saved, or the record is damaged. 0 and 0xFF = it has never been set or was deleted.
+// New memory, no password has ever been stored
+bool WebSecurity::blank() {
+  for (byte i = 0; i < 42; i++) if (EEPROM.read(addr + i) != 0xFF) return false;
+  return true;
+}
+
+// The power failed while the password was being saved, or the record is damaged. 0 = it was deleted, all 0xFF = it has never been set.
 bool WebSecurity::passwordLost() {
   byte mark = EEPROM.read(addr + SEC_PASS);
-  return !passSet && mark != 0 && mark != 0xFF;
+  return !passSet && mark != 0 && !blank();
 }
 
 void WebSecurity::savePassword(const char* password) {
@@ -230,6 +238,7 @@ void WebSecurity::savePassword(const char* password) {
 
 void WebSecurity::clearPassword() {
   EEPROM.update(addr + SEC_PASS, 0);
+  if (passSet) EEPROM.write(addr + 41, ~EEPROM.read(addr + 41)); // the deleted password must not come back if the next change is interrupted
   passSet = false;
   acceptedAuth[0] = 0;
   wrongPasswords = 0;
