@@ -145,7 +145,8 @@ jobs:
   deska:
     name: zkouška na desce
     needs: [zmeny, vysledek]
-    if: needs.zmeny.outputs.deska == 'true'
+    # !cancelled(): bez něj by se úloha po přeskočeném simulátoru přeskočila taky a GitHub by ji bral jako splněnou
+    if: ${{ !cancelled() && needs.zmeny.outputs.deska == 'true' && needs.vysledek.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: deska   # čeká na ruční schválení: firmware prošel zkouškou na stole
