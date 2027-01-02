@@ -90,7 +90,7 @@ The webserver is **read only until a password is set**. The user name is always 
 The page **/debug** (button Debug) replaces the USB cable:
 
 - received and sent messages with time, source, destination and meaning, filter, export to CSV
-- **Pause Miniserver** (max. 60 min) - commands from the Miniserver are only remembered, the last requested state is applied at the end. Alarms, pumps and valves do not react during the pause
+- **Pause Miniserver** (max. 60 min) - commands from the Miniserver are only remembered, the last requested state is applied at the end. Alarms, pumps and valves do not react during the pause. LED module: writes over Modbus TCP and Modbus RTU are refused with exception 6 (busy), reading works. Relay module: Modbus TCP is refused, Modbus RTU is not paused
 - test command, for example `ro1 on`
 - health of the module: free memory, longest pass of the program, number of restarts and the reason of the last one
 

@@ -53,8 +53,22 @@ def firmware(name, src):
     assert nm['__vector_12'] >= 0x200 and nm['_Z8updStartv'] >= 0x200, 'Kód aktualizace nesmí být v prvních dvou stránkách.'
 
 
+def texts():
+    """Čísla a příkazy v textech webu musí sedět s firmwarem, jinak web radí špatně."""
+    rd = lambda p: open(os.path.join(ROOT, p), encoding='utf-8', errors='replace').read()
+    ino, sec = rd(SKETCH['led']), rd('FW/LIBS/RailduinoWeb/RailduinoWeb.cpp'); num = lambda n: int(re.search(rf'#define {n} +(\d+)', ino)[1]); bad = []
+    for l in ('cs', 'en'):
+        t = json.loads(rd(f'FW/web/lang/{l}.json'))
+        want = {'cyc': f"{num('oneWireCycleMin') // 1000}–{num('oneWireCycleMax') // 1000} s", 'calP': f"{num('vccLimit') / 1000:.1f} V".replace('.', ',' if l == 'cs' else '.')}
+        bad += [f'{l} {k}: chybí „{w}“' for k, w in want.items() if w not in t[k]]
+        for k in ('fcP', 'limU', 'authU'): bad += [f'{l} {k}: chybí „{w}“' for w in ('password reset', '115200', '10 s', '5') if w not in t[k]]
+        bad += [f'{l} {k}: GND na svorkách není, má být 0V' for k, x in t.items() if re.search(r'\bGND\b', x)]
+    bad += [f'firmware nezná příkaz USB „{c}“' for c in ('password reset', 'filter off') if f'PSTR("{c}")' not in sec]
+    if 'within 10 s' not in ino: bad.append('firmware: lhůta mezi stisky resetu už není 10 s, uprav texty')
+    if bad: sys.exit('texty webu nesedí s firmwarem:\n  ' + '\n  '.join(bad))
+
 def build():
-    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(OUT, exist_ok=True); texts()
     sh([sys.executable, os.path.join(ROOT, 'FW/web/build.py'), '--check'])
     sh(['avr-objcopy', '-I', 'ihex', '-O', 'binary', os.path.join(HW, 'arduino/avr/bootloaders/stk500v2/stk500boot_v2_mega2560.hex'), out('boot.bin')])
     for k, p in SKETCH.items():
@@ -76,12 +90,12 @@ def first_boot():
     shutil.copy(os.path.join(d, 'ee.out'), out('relay.eeprom')); print('EEPROM připravená')
 
 
-def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500):
+def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500, dip=0):   # dip = další zapnuté přepínače v číslování simulátoru, 4 = na LED desce DIP6 (Modbus RTU)
     d = out('run', name); os.makedirs(d, exist_ok=True)
     # LED deska má síťový čip W5100 se 4 spojeními, potvrzení odeslaných dat a odpověď routeru chvíli trvá
     e = dict(os.environ, BOOT=os.environ.get('BOOT') or out('boot.bin'), **(dict(W5100='1', TXLAG='0.4', PINGLAG='0.6') if k == 'led' else {})); e.update(env or {})
     ee = ee or (out('relay.eeprom') if k == 'relay' else '-')
-    r = subprocess.run([os.environ.get('BOARD') or out('board'), elf(fw or k), str(DIP[k]), str(ms), ee, '0', script], cwd=d, env=e, capture_output=True, text=True, errors='replace', timeout=timeout)
+    r = subprocess.run([os.environ.get('BOARD') or out('board'), elf(fw or k), str(DIP[k] | dip), str(ms), ee, '0', script], cwd=d, env=e, capture_output=True, text=True, errors='replace', timeout=timeout)
     open(os.path.join(d, 'log'), 'w').write(r.stdout + r.stderr); return r.stdout
 
 
@@ -164,11 +178,15 @@ def faults(only=()):
     # Síťový čip se sám resetuje (rušení, pokles napětí) a zapomene adresy, procesor běží dál. Kontrola sítě je každých 10 s
     T['f_chip'] = (['9000 udp rail3 ao1 11', '10000 chip x', '10500 udp rail3 ao1 22', '32000 udp rail3 ao1 55', '32300 req /live', '32700 req /health', '33100 req /log?since=0'], 33600)
     T['f_dhcp6'] = (['0 dhcpbad 6', '30000 dhcpbad 0', '79000 req /status'], 79500) # náhodné volby v odpovědi, potom zase v pořádku
+    # Modbus RTU po RS485: v pauze se zápis odmítne stejně jako u Modbus TCP (i na adresu 0 pro všechny), čtení jde dál a po pauze zápis zase platí
+    rtu = lambda f, r, v, d='', a=3: f'rtu {a:02x} {f:02x} {r >> 8:02x} {r & 255:02x} {v >> 8:02x} {v & 255:02x} {d}'.strip()
+    T['f_rtu'] = ([f'2500 {PW}', '2600 ' + rtu(3, 90, 1), f'3000 req /live{AU}', '3500 ' + rtu(6, 90, 120), f'3700 req /live{AU}', f'4000 req /pause?min=5{AU}|X-Railduino: 1', '4400 ' + rtu(6, 90, 7), '4600 ' + rtu(16, 90, 2, '04 00 08 00 09'), '4800 ' + rtu(6, 90, 10, a=0),
+                   '5100 ' + rtu(3, 90, 1), f'5400 req /live{AU}', f'5700 req /pause?min=0{AU}|X-Railduino: 1', f'6100 req /live{AU}', '6400 ' + rtu(16, 90, 2, '04 00 14 00 15'), f'6800 req /live{AU}'], 7200)
     if only: T = {k: v for k, v in T.items() if k in only}  # jen vybrané běhy, ostatní výsledky zůstanou z minula
     def one(n):
         f = out('tmp', n + '.txt'); open(f, 'w').write('\n'.join(sorted(T[n][0], key=lambda x: int(x.split()[0]))) + '\n')
         for x in os.listdir(out('run', n)) if os.path.isdir(out('run', n)) else []: os.remove(out('run', n, x))
-        return n, simulate('led', n, f, T[n][1], out('tmp/modbus.eep' if n == 'f_modbus' else f'tmp/{n[2:]}.eep' if n[:6] == 'f_save' else 'tmp/faults.eep'), env=dict(OWD='led', **(dict(BOOT=os.path.join(HERE, 'boot2013.bin'), LOCK='0xCF') if n == 'f_upd' else {})))  # zápis do flash chce zavaděč, který deska pozná
+        return n, simulate('led', n, f, T[n][1], out('tmp/modbus.eep' if n == 'f_modbus' else f'tmp/{n[2:]}.eep' if n[:6] == 'f_save' else 'tmp/faults.eep'), env=dict(OWD='led', **(dict(BOOT=os.path.join(HERE, 'boot2013.bin'), LOCK='0xCF') if n == 'f_upd' else {})), dip=4 if n == 'f_rtu' else 0)  # zápis do flash chce zavaděč, který deska pozná
     def js(n, i): return json.loads(open(out('run', n, f'http{i:02d}.out'), 'rb').read().split(b'\r\n\r\n', 1)[1])
     def check(text, ok):
         nonlocal bad
@@ -177,7 +195,11 @@ def faults(only=()):
     check('bez pádů a restartů', all('CRASH' not in x and (' CHIP RESET' not in x or n == 'f_state') and '!!!' not in x and 'END' in x for n, x in o.items()))  # f_state se zasekne schválně
     real = {'28': (21.5, 19.25, 85), '26': (22.75,), '10': (23.5,)}
     def sane(q): return all(x['temp'] in real[x['sn'][:2]] for x in q['sensors'] if x['ok'])
-    if only and set(only) <= {'f_dhcp6'}: return bad
+    if 'f_rtu' in T:
+        tx = [x.split() for x in re.sub(r'\n.*?RTU TX ', ' ', '\n'.join(x for x in o['f_rtu'].splitlines() if 'RTU ' in x)).split('\n') if 'RTU RX' in x]; tx = [x[5:] for x in tx][1:]; v = [js('f_rtu', i)['ao'][:2] for i in (2, 4, 6, 7)]; h = [[js('f_rtu', i)[k] for k in ('light', 'cmdAge')] for i in (1, 2)]
+        check(f'Miniserver je slyšet i po Modbusu: čtení nestačí, zápis ano (kontrolka, stáří příkazu) {h}', h[0] == [4, -1] and h[1][0] == 1 and h[1][1] in (0, 1))
+        check(f'Modbus RTU v pauze: zápis se odmítne, čtení jde, po pauze zápis platí {v} {[" ".join(x) for x in tx]}', len(tx) == 6 and [x[1:3] for x in tx[1:3]] == [['86', '06'], ['90', '06']] and tx[3] == [] and tx[4][1:5] == ['03', '02', '00', '78'] and tx[5][1] == '10' and v == [[120, 0], [120, 0], [120, 0], [20, 21]])
+    if only and set(only) <= {'f_dhcp6', 'f_rtu'}: return bad
     if 'f_vcc' in T:
         c = re.findall(r'HTTP/1\.1 (\d+)', o['f_vcc']); lo, st, s2, hi = (js('f_vcc', i) for i in (6, 7, 9, 10)); lg = open(out('run', 'f_vcc', 'http11.out'), 'rb').read()
         check(f'podpětí: nastavení se odmítne, výstupy jedou dál {c}', c == ['200', '200', '503', '503', '503', '503'] + ['200'] * 6 and lo['lowV'] == 1 and st['light'] == 5 and lo['ao'][0] == 55 and st['desc'] == 'Dobre' and st['modbus'] == 0 and st['masterIP'] == '0.0.0.0')

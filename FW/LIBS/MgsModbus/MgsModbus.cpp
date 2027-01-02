@@ -264,8 +264,9 @@ void MgsModbus::MbsRun()
     // Incomplete or too long request or registers outside of MbData - close the connection
     if (i < 12 || client.available() || !MbsRequestValid(i)) {client.stop(); return;}
     MbsFC = SetFC(MbsByteArray[7]);  //Byte 7 of request is FC
-    if (MbsWriteFilter && !MbsWriteFilter() && (MbsFC == MB_FC_WRITE_COIL || MbsFC == MB_FC_WRITE_REGISTER
-        || MbsFC == MB_FC_WRITE_MULTIPLE_COILS || MbsFC == MB_FC_WRITE_MULTIPLE_REGISTERS)) {
+    // The filter is asked only about writes, the sketch counts them as commands
+    if (MbsWriteFilter && (MbsFC == MB_FC_WRITE_COIL || MbsFC == MB_FC_WRITE_REGISTER
+        || MbsFC == MB_FC_WRITE_MULTIPLE_COILS || MbsFC == MB_FC_WRITE_MULTIPLE_REGISTERS) && !MbsWriteFilter()) {
       MbsByteArray[4] = 0;
       MbsByteArray[5] = 3;
       MbsByteArray[7] |= 0x80;

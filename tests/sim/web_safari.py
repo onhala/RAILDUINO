@@ -79,7 +79,7 @@ def files():
     with tempfile.TemporaryDirectory() as t:
         for n, x in (('Railduino.hex', hexf(fw('led'))), ('Railduino.bin', fw('led'))):
             f = os.path.join(t, n); open(f, 'wb').write(x); b = Safari(d.url + '/', password=d.password, file=f); b.until(LIVE)
-            b.js("document.querySelector('nav [data-p=upd]').click()"); time.sleep(1); b.js("document.getElementById('uf').click()")
+            b.js("document.querySelector('nav [data-p=upd]').click()"); time.sleep(1); b.js("(()=>{D.webUpdate=1;view()})()"); b.js("document.getElementById('uf').click()") # ukázková deska aktualizaci přes web neumí a výběr by zamkla
             check(f'{n} jde vybrat z disku a načte se', b.until("document.getElementById('un').textContent.includes('LED 9.9 zkouska')", 8), (b.do('asked'), b.js("document.getElementById('um').textContent"))); b.close()
 
 def clicks(lang, w):

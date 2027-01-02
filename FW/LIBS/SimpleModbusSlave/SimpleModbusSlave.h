@@ -54,6 +54,7 @@
 
 // function definitions
 unsigned int modbus_update();
+extern bool (*modbus_write_filter)(); // optional: returns false when registers must not be written now, the master gets exception 6 (busy)
 void modbus_update_comms(long baud, unsigned char byteFormat, unsigned char _slaveID);
 void modbus_configure(HardwareSerial *SerialPort,
 											long baud,

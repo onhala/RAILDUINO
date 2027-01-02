@@ -2,6 +2,34 @@
 
 Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou v odkazovaných dokumentech.
 
+## 2. 1. 2027
+
+### `.8.5`: pět věcí přesunutých z `9.0`
+Rozhodnutí majitele: udělat je hned a společně pro obě desky.
+- **Vadné čidlo nebo sběrnice** hlásí červený pruh nahoře na všech stránkách, s jménem čidla a tlačítkem k čidlům. Platí stejné pravidlo jako pro 5 bliknutí kontrolky, jedna chyba čtení neplaší. Bez 24 V se nezobrazí, tam je příčina jinde.
+- **Změněné DIP přepínače** pruh nahoře už měly, přibyla jen kontrola. Přepínač 7 (zakončení RS485) program nečte, restart proto nechce.
+- **Pauza Miniserveru platí i pro Modbus RTU.** Dřív přes RS485 výstup změnil i v pauze. Teď zápis odmítne výjimkou 06 (zaneprázdněno), čtení jde dál. Zápis pro všechny (adresa 0) se zahodí bez odpovědi, tak to chce norma.
+- **Kresba na telefonu:** po klepnutí je vidět ovládání a místo k trefení zahrnuje i svorky. Analogové výstupy jsou na prst moc úzké, klepnutí proto ukáže jejich dlaždice.
+- **Kratší stránka na telefonu:** víc než 4 čidla se sbalí na řádek s teplotou, vadné zůstane rozbalené. Záznam se skládá pod sebe a neposouvá se do strany.
+
+### `.8.5`: nálezy tří UX posudků
+Posuzoval se telefon, stejné chování částí a texty. Opravené nálezy hlídá `web_click.py`.
+- **„Slyší Miniserver“ počítá i Modbus a RS485.** Dřív jen UDP, deska řízená jinak trvale blikala 4×. Počítá se zápis, čtení ne, protože číst může i jiný program.
+- **Číslo mimo rozsah se nikdy neodešle ani tiše neupraví.** Platí pro jas, dýchání, napětí i interval čidel. Pole se vrátí a pod ním je rozsah. Smazaný jas dřív zhasl LED.
+- **Posuvník jasu** se při držení prstem nevrací a na klávesnici neztrácí fokus.
+- **Nic neuskočí pod prstem:** výšku všeho, co nahoře přibude nebo zmizí, vyrovná `steady()`.
+- **Výsledek je tam, kde se klepne:** odpočet hledání v hlavičce, konec pauzy na její kartě, výsledek zkušebního příkazu u jeho pole.
+- **Enter dělá totéž co tlačítko vedle** u všech polí s tlačítkem. U zkušebního příkazu dřív dotaz otevřel a hned zavřel.
+- **Rozepsaná IP adresa Miniserveru** nezmizí, když se mezitím uloží jiné pole.
+- **Červené potvrzení** mají kroky, které zastaví řízení nebo něco smažou: restart, pauza, mazání názvů a základní nastavení.
+- **Při výpadku** mají údaje jen ke čtení čas posledního stavu, „Zamčeno“ jen ovládání.
+- **„Vše v pořádku“ ve zdraví desky** neplatí, když je zvýrazněný kterýkoli údaj nebo svítí varování nahoře.
+- **Texty se ověřují proti firmwaru** (`texts()` v `run.py build`): rozsahy, napěťový limit, příkazy USB, lhůta resetu a názvy svorek.
+- **Šířky mezi telefonem a počítačem** (nález majitele): 12 analogových výstupů se na 640 až 830 px mačkalo v jedné řadě a text přetékal. Do 1000 px jsou teď dvě řady po šesti. `web_click.py` prochází 16 šířek od 320 do 1280 px.
+- **Kontrolky ve světlém režimu** (nález majitele na `.8.4.1`): černý podklad byl natvrdo v obou režimech. Teď má barvu podle režimu a zhasnutá LED je prázdné kolečko.
+- **Rozbalovací seznamy** měly v Safari na Macu výšku 23 px místo 44. Mají teď vlastní vzhled, všude stejný.
+- **Přepínače adresy měl web obráceně.** Správně je 1 = +8, 2 = +4, 3 = +2, 4 = +1, jako v dokumentaci výrobce. Ověřeno 2. 1. 2027 na desce: po přepnutí přepínače 1 hlásila `.8.4.1` DIP4. Adresu deska čte správně, chyba byla jen v popisu. Změněný přepínač je teď označený i v kresbě, ne jen v pruhu nahoře.
+
 ## 1. 1. 2027
 
 ### `.8.5`: nálezy z posouzení společného webu
