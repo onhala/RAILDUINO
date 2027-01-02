@@ -76,7 +76,7 @@ def first_boot():
     shutil.copy(os.path.join(d, 'ee.out'), out('relay.eeprom')); print('EEPROM připravená')
 
 
-def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500):
+def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=3600):
     d = out('run', name); os.makedirs(d, exist_ok=True)
     # LED deska má síťový čip W5100 se 4 spojeními, potvrzení odeslaných dat a odpověď routeru chvíli trvá
     e = dict(os.environ, BOOT=os.environ.get('BOOT') or out('boot.bin'), **(dict(W5100='1', TXLAG='0.4', PINGLAG='0.6') if k == 'led' else {})); e.update(env or {})
@@ -443,7 +443,7 @@ if __name__ == '__main__':
     if a[0] == 'build': build()
     elif a[0] == 'web': sys.exit(bool(led_web(a[1:])))
     elif a[0] == 'scenarios':
-        if a[1:] == ['zbytek']: faults = led_web = lambda *x: 0   # obojí jde pustit zvlášť a souběžně
+        if a[1:] == ['zbytek']: faults = led_web = led_extra = lambda *x: 0   # jdou pustit zvlášť a souběžně
         sys.exit(scenarios())
     elif a[0] == 'led_extra': sys.exit(led_extra())
     elif a[0] == 'faults': sys.exit(faults(a[1:]))

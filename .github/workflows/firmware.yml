@@ -31,6 +31,8 @@ jobs:
         include:
           - cast: scénáře
             prikaz: $SIM scenarios zbytek
+          - cast: LED navíc
+            prikaz: $SIM led_extra
           - cast: web desky
             prikaz: $SIM web
           - cast: poruchy
