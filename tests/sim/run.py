@@ -9,6 +9,10 @@
   python3 run.py cuts                     výpadky proudu při aktualizaci
   python3 run.py soak relay 60            dlouhý běh, 60 s simulovaného času (relay|led)
   python3 run.py fuzz 40000 1             náhodné vstupy s kontrolou paměti (počet kroků, semínko)
+  python3 run.py upgrades                 každá vydaná verze -> nová -> zpátky, nastavení zůstane (i jen led, relay nebo číslo verze)
+  python3 run.py settings led             výpadek napájení při každém zápisu hesla a nastavení (relay|led)
+  python3 run.py wear led 60              kolikrát se za dlouhý běh zapisuje do EEPROM (relay|led)
+  python3 run.py limits                   RAM, velikost a nejdelší průchod proti meze.json, `limits ulozit` je přepíše
   python3 run.py release                  zkopíruje přeložené firmwary do ../bench/firmware
 """
 import json, os, random, re, shutil, struct, subprocess, sys, zlib
@@ -90,7 +94,7 @@ def first_boot():
     shutil.copy(os.path.join(d, 'ee.out'), out('relay.eeprom')); print('EEPROM připravená')
 
 
-def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500, dip=0):   # dip = další zapnuté přepínače v číslování simulátoru, 4 = na LED desce DIP6 (Modbus RTU)
+def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=3600, dip=0):   # dip = další zapnuté přepínače v číslování simulátoru, 4 = na LED desce DIP6 (Modbus RTU)
     d = out('run', name); os.makedirs(d, exist_ok=True)
     # LED deska má síťový čip W5100 se 4 spojeními, potvrzení odeslaných dat a odpověď routeru chvíli trvá
     e = dict(os.environ, BOOT=os.environ.get('BOOT') or out('boot.bin'), **(dict(W5100='1', TXLAG='0.4', PINGLAG='0.6') if k == 'led' else {})); e.update(env or {})
@@ -191,7 +195,7 @@ def faults(only=()):
     def check(text, ok):
         nonlocal bad
         bad += not ok; print('OK   ' if ok else 'CHYBA', 'poruchy:', text, flush=True)
-    with ThreadPoolExecutor(2) as ex: o = dict(ex.map(one, T)) # jeden průchod všemi čidly trvá asi 25 s
+    with ThreadPoolExecutor(int(os.environ.get('SOUBEZNE', 2))) as ex: o = dict(ex.map(one, T)) # jeden průchod všemi čidly trvá asi 25 s
     check('bez pádů a restartů', all('CRASH' not in x and (' CHIP RESET' not in x or n == 'f_state') and '!!!' not in x and 'END' in x for n, x in o.items()))  # f_state se zasekne schválně
     real = {'28': (21.5, 19.25, 85), '26': (22.75,), '10': (23.5,)}
     def sane(q): return all(x['temp'] in real[x['sn'][:2]] for x in q['sensors'] if x['ok'])
@@ -465,12 +469,15 @@ if __name__ == '__main__':
     if a[0] == 'build': build()
     elif a[0] == 'web': sys.exit(bool(led_web(a[1:])))
     elif a[0] == 'scenarios':
-        if a[1:] == ['zbytek']: faults = led_web = lambda *x: 0   # obojí jde pustit zvlášť a souběžně
+        if a[1:] == ['zbytek']: faults = led_web = led_extra = lambda *x: 0   # jdou pustit zvlášť a souběžně
         sys.exit(scenarios())
     elif a[0] == 'led_extra': sys.exit(led_extra())
     elif a[0] == 'faults': sys.exit(faults(a[1:]))
     elif a[0] == 'cuts': sys.exit(cuts())
     elif a[0] == 'soak': sys.exit(soak(*a[1:]))
+    elif a[0] in ('upgrades', 'settings', 'wear', 'limits'):
+        import robust
+        sys.exit(bool(robust.upgrades(a[1:]) if a[0] == 'upgrades' else robust.limits(save=a[1:] == ['ulozit']) if a[0] == 'limits' else getattr(robust, a[0])(*a[1:])))
     elif a[0] == 'release': release()
     elif a[0] == 'bench': sys.exit(subprocess.run([sys.executable, '-u', os.path.join(HERE, 'bench_sim.py'), *a[1:]]).returncode)
     elif a[0] == 'noc': sys.exit(subprocess.run([sys.executable, '-u', os.path.join(HERE, 'noc_sim.py'), *a[1:]]).returncode)

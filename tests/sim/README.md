@@ -18,10 +18,14 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 |---|---|---|
 | `build` | překlad obou firmwarů, velikost, rozložení paměti | 2 min |
 | `scenarios` | hesla, filtr IP, ladění, zmizelý prohlížeč, první start, výpadek routeru, na LED desce RS485 a interval čidel | 7 min |
-| `scenarios zbytek` | totéž bez `web` a `faults`, které jdou pustit zvlášť a souběžně | 6 min |
+| `scenarios zbytek` | totéž bez `web`, `faults` a `led_extra`, které jdou pustit zvlášť a souběžně | 6 min |
 | `web` | web LED desky po krocích: obsazená spojení, nával příkazů, kontrola routeru, Modbus při pauze (součást `scenarios`) | 5 min |
 | `bench relay rychly` | program ze složky `../bench` proti simulované desce | 15 min |
 | `cuts` | výpadky proudu během aktualizace: začátek, konec a náhodná místa mezi nimi | 30 min |
+| `upgrades` | každá vydaná verze ze složky `vydane` se přes web aktualizuje na novou a zpátky, heslo i nastavení musí zůstat. Jen část: `upgrades relay`, `upgrades 22122026.5` | 30 min |
+| `settings led` | výpadek napájení při každém zápisu hesla a nastavení do EEPROM, i s napůl zapsaným bajtem. Potom platí staré heslo, nové, nebo deska ohlásí ztrátu | 10 min |
+| `wear led 60` | dlouhý běh, při kterém se počítají zápisy do EEPROM: bez změny nastavení nesmí být žádný | 5 min |
+| `limits` | volná RAM, velikost a nejdelší průchod programu se nesmí zhoršit proti `meze.json`. Po záměrné změně `limits ulozit` | 2 min |
 | `soak relay 60` | náhodný provoz, zrychlený čas, kontrola paměti a stavu výstupů | 5 min |
 | `fuzz 40000 1` | náhodné vstupy s kontrolou paměti, změny bez hesla | 3 min |
 | `release` | zkopíruje firmwary do `../bench/firmware` | |
@@ -32,10 +36,15 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 
 `web_safari.py` dělá totéž v jádru Safari (WebKit) a přidává dvě věci: kolikrát se při práci otevře přihlašovací okno a skutečný výběr souboru `.hex` a `.bin` z disku. Jen na Macu s nástroji příkazové řádky od Applu, asi 2 minuty. Safari se nemusí povolovat ani otvírat, okno není vidět a uložená hesla ani historie se nepoužijí. Pomocný program `safari.swift` si přeloží sám. Nabídku souborů a přihlašovací okno přímo v iPhonu ověří jen telefon. `web_safari.py prihlaseni URL heslo` projde přihlášení na simulované nebo zkušební desce, nic na ní nemění.
 
+## Na GitHubu
+
+Každý pull request, který mění firmware nebo testy, pustí všechny sady z tabulky souběžně, zkrácenou noc LED desky a web v Chrome i v jádru Safari. V neděli v noci běží totéž nad hlavní větví s delším během. Náhodné vstupy používají číslo běhu, zopakuješ je třeba `fuzz 40000 57`. Seznam je v `.github/workflows/firmware.yml`.
+
 ## Soubory
 
 - `board.c`: deska a její okolí. Parametry: firmware, DIP adresa, konec v ms, EEPROM nebo `-`, `0`, scénář, `0`, port webu.
 - `soak.c`: dlouhý běh. Čas se posouvá skoky, takže projde i přetečení `millis()` po 50 dnech.
+- `vydane/`: přeložené firmwary vydaných verzí, které umí aktualizaci přes web. Chybí reléová `22122026.2`: v simulátoru se zasekne už po prvním startu a týž den ji nahradila `.3`. Po vydání přidej další: `gzip -9nc out/led.bin > vydane/led_VERZE.bin.gz`.
 - `scenarios/`: na řádku čas v ms, událost a její parametry (`udp`, `di`, `req` s hlavičkami za `|`, `noping`, `dhcp`, `rs` = příkaz po RS485 …).
 - `host/`: firmware přeložený pro počítač.
 
