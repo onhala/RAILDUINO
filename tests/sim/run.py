@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Simulátor desek Railduino: překlad firmwaru a testy bez hardwaru.  Návod: README.md
 
   python3 run.py build                    přeloží firmwary (i zkušební verzi) a simulátor

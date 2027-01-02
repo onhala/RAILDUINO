@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 import sys,time,json,re
 from playwright.sync_api import sync_playwright
 kind,port=sys.argv[1],sys.argv[2]; U=f'http://127.0.0.1:{port}'

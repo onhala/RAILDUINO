@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Proklikání webu LED desky ve skutečném prohlížeči proti ukázkovým datům (FW/web/preview.py). Asi půl minuty, deska ani Docker nejsou potřeba.
 
   python3 web_click.py            telefon i počítač, česky i anglicky. Prohlížeč najde sám, jinou cestu dej do proměnné CHROME

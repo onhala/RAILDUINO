@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Spustí testy ze složky ../bench proti simulované desce, člověka nahrazuje třída Op.  Volá se přes run.py bench"""
 import sys,os,time as T,types,threading,socket,subprocess,http.client,re
 HERE=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,os.path.join(HERE,'../bench')); import railduino_test as R

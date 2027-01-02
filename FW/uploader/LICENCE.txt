@@ -1,0 +1,14 @@
+Programs of other authors in this folder / Programy jiných autorů v této složce
+
+avrdude.exe, avrdude.conf
+  AVRDUDE 6.0.1, (C) 2000-2005 Brian Dean, 2007-2009 Joerg Wunsch and others
+  GNU General Public License version 2 or later
+  Source code: https://download.savannah.gnu.org/releases/avrdude/avrdude-6.0.1.tar.gz
+
+libusb0.dll
+  libusb-win32 1.2.6.0, (C) 2002-2009 S. Meyer, 2010 T. Robinson
+  GNU Lesser General Public License
+  Source code: https://sourceforge.net/projects/libusb-win32/files/libusb-win32-releases/1.2.6.0/
+
+The files were taken over from https://github.com/PavSedl/RAILDUINO without changes.
+Newer AVRDUDE: https://github.com/avrdudes/avrdude/releases

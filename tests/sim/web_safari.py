@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Web LED desky v jádru Safari (WebKit), jen na Macu. Asi 3 minuty, deska ani Docker nejsou potřeba, Safari se nemusí nijak povolovat.
 
   python3 web_safari.py                    všechno proti ukázkovým datům

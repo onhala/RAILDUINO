@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "Arduino.h"
 inline uint8_t scale8(uint8_t i,uint8_t s){return ((uint16_t)i*(1+(uint16_t)s))>>8;}

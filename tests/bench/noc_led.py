@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Noční zkouška LED desky bez obsluhy. Stačí Python 3.8+, nic se neinstaluje.
 
   python3 noc_led.py --ip ADRESA_DESKY --hodiny 8 --slozka vysledky
