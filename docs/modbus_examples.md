@@ -1,3 +1,6 @@
+!!! info "Relay module"
+	The examples are for the relay module. Registers of the LED module are in [Modbus settings](modbus.md#modbus-register-map-led-module).
+
 ## Digital inputs example
 
 !!! warning "Modbus polling cycle limitation"
@@ -29,12 +32,9 @@
 	- Max. permissible voltage at V+ terminal is 24V DC  
 	- Max. perm. load current is 2A per each channel
 	
-!!! example "Example of settings for controlling HSS output no. "1" (HO1) as binary output"
-	Insert new **Modbus digital actor** with the settings IO address "32", Command "5", repeat cycle "5"
-	<figure markdown="span">
-	![](media/lox_mod_ex_ho1.png)
-	</figure>
-	
+!!! info "HSS/LSS output as binary output"
+	The outputs have no separate bits for on/off. Use the PWM register below with the value 0 = off and 255 = on.
+
 !!! example "Example of settings for controlling HSS output no. "1" (HO1) as PWM output"
 	Insert new **Modbus analog actor** with the settings IO address "3", Command "16", data type "16-bit unsigned int"
 	<figure markdown="span">

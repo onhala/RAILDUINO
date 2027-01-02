@@ -1,0 +1,48 @@
+2500 from 192.168.50.50
+2650 req /status
+2800 req /command?ao=5&val=99|X-Railduino: 1
+2950 req /reboot|X-Railduino: 1
+3100 req /password|X-Railduino: 1|X-New: a3JhdA==
+3250 req /password|X-New: VGFqbmUtSGVzbG8gMQ==
+3400 req /password|X-Railduino: 1|X-New: VGFqbmUtSGVzbG8gMQ==
+4100 req /status
+4250 req /
+4400 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+4900 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+5400 req /command?ao=5&val=99|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+5550 req /command?ao=5&val=99|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+5700 req /|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+6600 from 192.168.50.10
+6750 udp rail3 ao1 200
+6900 from 192.168.50.50
+7050 req /security?masterIP=192.168.50.999|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+7200 req /security?masterIP=192.168.50.10|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1
+7350 udp rail3 ao2 200
+7500 from 192.168.50.10
+7650 udp rail3 ao3 200
+7800 from 192.168.50.50
+7950 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+8100 req /password|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1|X-Old: YWRtaW46c3BhdG5lMTIz|X-New: Tm92ZTpIZXNsby0y
+8800 req /password|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-Railduino: 1|X-Old: YWRtaW46VGFqbmUtSGVzbG8gMQ==|X-New: Tm92ZTpIZXNsby0y
+9700 req /status|Authorization: Basic YWRtaW46VGFqbmUtSGVzbG8gMQ==
+10200 req /status|Authorization: Basic YWRtaW46Tm92ZTpIZXNsby0y
+10700 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+11150 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+11600 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+12050 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+12500 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+12950 req /status|Authorization: Basic YWRtaW46Tm92ZTpIZXNsby0y
+13100 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+13250 udp rail3 rst
+13400 from 192.168.50.10
+13550 udp rail3 rst
+15050 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz
+15550 req /status|Authorization: Basic YWRtaW46Tm92ZTpIZXNsby0y
+16050 stat x
+16200 usb password reset
+16500 req /status
+16650 from 192.168.50.50
+16800 udp rail3 ao4 200
+16950 usb filter off
+17150 udp rail3 ao5 200
+17450 stat x

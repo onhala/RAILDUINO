@@ -91,6 +91,7 @@ int DhcpClass::request_DHCP_lease()
 				_renewInSec = _dhcpT1;
 				_rebindInSec = _dhcpT2;
 			} else if (messageType == DHCP_NAK) {
+				delay(500); // the server refused, without a pause the board sent it 140 requests per second
 				_dhcp_state = STATE_DHCP_START;
 			}
 		}
@@ -107,6 +108,9 @@ int DhcpClass::request_DHCP_lease()
 	// We're done with the socket now
 	_dhcpUdpSocket.stop();
 	_dhcpTransactionId++;
+
+	// checkLease() retries only from START or LEASED - a timeout in DISCOVER or REQUEST state would stop DHCP for good
+	if (result != 1) _dhcp_state = STATE_DHCP_START;
 
 	_lastCheckLeaseMillis = millis();
 	return result;

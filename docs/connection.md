@@ -13,7 +13,7 @@ When integrated with a supervisory system (e.g., Loxone), communication can be e
 - B - **RS485**  
 
 The RS485 bus can be terminated using the integrated terminator.  
-Refer to the DIP switch settings for configuration details - *see [DIP switch settings](../installation/#32-dip-switch-settings)*
+Refer to the DIP switch settings for configuration details - *see [DIP switch settings](installation.md#dip-switch-settings)*
 
 
 ## Communication settings
@@ -24,13 +24,14 @@ Default communication settings of the Railduino module:
 
 - UDP port 55555 - the module sends signals (broadcast), set as receive port in the supervisory system  
 - UDP port 44444 - the module receives commands
-- MODBUS TCP port 502  
+- MODBUS TCP port 502 (LED module: off by default, enabled in the webserver)  
 - IP address - dynamic – DHCP server must be present (MAC address is derived from the DIP address, use DHCP reservation for a fixed IP)
 
 ### RS485 serial bus  
 
-- Protocol - Modbus RTU, or UDP text syntax when the RS485-LAN gateway is enabled in the webserver  
-- Communication speed adjustable via webserver - default 115200 Bd
+- Protocol of the relay module - Modbus RTU, or UDP text syntax when the RS485-LAN gateway is enabled in the webserver  
+- Protocol of the LED module - set by [DIP switch 6](installation.md#dip-switch-settings): ON = Modbus RTU, OFF = UDP text syntax  
+- Communication speed - default 115200 Bd, adjustable via webserver (relay module), fixed 115200 Bd (LED module)
 - Number of data bits 8  
 - Number of stop bits 1  
 - Parity none

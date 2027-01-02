@@ -23,6 +23,10 @@
 #include "Dns.h"
 #include "utility/w5100.h"
 
+#ifdef __AVR_ATmega2560__
+// Railduino does not connect to names of servers, DNS would take 1.5 kB of flash
+int EthernetClient::connect(const char *, uint16_t) { return 0; }
+#else
 int EthernetClient::connect(const char * host, uint16_t port)
 {
 	DNSClient dns; // Look up the host first
@@ -38,6 +42,7 @@ int EthernetClient::connect(const char * host, uint16_t port)
 	if (!dns.getHostByName(host, remote_addr)) return 0; // TODO: use _timeout
 	return connect(remote_addr, port);
 }
+#endif
 
 int EthernetClient::connect(IPAddress ip, uint16_t port)
 {

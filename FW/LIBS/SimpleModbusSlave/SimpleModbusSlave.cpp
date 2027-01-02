@@ -4,6 +4,7 @@
 // SimpleModbusSlaveV10
 
 #define BUFFER_SIZE 64
+#define MAX_REGISTERS ((BUFFER_SIZE - 5) / 2) // more of them do not fit into one reply, exception 3 is sent
 
 // frame[] is used to recieve and transmit packages. 
 
@@ -74,33 +75,20 @@ unsigned int modbus_update()
   if ((*ModbusPort).available())
   {
 	  unsigned char buffer = 0;
-	  unsigned char overflow = 0;
+	  unsigned int total = 0;
 	
-	  while ((*ModbusPort).available())
+	  // Bytes which do not fit are read and thrown away, but not for ever: with a noise on the line this loop never ended
+	  while ((*ModbusPort).available() && total < 300)
 	  {
-                  
-		  // If more bytes is received than the BUFFER_SIZE the overflow flag will be set and the 
-		  // serial buffer will be red untill all the data is cleared from the receive buffer.
-		  if (overflow) 
-			  (*ModbusPort).read();
-                          
-		  else
-		  {
-			  if (buffer == BUFFER_SIZE)
-				  overflow = 1;
-			  frame[buffer] = (*ModbusPort).read();
-			  buffer++;
-                         
-                          
-		  }
+		  unsigned char c = (*ModbusPort).read();
+		  if (buffer < BUFFER_SIZE)
+			  frame[buffer++] = c;
+		  total++;
 		  delayMicroseconds(T1_5); // inter character time out
-                  //Serial.print(frame[buffer], HEX);
 	  }
 	
-	  // If an overflow occurred increment the errorCount
-	  // variable and return to the main sketch without 
-	  // responding to the request i.e. force a timeout
-	  if (overflow)
+	  // Too long, return to the main sketch without responding to the request i.e. force a timeout
+	  if (total > buffer)
 		  return errorCount++;
 	
 	  // The minimum request packet is 8 bytes for function 3 & 16
@@ -132,7 +120,7 @@ unsigned int modbus_update()
 				  {
 					  if (startingAddress < holdingRegsSize) // check exception 2 ILLEGAL DATA ADDRESS
 					  {
-						  if (maxData <= holdingRegsSize) // check exception 3 ILLEGAL DATA VALUE
+						  if (no_of_registers <= MAX_REGISTERS && maxData <= holdingRegsSize) // check exception 3 ILLEGAL DATA VALUE
 						  {
 							  unsigned char noOfBytes = no_of_registers * 2; 
                 // ID, function, noOfBytes, (dataLo + dataHi)*number of registers,
@@ -189,7 +177,7 @@ unsigned int modbus_update()
             // minus the request bytes.
 					  // id + function + (2 * address bytes) + (2 * no of register bytes) + 
             // byte count + (2 * CRC bytes) = 9 bytes
-					  if (frame[6] == (buffer - 9)) 
+					  if (frame[6] == (buffer - 9) && frame[6] == 2 * no_of_registers) 
 					  {
 						  if (startingAddress < holdingRegsSize) // check exception 2 ILLEGAL DATA ADDRESS
 						  {
