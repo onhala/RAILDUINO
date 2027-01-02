@@ -143,12 +143,12 @@ static void ledsig(avr_irq_t*q,uint32_t v,void*a){int i=(int)(long)a;uint64_t t=
   if(v){int p=t-wl[i].rise;if(t-wl[i].rise>800)ledEnd(i);else if(wl[i].n){if(p<pmin)pmin=p;if(p>pmax)pmax=p;if(p<19||p>22)wl[i].bad++;}wl[i].rise=t;}
   else{uint64_t h=t-wl[i].rise;if(h>100&&!wl[i].n)return;int b=h>=10;if((int)h<hmin[b])hmin[b]=h;if((int)h>hmax[b])hmax[b]=h;if(!(h>=5&&h<=7)&&!(h>=13&&h<=15))wl[i].bad++;wl[i].bits=wl[i].bits<<1|b;wl[i].n++;}}
 /* EEPROM: simavr uloží bajt hned, ve skutečnosti trvá zápis 3,4 ms a další zápis i čtení na něj čekají */
-static avr_io_write_t eeW;static void*eeP;
+static avr_io_write_t eeW;static void*eeP;static int eeLog; // EELOG=1 vypíše každý zápis: adresa a hodnota
 static avr_cycle_count_t eeDone(avr_t*a,avr_cycle_count_t w,void*p){a->data[0x3f]&=~2;return 0;}
-static void eecr(avr_t*a,avr_io_addr_t d,uint8_t v,void*p){int start=(a->data[0x3f]&6)==4&&v&2;eeW(a,d,v,eeP);if(start){a->data[0x3f]|=2;avr_cycle_timer_register_usec(a,3400,eeDone,0);}}
+static void eecr(avr_t*a,avr_io_addr_t d,uint8_t v,void*p){int start=(a->data[0x3f]&6)==4&&v&2;eeW(a,d,v,eeP);if(start){if(eeLog)printf("%9.1f  EE %d %d\n",ms(),a->data[0x41]|a->data[0x42]<<8,a->data[0x40]);a->data[0x3f]|=2;avr_cycle_timer_register_usec(a,3400,eeDone,0);}}
 int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] */
  signal(SIGPIPE,SIG_IGN);w51=getenv("W5100")!=0;if(getenv("TXLAG"))txlag=atof(getenv("TXLAG"));if(getenv("PINGLAG"))pinglag=atof(getenv("PINGLAG"));setvbuf(stdout,0,_IOLBF,0);int addr=atoi(v[2]);double end=atof(v[3]);unsigned la=strtoul(v[5],0,16);
- A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
+ eeLog=getenv("EELOG")!=0;A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
  elf_firmware_t f={0};if(strstr(v[1],".bin")){FILE*q=fopen(v[1],"r");fread(A->flash,1,262144,q);A->codeend=A->flashend;A->pc=A->reset_pc=0x3e000;}else if(strstr(v[1],".hex")){uint32_t dz,st;u8*d=read_ihex_file(v[1],&dz,&st);memcpy(A->flash+st,d,dz);A->codeend=A->flashend;A->pc=0;}else{elf_read_firmware(v[1],&f);avr_load_firmware(A,&f);A->frequency=16000000;}
  A->avcc=A->aref=A->vcc=5000;
  if(getenv("LOCK"))lockb=strtol(getenv("LOCK"),0,0);
