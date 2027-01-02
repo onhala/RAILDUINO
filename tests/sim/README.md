@@ -22,6 +22,10 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 | `web` | web LED desky po krocích: obsazená spojení, nával příkazů, kontrola routeru, Modbus při pauze (součást `scenarios`) | 5 min |
 | `bench relay rychly` | program ze složky `../bench` proti simulované desce | 15 min |
 | `cuts` | výpadky proudu během aktualizace: začátek, konec a náhodná místa mezi nimi | 30 min |
+| `upgrades` | každá vydaná verze ze složky `vydane` se přes web aktualizuje na novou a zpátky, heslo i nastavení musí zůstat. Jen část: `upgrades relay`, `upgrades 22122026.5` | 30 min |
+| `settings led` | výpadek napájení při každém zápisu hesla a nastavení do EEPROM, i s napůl zapsaným bajtem. Potom platí staré heslo, nové, nebo deska ohlásí ztrátu | 10 min |
+| `wear led 60` | dlouhý běh, při kterém se počítají zápisy do EEPROM: bez změny nastavení nesmí být žádný | 5 min |
+| `limits` | volná RAM, velikost a nejdelší průchod programu se nesmí zhoršit proti `meze.json`. Po záměrné změně `limits ulozit` | 2 min |
 | `soak relay 60` | náhodný provoz, zrychlený čas, kontrola paměti a stavu výstupů | 5 min |
 | `fuzz 40000 1` | náhodné vstupy s kontrolou paměti, změny bez hesla | 3 min |
 | `release` | zkopíruje firmwary do `../bench/firmware` | |
@@ -40,6 +44,7 @@ Každý pull request, který mění firmware nebo testy, pustí všechny sady z 
 
 - `board.c`: deska a její okolí. Parametry: firmware, DIP adresa, konec v ms, EEPROM nebo `-`, `0`, scénář, `0`, port webu.
 - `soak.c`: dlouhý běh. Čas se posouvá skoky, takže projde i přetečení `millis()` po 50 dnech.
+- `vydane/`: přeložené firmwary vydaných verzí, které umí aktualizaci přes web. Chybí reléová `22122026.2`: v simulátoru se zasekne už po prvním startu a týž den ji nahradila `.3`. Po vydání přidej další: `gzip -9nc out/led.bin > vydane/led_VERZE.bin.gz`.
 - `scenarios/`: na řádku čas v ms, událost a její parametry (`udp`, `di`, `req` s hlavičkami za `|`, `noping`, `dhcp`, `rs` = příkaz po RS485 …).
 - `host/`: firmware přeložený pro počítač.
 
