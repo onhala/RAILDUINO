@@ -4,6 +4,44 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 
 ## 1. 1. 2027
 
+### `.8.4.1`: legenda kontrolek ukazovala jiný stav než deska
+- **Nález majitele při ruční zkoušce `.8.4`:** po klepnutí na Najít desku se na desce střídaly obě kontrolky, ale v Nastavení byl dál zvýrazněný řádek „4 bliknutí“. Chyba jen ve webu, deska blikala i hlásila stav správně.
+- **Příčina:** deska posílá běžný stav (`light`) a hledání (`find`) zvlášť a legenda četla jen první z nich.
+- **Stejná chyba byla i jinde, opraveno:**
+  - při nahrávání z tohoto prohlížeče zůstal zvýrazněný starý stav, teď svítí řádek o nahrávání a lišta hledání zmizí,
+  - bez spojení a při restartu web dál tvrdil poslední stav, teď nezvýrazní nic,
+  - konec hledání a pauzy se projevil až s dalším načtením, teď hned. Po pauze není do načtení zvýrazněné nic,
+  - legenda se překreslovala při každém načtení a tím přerušovala blikání, teď jen při změně.
+- **Pravidlo:** pořadí ve webu (`signal()`) je stejné jako ve firmwaru (`statusLed()`): aktualizace, Najít desku, běžný stav. Při změně jednoho změň i druhé.
+- **Testy na to chyběly.** Přibylo 20 kontrol každého stavu v prohlížeči (`web_click.py`) a scénář `web_lights`, který počítá skutečné blikání výstupů a porovná ho s hlášeným stavem. Na původním webu šest z nich selže.
+- **Potvrzeno na iPhonu:** výběr `.hex` z `.8.3` funguje, `.8.4` se tak nahrála.
+- **Výsledky v simulátoru:** scénáře, web i poruchy bez chyby, noc 33/33, náhodné vstupy a dlouhý běh obou desek v pořádku, 59 výpadků proudu při aktualizaci bez nové chyby (4× známá nultá stránka).
+- **Chyba simulátoru, ne firmwaru:** při zkratu na 1-Wire na okamžik přebil zkrat vnitřní odpor procesoru a deska „viděla“ neexistující čidlo. Podle časování se pak odpojené čidlo někdy počítalo jako rušení. Simulátor teď drží zkrat trvale.
+- **Na desce:** nahráno 1. 1. 2027 přes web, kontrolní součet sedí a nastavení zůstalo. Osmihodinová noc prošla bez jediné chyby, 194 ze 194 částí. Podrobnosti jsou v [nocni-zkousky.md](nocni-zkousky.md).
+- **Přihlášení v Safari na Macu** (2. 1. 2027, se záznamem dotazů): po správném hesle okno znovu nevyskočilo, ani po obnovení stránky. Všech 27 dotazů šlo s heslem a deska neposlala žádnou další výzvu. Trvalo to asi minutu. O ikonu si Safari tentokrát neřeklo, proto se ověřila přímo: deska na ni výzvu neposílá.
+- **Noc s `.8.5` se zatím nespouští** (rozhodnutí majitele). Do `.8.5` může ještě něco přibýt před sjednocením s reléovou deskou.
+
+### `.8.4`: opravy po testu `.8.2` a kontrolky vedle sebe
+- **Číslování:** oprava předchozí verze zvedne nebo přidá poslední číslo (`.8.3.1`), nová funkce zvedne číslo před ním. Tahle verze má opravy i nové kontrolky, proto `.8.4`. `.8.3` se na GitHub samostatně nevydala.
+- **Zdržení webu 13–14 ms:** interval čidel se ukládal celý najednou a deska čekala na zápis do EEPROM, 3,4 ms na bajt. Nově se ukládá po bajtech mezi příkazy jako popis desky a web během zápisu počká na další průchod. Před restartem se rozepsaný interval dokončí.
+- **Proč to simulátor neukázal:** EEPROM v něm zapisovala okamžitě. Teď má skutečnou dobu zápisu a neopravená verze v něm zdrží 15 ms. Hlídá to scénář `web_save`.
+- **Co zůstává najednou:** heslo, povolená adresa a kalibrace 5 V. Mění se ručně a výjimečně.
+- **Přihlašovací okno v Safari se na `.8.2` objevovalo dál**, i po správném hesle. Po restartu prohlížeče přestalo.
+  - **Zjištěno záznamem dotazů:** hned po přihlášení si Safari osmkrát řeklo o ikonu webu (`favicon.ico`, `apple-touch-icon`) bez hesla a deska pokaždé poslala výzvu k přihlášení. Jiné výzvy po přihlášení nechodily.
+  - **Oprava:** na ikonu se výzva neposílá, platí pro obě desky.
+  - **Nepotvrzeno:** že okno otevírala právě ikona. Při záznamu nevyskočilo.
+- **Kontrolky na desce** (přání majitele): v legendě jsou obě vedle sebe jako na desce, vlevo modrá a vpravo zelená. Aktuální stav má rámeček a štítek „teď“.
+- **Výsledky v simulátoru:** všechny scénáře a poruchy, noc 33/33, náhodné vstupy po 40 000 krocích a dlouhý běh obou desek, 59 výpadků proudu při aktualizaci bez nové chyby (4× známá nultá stránka), web v Chromiu i v jádru Safari. Uložení intervalu zdrží web 10 ms.
+- **Skutečná rychlost EEPROM odhalila tři nepřesnosti v testech, ne ve firmwaru:** příprava reléové desky končila dřív, než dopsala výchozí nastavení, a dva dotazy ve scénáři webu přišly moc brzy po uložení hesla (trvá asi 0,4 s).
+- **Nahráno do desky** z iPhonu. Noc proběhla až s `.8.4.1`. Přihlášení v Safari se ověřilo taky až s ní.
+
+### Test `.8.2` na desce, celkový výsledek
+Přehled všech nocí a co se s nálezy stalo je v [nocni-zkousky.md](nocni-zkousky.md).
+
+- **Přes 8 hodin bez pádu**, 180 ze 192 částí v pořádku. Na konci prošla třikrát po sobě aktualizace přes web tam i zpět.
+- **Všech 12 chyb je zdržení webu** 13–14 ms při limitu 12 ms, jen v částech Ukládání nastavení a hesla a Náhodný provoz, v každém kole. Žádný příkaz se v nich neztratil.
+- **Proti `.8.1`:** 12 chyb místo 28 a nejvýš 14 ms místo 20 ms.
+
 ### `.8.3`: zpřesnění měření 5 V
 - **Nález majitele:** pole „5 V podle multimetru“ v Nastavení je nevysvětlené a mate. Neříkalo, k čemu je, neukazovalo současný stav a vymazání ho potichu zrušilo.
 - **Rozhodnutí:** patří k měřené hodnotě, ne mezi běžná nastavení. Je v Ladění, Zdraví desky jako rozbalovací „Zpřesnit měření 5 V (nepovinné)“.
@@ -26,7 +64,7 @@ Co se rozhodlo, proč a co z toho plyne. Nejnovější nahoře. Podrobnosti jsou
 - **Výpadky proudu při aktualizaci LED desky:** se zamčeným i nezamčeným zavaděčem po 59 pokusech, 0 nových chyb, pokaždé 4× známá nultá stránka.
 - **Zkouška na stole** obou desek v pořádku. Aktualizace přes web prošla na obou se zamčeným i nezamčeným zavaděčem.
 - **Web:** 92 kontrol v Chromiu i v jádru Safari, přihlášení v jádru Safari i proti skutečnému firmwaru.
-- **Zbývá:** nahrát do desky, vybrat `.hex` na iPhonu a pustit noc.
+- **Na desce:** nahráno a výběr `.hex` na iPhonu funguje. Noc s `.8.3` nebyla, nahradila ji novější verze.
 
 ### Zkouška na stole v simulátoru: dvě chyby simulátoru
 - **Nález (1. 1. 2027):** `bench relay` nenašla čidla a deska při aktualizaci přes web spadla. Firmware je v obou případech v pořádku.

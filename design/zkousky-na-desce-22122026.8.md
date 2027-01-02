@@ -24,7 +24,7 @@ LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, US
 | Čtení DIP přepínačů po zapnutí napájení | ✅ 5/5 |
 | LED moduly na výstupech 1 a 16 | ✅ |
 | Multimetr: 5 V a analogové výstupy 1, 2, 6, 11, 12 | ✅ |
-| Osmihodinový běh | zatím neproběhlo |
+| Osmihodinový běh | s `.8` jen 54 minut, celý s `.8.1` a novějšími, viz [nocni-zkousky.md](nocni-zkousky.md) |
 
 ## Naměřené hodnoty
 
@@ -58,7 +58,7 @@ LED deska na stole, zavaděč z roku 2013 se zámkem `0xCF`, napájení 24 V, US
 - **Příčina:** čidla se napájejí z datového vodiče přes odpor na desce. DS18B20 to podporuje jako parazitní napájení, má ale mít vývod VDD spojený s GND, ne volný. DS2438 pro převod napětí vlastní napájení potřebuje.
 - **Jak se to pozná:** klidové napětí datového vodiče kleslo z 5,0 na 4,0 V. DS18B20 navíc na příkaz `0xB4` odpoví, jestli má napájení, a DS2438 umí změřit vlastní VDD.
 - **Dnes:** deska chybu nehlásí, napětí sběrnice je jen vidět na webu.
-- **Návrh:** na webu varovat „čidla nemají 5 V“. Není v `.8` ani `.8.1`.
+- **Vyřešeno ve `.8.2`:** web upozorní, když je vodič sběrnice v klidu pod 4,5 V.
 
 ### 3. Výpadek uprostřed zápisu hesla se na desce nepodařilo trefit
 

@@ -29,7 +29,7 @@ Do první instalace se firmware nahrává přes USB (`avrdude -c wiring -b 11520
 
 ## Kontrolky a napájení LED desky
 
-Od 22122026.6. Stejný přehled je na webu v Nastavení. Řádek, který právě platí, je zvýrazněný, od 22122026.8.4 má i štítek „teď“ a kontrolky jsou vedle sebe jako na desce (modrá vlevo, zelená vpravo).
+Od 22122026.6. Stejný přehled je na webu v Nastavení. Řádek, který právě platí, je zvýrazněný, od 22122026.8.4 má i štítek „teď“ a kontrolky jsou vedle sebe jako na desce (modrá vlevo, zelená vpravo). Od 22122026.8.4.1 zvýraznění počítá i s Najít desku a s nahráváním a bez spojení se neukazuje.
 
 | Modrá kontrolka | Význam |
 |---|---|

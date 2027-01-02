@@ -89,7 +89,7 @@
 #define dbgln(x) ;
 
 #define ver 1.1
-#define fwVer "LED 1.1 22122026.8.3"
+#define fwVer "LED 1.1 22122026.8.4.1"
 
 #include <SimpleModbusSlave.h>
 #include <OneWire.h>
@@ -436,7 +436,7 @@ void loop() {
        
     if (ethOn) {
       debug.stage(ST_WEB);
-      panel.loop();
+      if (eeprom_is_ready()) panel.loop(); // it reads EEPROM, that would wait for the byte which is being written
       saveNextByte();
       debug.stage(ST_MODBUS);
       if (modbusTcpOn) Mb.MbsRun();
@@ -1467,6 +1467,14 @@ char savedText[41];
 byte savePos = 41;               // 41 = nothing to store
 int saveAddr;
 word eraseNames = 0;             // names left to delete + 1
+byte cyclePos = sizeof(oneWireCycle); // next byte of the interval of sensors to store, the size = nothing to store
+
+void saveCycleByte() {
+  EEPROM.update(EEPROM_1WIRECYCLE + cyclePos, ((byte*)&oneWireCycle)[cyclePos]);
+  cyclePos++;
+}
+// Before a restart: a half of the new interval and a half of the old one would be a third value
+void finishCycle() { while (cyclePos < sizeof(oneWireCycle)) saveCycleByte(); }
 
 void saveText(int addr, const String& encoded) {
   while (savePos < 41) saveNextByte(); // the previous one is still being stored, it happens only by a very quick typing
@@ -1502,7 +1510,8 @@ bool nameStored(byte n) { byte c = EEPROM.read(nameAddr(n)); return c != 0 && c 
 
 void saveNextByte() {
   if (!eeprom_is_ready() || vccBad) return; // saveText() is not called with a low voltage
-  if (savePos < 41) {
+  if (cyclePos < sizeof(oneWireCycle)) saveCycleByte();
+  else if (savePos < 41) {
     EEPROM.update(saveAddr + savePos, savedText[savePos]);
     savePos++;
   } else if (eraseNames) {
@@ -1749,7 +1758,7 @@ void handleWebCommand(Print& out, const String& request) {
     ok = true;
   } else if ((v = urlNumber(request, F("oneWireCycle"), oneWireCycleMin, oneWireCycleMax)) > 0) {
     oneWireCycle = v;
-    EEPROM.put(EEPROM_1WIRECYCLE, oneWireCycle);
+    cyclePos = 0; // stored by saveNextByte(), four bytes at once would hold the commands for up to 10 ms
     oneWireTimer.sleep(oneWireCycle);
     ok = true;
   } else if ((v = urlNumber(request, F("vcc"), 0, 5500)) == 0 || v >= 4500) {
@@ -1771,11 +1780,13 @@ unsigned long updateLastData;
 uint32_t updateId;
 
 void restartModule() {
+  finishCycle();
   debug.restart();
   resetFunc();
 }
 // Everything stored by the user, the address is on the DIP switches and stays
 void defaultSettings() {
+  cyclePos = sizeof(oneWireCycle);
   security.factoryReset();
   EEPROM.update(EEPROM_MODBUSON, 0);
   EEPROM.put(EEPROM_1WIRECYCLE, 60000UL);
@@ -1988,6 +1999,7 @@ void processCommands() {
     debug.log(commandFromWeb && known ? LOG_TEST : !known ? LOG_UNKNOWN : paused ? LOG_PAUSED : LOG_DONE, commandIP, cmd.c_str(), cmd.length());
     if (restart && !paused) {
         dbgln("Reset command received");
+        finishCycle();
         debug.restart();
         resetFunc();
     }

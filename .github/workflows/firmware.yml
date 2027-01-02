@@ -15,7 +15,11 @@ concurrency:
 jobs:
   simulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        cast: [zbytek, web, faults]
     env:
       SIM: docker run --rm -v ${{ github.workspace }}:/repo railduino-sim
     steps:
@@ -29,16 +33,17 @@ jobs:
         timeout-minutes: 10
         run: $SIM build
       - name: Scénáře
-        timeout-minutes: 20
-        run: $SIM scenarios
+        timeout-minutes: 75
+        run: $SIM ${{ matrix.cast == 'zbytek' && 'scenarios zbytek' || matrix.cast }}
       - name: Náhodné vstupy
+        if: matrix.cast == 'zbytek'
         timeout-minutes: 10
         run: $SIM fuzz 20000 1
       - name: Výpisy při chybě
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: simulator-logs
+          name: simulator-logs-${{ matrix.cast }}
           path: |
             tests/sim/out/*.log
             tests/sim/out/run/*/log

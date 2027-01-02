@@ -99,6 +99,7 @@ static void owByte(OW*o,u8 b){
 }
 // A change of the pin direction makes simavr forget the level, so it has to be set again (lev=0)
 static void owStep(void){static int prev[8],lev[8];static double fall[8];static u8 bitn[8];double us=A->cycle/16.0;u8 d=A->data[0x107],p=A->data[0x108];
+ for(int b=1;b<3;b++)if(busSt[b]==1)A->data[0x106]&=~(1<<b); // a short circuit wins over the pull-up of the processor at every moment
  static u8 pd,pp_;static double nextT=0;if(d==pd&&p==pp_&&us<nextT)return;pd=d;pp_=p;nextT=us+5;
  for(int bus=0;bus<3;bus++){int m=(d>>bus&1)&&!(p>>bus&1);
   if(m!=prev[bus]){prev[bus]=m;lev[bus]=0;if(m){fall[bus]=us;for(int i=0;i<now_;i++){OW*o=ow+i;if(o->bus!=bus||!o->on||busSt[bus]==2)continue;
@@ -141,6 +142,10 @@ static void ledEnd(int i){if(wl[i].n){if(wl[i].n!=24||wl[i].bad)printf("%9.1f  !
 static void ledsig(avr_irq_t*q,uint32_t v,void*a){int i=(int)(long)a;uint64_t t=A->cycle;v=v!=0;if((int)v==wl[i].lev)return;wl[i].lev=v;
   if(v){int p=t-wl[i].rise;if(t-wl[i].rise>800)ledEnd(i);else if(wl[i].n){if(p<pmin)pmin=p;if(p>pmax)pmax=p;if(p<19||p>22)wl[i].bad++;}wl[i].rise=t;}
   else{uint64_t h=t-wl[i].rise;if(h>100&&!wl[i].n)return;int b=h>=10;if((int)h<hmin[b])hmin[b]=h;if((int)h>hmax[b])hmax[b]=h;if(!(h>=5&&h<=7)&&!(h>=13&&h<=15))wl[i].bad++;wl[i].bits=wl[i].bits<<1|b;wl[i].n++;}}
+/* EEPROM: simavr uloží bajt hned, ve skutečnosti trvá zápis 3,4 ms a další zápis i čtení na něj čekají */
+static avr_io_write_t eeW;static void*eeP;
+static avr_cycle_count_t eeDone(avr_t*a,avr_cycle_count_t w,void*p){a->data[0x3f]&=~2;return 0;}
+static void eecr(avr_t*a,avr_io_addr_t d,uint8_t v,void*p){int start=(a->data[0x3f]&6)==4&&v&2;eeW(a,d,v,eeP);if(start){a->data[0x3f]|=2;avr_cycle_timer_register_usec(a,3400,eeDone,0);}}
 int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] */
  signal(SIGPIPE,SIG_IGN);w51=getenv("W5100")!=0;if(getenv("TXLAG"))txlag=atof(getenv("TXLAG"));if(getenv("PINGLAG"))pinglag=atof(getenv("PINGLAG"));setvbuf(stdout,0,_IOLBF,0);int addr=atoi(v[2]);double end=atof(v[3]);unsigned la=strtoul(v[5],0,16);
  A=avr_make_mcu_by_name("atmega2560");avr_init(A);A->frequency=16000000;A->log=0;
@@ -154,7 +159,7 @@ int main(int c,char**v){ /* h fw addr endms eepfile|- loopaddr script [oldeth] *
  double cutms=getenv("CUTMS")?atof(getenv("CUTMS")):0;srand(getenv("SEED")?atoi(getenv("SEED")):1);
  long spmn=0;uint64_t busy=0;int rww=0,viol=0,copierSeen=0,done=0,erased[1024];memset(erased,0,sizeof erased);int unerased=0;
  u8 ee[4096];memset(ee,255,4096);FILE*e=strcmp(v[4],"-")?fopen(v[4],"r"):0;if(e){fread(ee,1,4096,e);fclose(e);}
- avr_eeprom_desc_t ed={ee,0,4096};avr_ioctl(A,AVR_IOCTL_EEPROM_SET,&ed);
+ avr_eeprom_desc_t ed={ee,0,4096};avr_ioctl(A,AVR_IOCTL_EEPROM_SET,&ed);eeW=A->io[0x3f-0x20].w.c;eeP=A->io[0x3f-0x20].w.param;A->io[0x3f-0x20].w.c=eecr;
  uint32_t fl=0;for(char*q="03";*q;q++){avr_ioctl(A,AVR_IOCTL_UART_GET_FLAGS(*q),&fl);fl=0;avr_ioctl(A,AVR_IOCTL_UART_SET_FLAGS(*q),&fl);}
  avr_irq_register_notify(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('3'),UART_IRQ_OUTPUT),ser,0);
  avr_irq_register_notify(avr_io_getirq(A,AVR_IOCTL_UART_GETIRQ('0'),UART_IRQ_OUTPUT),ser0,0);

@@ -58,7 +58,17 @@ const hexf=(d,bad)=>{let o='';for(let i=0;i<d.length;i+=16){const c=[...d.slice(
 for(const[n,d]of[['f.hex',hexf(fwt('led'))],['f.bin',fwt('led')],['bez pripony',fwt('led')]]){await pick(n,d);ok('soubor '+n+' jde načíst',q('un').textContent.includes('LED 9.9 zkouska')&&!q('um').textContent,q('un').textContent+'|'+q('um').textContent)}
 for(const[n,d,k]of[['cizí deska',fwt('relay'),'uOther'],['poškozený hex',hexf(fwt('led'),1),'uBad'],['neúplný hex',hexf(fwt('led')).replace(':00000001FF',''),'uBad'],['obrázek',new Uint8Array([137,80,78,71,1,2,3]),'uBad']]){await pick('x',d);ok(n+' se odmítne',!q('un').textContent&&q('ug').disabled&&q('um').textContent==t(k,'relay'),q('um').textContent)}
 wide('Aktualizace');raw('Aktualizace');tab('set');ok('základní nastavení ve třech částech',document.querySelectorAll('.fc dd').length==3);wide('Nastavení');raw('Nastavení');ok('kalibrace 5 V není mezi běžným nastavením',!q('set').contains(q('va')));tab('dbg');ok('měření 5 V: co deska měří',await until(()=>q('vs').textContent.includes(num(5.14,2)))&&!q('vc').open);q('vc').open=true;ok('nezkalibrovaná deska nenabízí zrušení',vis(q('vb'))&&!vis(q('vx')));wide('měření 5 V');raw('měření 5 V');q('va').value='6';q('vb').click();ok('napětí mimo rozsah vysvětlí',q('vm').textContent==t('calE'));q('va').value='4.98';q('vb').click();ok('měření 5 V se zpřesní',await until(()=>q('vs').textContent==t('calS1',num(4.98,2))&&vis(q('vx'))&&!q('va').value),q('vs').textContent);q('vx').click();ok('zpřesnění jde zrušit',await until(()=>q('vs').textContent==t('calS0',num(5.14,2))&&!vis(q('vx'))),q('vs').textContent);q('vc').open=false;tab('set');
-await mode('off');ok('výpadek: karta a zamčené ovládání',await until(()=>vis(q('wait'))&&q('de').disabled,2e4));await mode('ok');ok('po výpadku se odemkne',await until(()=>!q('de').disabled,4e4));
+tab('set');
+{const lit=()=>[...document.querySelectorAll('#lights [aria-current]')].map(e=>e.querySelector('span').textContent).join('|'),is=async(n,k,ms)=>ok('kontrolky: '+n,await until(()=>lit()==(k?t(k):'')&&document.querySelectorAll('#lights em').length==(k?1:0),ms),lit());
+for(const i of[1,2,3,4,5])if(await mode('light'+i),1)await is('stav '+i,'lt'+i);
+await mode('light4');document.querySelector('[data-a=find]').click();await is('Najít desku má přednost','ltf');const el=document.querySelector('#lights [aria-current]');next=0;await w(1500);ok('kontrolky: načtení stavu blikání nepřeruší',el.isConnected);
+await mode('light6');await is('nahrává někdo jiný','ltu');ok('kontrolky: při nahrávání zmizí lišta hledání',!vis(q('finding')));await mode('light4');await is('hledání trvá','ltf');
+document.querySelector('[data-a=found]').click();await is('po hledání zase běžný stav','lt4');
+D.find=1;D.at=Date.now();next=Date.now()+9e3;view();ok('kontrolky: hledání vidět hned',lit()==t('ltf'));await w(1700);ok('kontrolky: po vypršení hledání hned běžný stav',lit()==t('lt4'),lit());
+await mode('ok');await fetch('/pause?min=1');next=0;await is('pozastavený Miniserver','lt0');D.pause=1;D.at=Date.now();next=Date.now()+9e3;await w(1700);ok('kontrolky: po vypršení pauzy se stav netvrdí',lit()=='',lit());await fetch('/pause?min=0');next=0;await is('po pauze','lt1');
+updating=true;view();ok('kontrolky: nahrávání z tohoto prohlížeče',lit()==t('ltu'),lit());updating=false;view();ok('kontrolky: po nahrávání',lit()==t('lt1'),lit());
+q('lang').value=LANGQ=='cs'?'en':'cs';q('lang').onchange();ok('kontrolky: změna jazyka',lit()==t('lt1')&&document.querySelectorAll('#lights .lt').length==12,lit());q('lang').value=LANGQ;q('lang').onchange()}
+await mode('off');ok('výpadek: karta a zamčené ovládání',await until(()=>vis(q('wait'))&&q('de').disabled,2e4));ok('kontrolky: bez spojení se nic netvrdí',await until(()=>!document.querySelector('#lights [aria-current]')));await mode('ok');ok('po výpadku se odemkne',await until(()=>!q('de').disabled,4e4));
 tab('home');await mode('login');ok('nepřijaté heslo: karta s tlačítkem',await until(()=>vis(q('wait'))&&q('wh').textContent==t('authH')&&q('again').textContent==t('authB')&&q('de').disabled));
 {const n=()=>fetch('/asked').then(r=>r.text());const a=await n();await w(7000);const b=await n();ok('stránka se do přihlášení přestane ptát',a==b,a+' > '+b)}wide('přihlášení');raw('přihlášení');
 }catch(e){ok('test doběhl',false,e.stack)}
@@ -83,7 +93,7 @@ def one(lang, w, h):
     s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), S); threading.Thread(target=s.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         p = browser(f'http://127.0.0.1:{s.server_port}/', w, h, d)
-        done.wait(150); p.terminate(); p.wait(); s.shutdown()
+        done.wait(200); p.terminate(); p.wait(); s.shutdown()
     return res or [['prohlížeč odpověděl', False, CHROME]]
 
 

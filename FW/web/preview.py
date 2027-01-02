@@ -18,7 +18,7 @@ def live():
     if sweep and n < sweep[5]:
         i, f, t, way, t0, end = sweep; pos = (n - t0) % (2 * way); ao[i - 1] = round(f + (t - f) * (pos if pos <= way else 2 * way - pos) / way); sw = [i, f, t, int(end - n)]
     return dict(led=LED, ao=ao, sweep=sw, sensors=many or (WIRE if mode == 'wire' else None) or [dict(bus=1, sn='26aaaa000001', ok=1, err=0, age=a, n=140, temp=23.44, vad=2.31, vsens=0.021), dict(bus=2, sn='28bbbb000002', ok=1, err=0, age=a, n=140, temp=21.5)],
-                bus=BUS.get(mode, BUS['ok']), cmdAge=-1 if mode == 'quiet' else int(n % 40), up=int(n - start), supply=0 if mode == 'usb' else 1, dipNow=63 if mode == 'dip' else 31, light=0 if pause > n else 1, find=max(0, int(find - n)), testLed=0, passwordSet=int(mode not in ('nopw', 'lost')), **({'passLost': 1} if mode == 'lost' else {'fwBad': 1} if mode == 'damaged' else {'lowV': 1} if mode == 'lowv' else {}), masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
+                bus=BUS.get(mode, BUS['ok']), cmdAge=-1 if mode == 'quiet' else int(n % 40), up=int(n - start), supply=0 if mode == 'usb' else 1, dipNow=63 if mode == 'dip' else 31, light=int(mode[5:]) if mode.startswith('light') else 0 if pause > n else 1, find=max(0, int(find - n)), testLed=0, passwordSet=int(mode not in ('nopw', 'lost')), **({'passLost': 1} if mode == 'lost' else {'fwBad': 1} if mode == 'damaged' else {'lowV': 1} if mode == 'lowv' else {}), masterIP='0.0.0.0', lastCommandIP='192.0.2.10', lastRejectedIP='0.0.0.0', rejected=0, pause=max(0, int(pause - n)))
 
 
 class H(http.server.BaseHTTPRequestHandler):

@@ -18,6 +18,7 @@ Obraz je ověřený na Macu s Apple Silicon (aarch64) a na x86_64 v GitHub Actio
 |---|---|---|
 | `build` | překlad obou firmwarů, velikost, rozložení paměti | 2 min |
 | `scenarios` | hesla, filtr IP, ladění, zmizelý prohlížeč, první start, výpadek routeru, na LED desce RS485 a interval čidel | 7 min |
+| `scenarios zbytek` | totéž bez `web` a `faults`, které jdou pustit zvlášť a souběžně | 6 min |
 | `web` | web LED desky po krocích: obsazená spojení, nával příkazů, kontrola routeru, Modbus při pauze (součást `scenarios`) | 5 min |
 | `bench relay rychly` | program ze složky `../bench` proti simulované desce | 15 min |
 | `cuts` | výpadky proudu během aktualizace: začátek, konec a náhodná místa mezi nimi | 30 min |

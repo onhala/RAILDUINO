@@ -72,7 +72,8 @@ def build():
 def first_boot():
     """EEPROM po prvním startu, další testy s ní začínají rychleji"""
     d = out('run', 'eeprom'); os.makedirs(d, exist_ok=True)
-    simulate('relay', 'eeprom', '/dev/null', 9000, '-'); shutil.copy(os.path.join(d, 'ee.out'), out('relay.eeprom')); print('EEPROM připravená')
+    simulate('relay', 'eeprom', '/dev/null', 16000, '-')  # první zápis celé EEPROM trvá asi 11 s
+    shutil.copy(os.path.join(d, 'ee.out'), out('relay.eeprom')); print('EEPROM připravená')
 
 
 def simulate(k, name, script, ms, ee=None, env=None, fw=None, timeout=1500):
@@ -307,7 +308,7 @@ def led_web(only=()):
     mb = lambda f, r, v: f'mb 00 01 00 00 00 06 03 {f:02x} {r >> 8:02x} {r & 255:02x} {v >> 8:02x} {v & 255:02x}'
     B = [f'2500 {PW}', f'3000 req /command?desc=Test{W}']
     T = {
-        'web_basic': (9500, [f'2500 {PW}', f'2850 req /{A}', f'3900 req /{A}|If-None-Match: "{tag}"', f'4100 req /status{A}', f'4400 req /names{A}', f'4600 req /command?find=1{W}', f'4800 req /command?desc=Kumb%C3%A1l%20%22A%22{W}',
+        'web_basic': (9500, [f'2500 {PW}', f'3000 req /{A}', f'3990 req /{A}|If-None-Match: "{tag}"', f'4100 req /status{A}', f'4400 req /names{A}', f'4600 req /command?find=1{W}', f'4800 req /command?desc=Kumb%C3%A1l%20%22A%22{W}',
                              f'5000 req /command?deleteNames=1{W}', f'5400 req /live{A}', f'6500 req /status{A}', f'6800 req /names{A}', f'7000 req /command?led=2&rgb=0a141e{W}', f'7200 req /command?led=99&dim=1{W}', f'7400 req /command?ao=3&val=300{W}',
                              f'7600 req /command?find=0{W}', f'7900 req /status{A}', f'8200 req /nic{A}', f'8400 req /command?led=2&dim=9{A}', f'8700 req /health{A}'], out('tmp/names.eep')),
         'web_crowd': (13500, ['2500 idle x', '2550 idle x', '2600 idle x', '2700 udp rail3 ao1 11', '3000 req /live', '3300 udp rail3 ao2 22', '6500 req /live', '6600 idle x', '9800 req /status', '10500 req /', '10520 vanish x', '10800 udp rail3 ao3 33', '11000 stat x'], None),
@@ -315,8 +316,16 @@ def led_web(only=()):
         'web_ping': (36000, [f'{3000 + i * 700} req /{"" if i % 6 == 0 else "live"}' for i in range(44)] + [f'{3100 + i * 230} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(135)] + ['35000 req /health'], None),
         'web_memory': (7500, [f'2500 {PW}', f'3000 req /{"x" * 270}{A}', f'3700 req /{"x" * 270}{A}', '4200 req /status|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5000 req /{"x" * 270}|Authorization: Basic YWRtaW46c3BhdG5lMTIz', f'5700 req /password{"x" * 270}{W}|X-Old: VGFqbmUtSGVzbG8gMQ==|X-New: VGFqbmUtSGVzbG8gMQ==', f'6500 req /health{A}'], None),
         'web_login': (12000, [f'2500 {PW}', f'3000 req /health?clear=1{W}'] + [f'{t} req /live|Authorization: Basic YWRtaW46c3BhdG5lMTIz' for t in range(4000, 10500, 1300)] + [f'{3100 + i * 40} udp rail3 ao{i % 12 + 1} {i % 200}' for i in range(200)] + ['11200 req /health' + A], None),
+        # Ukládání za běhu: zápis bajtu do EEPROM trvá 3,4 ms a web na něj nesmí čekat
+        'web_save': (8500, [f'2500 {PW}', f'3000 req /health?clear=1{W}', f'3400 req /command?oneWireCycle=23000{W}', f'3700 req /command?oneWireCycle=47000{W}', f'4000 req /command?oneWireCycle=12000{W}', f'4400 req /health{A}', f'4600 req /health?clear=1{W}',
+                            f'5000 req /command?desc=Nocni%20zkouska%200123456789abcdef{W}', f'5060 req /status{A}', f'5800 req /health{A}', f'6000 req /command?desc=Nocni%20zkouska%20fedcba9876543210{W}', f'6060 req /command?oneWireCycle=38000{W}', f'7000 req /status{A}', f'7400 req /health{A}',
+                            # Ikonu si prohlížeč stahuje sám a bez hesla, přihlašovací okno smí otevřít jen stránka
+                            '7600 req /favicon.ico', '7800 req /apple-touch-icon.png', '8000 req /'], None),
         # Nedokončený dlouhý požadavek ve chvíli, kdy se posílá nejdelší zpráva čidla (DS2438, 3,6 s). Ve verzi .6 zbylo v desce jen 44 B
         'web_rude': (8000, ['3100 part 800', f'6100 req /{"x" * 700}'] + [f'{t} udp rail3 led2 rgb 001002003' for t in range(3010, 6500, 40)] + ['7000 req /health'], out('tmp/cycle5.eep'), dict(OWD='led')),
+        # Kontrolky: počítá se skutečné blikání výstupů. Najít desku má přednost před běžným stavem i pauzou, zpráva ho neruší
+        'web_lights': (17500, [f'2500 {PW}', '3200 udp rail3 ao1 5', f'3500 req /command?find=1{W}', '4700 udp rail3 ao1 6', '5000 light 1000', f'5100 req /status{A}', f'5400 req /command?find=0{W}', '8600 light 3000', f'8700 req /status{A}',
+                               f'9000 req /pause?min=1{W}', '13200 light 4000', f'13300 req /status{A}', f'13600 req /command?find=1{W}', '15000 light 1000', f'15100 req /status{A}', f'15400 req /command?find=0{W}', f'15700 req /pause?min=0{W}', f'16500 req /status{A}'], None),
         'web_supply': (13000, ['2000 req /status', '6000 req /status', '6100 adc 3 500', '10500 req /status', '10700 req /log?since=0', '10900 udp rail3 ao1 9', '11200 req /status'], None),
         'web_sweep': (9000, [f'2500 {PW}', f'3000 req /live{A}', f'3400 req /command?sweep=4&from=0&to=200&time=2&min=1{W}', f'4400 req /live{A}', f'5400 req /live{A}', f'6400 req /live{A}', '6600 udp rail3 ao4 7', f'6900 req /live{A}', f'7100 req /command?sweep=4&from=0{W}', f'7300 req /command?sweep=5&from=50&to=90&time=9&min=1{W}', f'7600 req /live{A}', f'7900 req /command?sweep=0{W}', f'8200 req /live{A}'], None),
         'web_factory': (19000, ['2200 req /password?reset=1|X-Railduino: 1', f'2500 {PW}', f'3000 req /command?modbus=1{W}', f'3400 req /command?oneWireCycle=30000{W}', f'3600 req /command?desc=Test{W}', f'3900 req /security?masterIP=192.168.50.10{W}', f'4200 req /status{A}', f'4500 req /password?reset=1{W}|X-Old: YWRtaW46c3BhdG5l', f'5000 req /password?reset=1{W}|X-Old: YWRtaW46VGFqbmUtSGVzbG8gMQ==', '18000 req /status'], out('tmp/names.eep')),
@@ -351,6 +360,10 @@ def led_web(only=()):
         n = 'web_memory'; h = js(n, 6); check('dlouhé požadavky a hesla nevyčerpají paměť', codes(n) == ['200', '404', '404', '401', '401', '403', '200'] and h['minFree'] >= 250 and h['heap'] < 400, (codes(n), h['minFree'], h['heap'], h['free']))
         n = 'web_login'; h = js(n, len(codes(n)) - 1)
         check('ověření hesla nezdrží příkazy', codes(n) == ['200', '200'] + ['401'] * 4 + ['429', '200'] and h['commands'] == 200 and h['maxLoop'] <= 25, (codes(n), h['commands'], h['maxLoop'], h['longStage']))
+        n = 'web_save'; h = [js(n, i)['stages']['web'] for i in (5, 9, 13)]; x = open(out('run', n, 'ee.out'), 'rb').read(); print('       ', 'web při ukládání (ms):', h)
+        check('ukládání nastavení nezdrží příkazy', max(h) <= 12, h)
+        check('nastavení se uloží celé', js(n, 8)['desc'].endswith('abcdef') and js(n, 12)['cycle'] == 38000 and int.from_bytes(x[10:14], 'little') == 38000 and x[91:132].rstrip(b'\0') == b'Nocni zkouska fedcba9876543210', (x[10:14], x[91:132]))
+        z = [body(n, i)[0] for i in (14, 15, 16)]; check('ikona neotevře přihlašovací okno, stránka ano', codes(n)[14:] == ['401'] * 3 and ['WWW-Authenticate' in y for y in z] == [False, False, True], (codes(n), z))
         n = 'web_rude'; h = json.loads(re.findall(rb'\{"up".*', max((open(out('run', n, x), 'rb').read() for x in os.listdir(out('run', n)) if x.startswith('http')), key=lambda b: b.count(b'"minFree"')))[0])
         check('nedokončené a dlouhé požadavky při čidlech nevyčerpají paměť', h['minFree'] >= 400 and L[n].count("rail3 1w") >= 2, (h['minFree'], h['free'], L[n].count("rail3 1w"))); print('       ', dict(minFree=h['minFree'], free=h['free']))
         n = 'web_modbus'; tx = re.findall(r'TCP TX (.*)', L[n]); check('Modbus: zápis v pauze se odmítne, čtení funguje', len(tx) == 5 and tx[2].split()[7:9] == ['86', '06'] and tx[1].split()[-1] == '78' and tx[3].split()[-1] == '78' and js(n, 5)['ao'][0] == 9, (tx, js(n, 5)['ao'][:2]))
@@ -365,6 +378,8 @@ def led_web(only=()):
         check('5 stisků resetu obnoví základní nastavení', kept('web_button5', 2) == (0, '') and 'default settings by the button' in body('web_button5', 3)[1].decode(), kept('web_button5', 2))
         check('5 zaseknutí programu za sebou není stisk tlačítka', kept('web_hang', 2) == (1, 'Test') and js('web_hang', 3)['last'].startswith('unexpected restart') and js('web_hang', 3)['restarts'] == 5, (kept('web_hang', 2), js('web_hang', 3)['last'], js('web_hang', 3)['restarts']))
         n = 'web_supply'; check('chybějící 24 V se pozná a příkazy fungují dál', [js(n, i)['supply'] for i in (1, 2, 4)] == [1, 0, 0] and js(n, 1)['light'] == 4 and js(n, 4)['light'] == 5 and '24 V supply' in body(n, 3)[1].decode() and js(n, 4)['ao'][0] == 9 and js(n, 4)['dipNow'] == 19, [(js(n, i)['supply'], js(n, i)['light'], js(n, i)['dipNow']) for i in (0, 1, 2, 4)])
+        n = 'web_lights'; g = [(js(n, i)['light'], js(n, i)['find'] > 0, js(n, i)['pause'] > 0) for i in (2, 4, 6, 8, 11)]; c = [(int(x), int(y)) for x, y in re.findall(r'LIGHT blue (\d+) green (\d+)', L[n])]
+        check('kontrolky: hlášený stav odpovídá skutečnému blikání i při hledání a pauze', g == [(1, True, False), (1, False, False), (0, False, True), (0, True, True), (1, False, False)] and all(3 <= x <= 5 for x in c[0] + c[3]) and c[1][0] == 3 and c[2][0] == 2, (g, c))
         check('kontrolka hlásí mlčící router', js('web_router_down', 3)['light'] == 3, js('web_router_down', 3)['light'])
         n = 'web_router_down'; h = js(n, 2); check('výpadek routeru: příkazy i web fungují dál', codes(n) == ['200'] * 4 and js(n, 3)['ao'][:2] == [5, 6], codes(n)); print('       ', h['ping'], dict(maxLoop=h['maxLoop'], longStage=h['longStage']))
     except (OSError, KeyError, ValueError, IndexError) as e: check(f'{n}: {type(e).__name__} {e}', False, codes(n))
@@ -427,7 +442,9 @@ if __name__ == '__main__':
     a = sys.argv[1:] or ['-h']
     if a[0] == 'build': build()
     elif a[0] == 'web': sys.exit(bool(led_web(a[1:])))
-    elif a[0] == 'scenarios': sys.exit(scenarios())
+    elif a[0] == 'scenarios':
+        if a[1:] == ['zbytek']: faults = led_web = lambda *x: 0   # obojí jde pustit zvlášť a souběžně
+        sys.exit(scenarios())
     elif a[0] == 'led_extra': sys.exit(led_extra())
     elif a[0] == 'faults': sys.exit(faults(a[1:]))
     elif a[0] == 'cuts': sys.exit(cuts())

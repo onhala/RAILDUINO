@@ -126,20 +126,20 @@ Stejný test s otevřeným a zavřeným webem: žádné hlášení o routeru, ž
 Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se do ní bude přidávat, nenahrávat do desek. Před nahráním pustit všechny sady v `tests/sim`.
 
 - **Hotovo:** zámek přihlášení říká, že se pokusy sčítají ze všech zařízení. Zámek i zrušené přihlášení ukazují, jak smazat zapomenuté heslo na desce.
-- **Zbývá: opravy a vylepšení ze zátěžové zkoušky `.7`** (30. 12. 2026, 8 hodin). Výsledek: 161 ze 161 dokončených částí v pořádku, poslední část přerušilo ruční vypnutí desky v 18:27, není to chyba. Projít celý výsledek, nejen chyby. Chyby opravit jako první a ke každé přidat test, který ji hlídá. Zatím k prověření:
-  - Vyřešeno: zpoždění 1,0 až 1,1 s u webu není zdržení desky. Je to opakovaný pokus počítače o spojení po 1 s, když deska nemá volné spojení (má jen 4). Příkazy to nezdrží. Rozložení časů tomu odpovídá, záznam síťového provozu nebyl.
-  - Nad 200 příkazů/s se příkazy ztrácejí (při 250/s asi 10 %). Zjistit, jestli jde strop levně zvednout.
-- **Zbývá: výběr typu čidla DS2438 na webu** (schváleno 31. 12. 2026). Deska typ poznat nemůže: čip pošle jen sériové číslo, teplotu a dvě napětí. Web dnes u každého píše vlhkost a světlo, i když to platí jen pro některé moduly Unica.
+- **Hotovo: nálezy ze zátěžové zkoušky `.7`** (30. 12. 2026). Dokončilo se všech 161 částí, poslední přerušilo ruční vypnutí desky. Přehled je v [nocni-zkousky.md](nocni-zkousky.md).
+  - Zpoždění 1,0 až 1,1 s u webu není zdržení desky. Je to opakovaný pokus počítače o spojení po 1 s, když deska nemá volné spojení (má jen 4). Příkazy to nezdrží. Rozložení časů tomu odpovídá, záznam síťového provozu nebyl.
+  - Ztráta příkazů nad 200 za sekundu: `.8.1` je beze ztráty do 250 za sekundu.
+- **Hotovo: výběr typu čidla DS2438 na webu** (schváleno 31. 12. 2026). Deska typ poznat nemůže: čip pošle jen sériové číslo, teplotu a dvě napětí. Web dnes u každého píše vlhkost a světlo, i když to platí jen pro některé moduly Unica.
   - Volby: **nevybráno** (výchozí, teplota a obě napětí), **Unica: vlhkost a světlo**, **Unica: jen vlhkost**, **Unica: analogový nebo digitální vstup** (zatím jako napětí, přepočet až po ověření na modulu `VD`).
   - Změřená napětí jsou vidět vždy. U přepočtu je i použitý vzorec, aby šel opsat do Loxone Configu: vlhkost `25 * VAD - 12,5` %, světlo `VSENS * 4000` lx.
   - Volba platí jen v otevřené záložce jako poznámky (`sessionStorage`, podle sériového čísla čidla). Deska nic neukládá, zprávy do Loxone ani Modbus se nemění.
   - Typy jsou v jedné tabulce v `app.js`, nový typ je jeden řádek. Cizí moduly se přidají až po ověření na skutečném kusu, mají jiné vzorce.
   - Moduly bez `S` v označení nejspíš světlo neměří: tři takové na stole hlásily 0 V i při rozsvícení, dva `VSL+` 0,16 až 0,19 V.
-- **Zbývá: neznámé čipy na 1-Wire.** `lookUpSensors()` i `searchNewSensors()` berou vše kromě DS2438 (`0x26`) jako DS18B20, takže třeba ze spínače nebo DS18S20 (`0x10`) může jít nesmyslná teplota.
+- **Hotovo: neznámé čipy na 1-Wire.** `lookUpSensors()` i `searchNewSensors()` berou vše kromě DS2438 (`0x26`) jako DS18B20, takže třeba ze spínače nebo DS18S20 (`0x10`) může jít nesmyslná teplota.
   - Jako teploměr číst jen čipy, které kód opravdu umí: DS18B20 (`0x28`), další jen po ověření převodu.
   - Neznámý čip ukázat na webu jako „tohle čidlo deska neumí“ a neposílat z něj žádnou teplotu. Nesmí posunout pořadí ostatních čidel, řídí se jím registry Modbus.
   - Přidat test do simulátoru.
-- **Zbývá: diagnostika 1-Wire** (přidáno 31. 12. 2026). Pro každou sběrnici a každé čidlo říct, co je špatně a co s tím.
+- **Hotovo: diagnostika 1-Wire** (přidáno 31. 12. 2026). Pro každou sběrnici a každé čidlo říct, co je špatně a co s tím.
   - **Sběrnice:** v pořádku / zkrat nebo vodič držený v nule / vodič je v klidu nahoře, ale nikdo neodpovídá (odpojený kabel nebo čidla bez napájení). Dnes `OneWire::reset()` vrací v obou případech 0, rozlišit čtením vodiče po uvolnění.
   - **Klidové napětí vodiče:** obě sběrnice jsou na vývodech 63 a 64, což jsou zároveň analogové vstupy A9 a A10. Měření trvá asi 0,1 ms. Přesnost a zapojení ochran ověřit multimetrem na stole, do té doby jen jako orientační údaj.
   - **Čidlo:** počet dobrých čtení, bez odpovědi (samé jedničky) a poškozených (nesedí kontrolní součet). Poškozená data ukazují na rušení, dlouhý kabel nebo špatný spoj, žádná odpověď na odpojení.
@@ -152,7 +152,7 @@ Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se
   - **Tlačítko „Prohledat znovu“** a seznam nalezených čipů s typem, i neznámých.
   - **Nejde zjistit:** místo závady na kabelu ani odběr. Web to nesmí předstírat.
   - Měří se jen při běžném čtení a po krátkých krocích, příkazy nesmějí čekat déle než dnes (asi 170 ms jedno čidlo). Zprávy do Loxone se nemění.
-- **Zbývá: přehlednější web** (všech osm bodů schváleno 31. 12. 2026, kontrola v náhledu na telefonu a na počítači, z pohledu elektrikáře a člověka, který ladí Loxone). Dělat až po úspoře místa.
+- **Hotovo: přehlednější web** (všech osm bodů schváleno 31. 12. 2026, kontrola v náhledu na telefonu a na počítači, z pohledu elektrikáře a člověka, který ladí Loxone). Dělat až po úspoře místa.
   1. **Rozmítání napětí:**
      - Přejmenovat na „Zkouška rozsahu“, tlačítko ukazuje nastavené napětí: „Vyzkoušet 0 až 10 V“. Rozmítání je slovo z laboratoře.
      - Spouštět přímo u vybraného výstupu, ne samostatným formulářem s dalším výběrem výstupu.
@@ -172,7 +172,7 @@ Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se
   - Analogové výstupy se zapisují jen při změně, jeden se vždy obnoví navíc.
   - Dávka 40 příkazů: 90 → 61 ms. Skutečný strop (dřív asi 200/s) změřit na desce.
   - Reléový firmware beze změny, zbývá mu 1 668 B.
-- **Zbývá: prověřit aktualizaci přes web i se zamčeným zavaděčem z roku 2013** (`Compiled on Mar 7 2013`, zámek `0xCF`). Podklady jsou výš u bodu Zamčený zavaděč. Přes web ji na takové desce nespouštět, dokud neprojdou kroky 1 až 3.
+- **Hotovo: prověřit aktualizaci přes web i se zamčeným zavaděčem z roku 2013** (`Compiled on Mar 7 2013`, zámek `0xCF`). Podklady jsou výš u bodu Zamčený zavaděč. Přes web ji na takové desce nespouštět, dokud neprojdou kroky 1 až 3.
   1. **Rozbor:** potvrdit na kódu zavaděče cestu bez přerušení, tedy nechat ho dokončit zápis a převzít řízení na `0x20000`. Zjistit, jestli zápis zvládne i kopírka a co se stane po výpadku v každém kroku.
   2. **Simulátor:** přidat tento zavaděč, chování zámku (zavaděč nejde z aplikace číst, přerušení jsou v něm vypnutá) a sadu `cuts` s výpadky napájení.
   3. **Oprava kopírky:** opakovaný pokus v `copier.c` může smazat sousední stránku, viz výš. Týká se i reléového firmwaru.
@@ -195,7 +195,7 @@ Pořadí a podmínky jsou v [plan-22122026.8.md](plan-22122026.8.md). Ještě se
   5. **Náhodné vstupy:** rozšířit `fuzz` o Modbus TCP, DHCP a síťové pakety.
   - Známá omezení, která patří do závěru: HTTP není šifrované, příkazy po UDP a Modbus TCP nemají heslo a filtr podle IP adresy jde v místní síti obejít. Hlavní ochranou proto zůstává oddělená síť.
 
-## Další verze (22122026.9)
+## Náměty pro další verze
 
 Změněné DIP přepínače a stavová zpráva jsou už ve `.8.2`, viz [rozhodnuti.md](rozhodnuti.md). Zbývá posouzení UX.
 

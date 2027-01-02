@@ -226,7 +226,7 @@ function values(full){
     set('de',D.desc);set('cy',D.cycle/1000);$('mb').checked=D.modbus==1;set('mi',D.masterIP=='0.0.0.0'?'':D.masterIP);
     title();about();oldNames();
   }
-  dips();lights();
+  dips();
   const m=D.modbus!=D.modbusOn;
   if(m&&!$('dm').textContent){$('dm').textContent=t('mbWait');$('dm').className=''}
   $('lf').textContent=D.lastCommandIP=='0.0.0.0'?t('none'):D.lastCommandIP;
@@ -259,13 +259,20 @@ function dips(){
   const c=D.supply===0?[]:[0,1,2,3,4,5,6].filter(i=>(D.dip^D.dipNow)>>i&1),on=(v,i)=>v>>i&1?'ON':'OFF';
   $('dipn').hidden=!c.length;$('dipc').textContent=c.map(i=>t('dipCh',i+1,on(D.dip,i),on(D.dipNow,i))).join(', ');
 }
-// The first light of the module, the same signals as in the firmware (lightState)
+// What the lights of the module do now, the same order as in the firmware (statusLed). Empty = not known: no connection, or a pause that has just ended
+let lit;
+function signal(){
+  const s=Date.now()-D.at;
+  return updating?'u':old?'':D.light==6?'u':D.find*1e3>s?'f':D.light||D.pause*1e3>s?D.light:'';
+}
+// Both lights side by side as on the module, blue and green. Drawn again only after a change, so the blinking is not interrupted
 function lights(){
-  const g=$('lights');
-  g.textContent='';
-  [['','lt9'],['f1','lt1'],['f2','lt2'],['f3','lt3'],['f4','lt4'],['f5','lt5'],['f0','lt0'],['fx','ltx'],['g f1','ltg'],['fa','ltf'],['fa','ltr'],['g f0','ltu']].forEach(([c,k])=>{
-    const d=E(g,'div',null,'lt');E(d,'i',null,c);E(d,'span',t(k));
-    if(k=='lt'+(D.light==6?'u':D.light))d.setAttribute('aria-current','true');
+  const g=$('lights'),now=signal();
+  if(lit==l+now)return;
+  lit=l+now;g.textContent='';
+  [['','fx','lt9'],['f1','fx','lt1'],['f2','fx','lt2'],['f3','fx','lt3'],['f4','fx','lt4'],['f5','fx','lt5'],['f0','fx','lt0'],['fx','fx','ltx'],['f1','fg','ltg'],['fa','fa fb','ltf'],['fa fr','fa fb fr','ltr'],['fx','fa','ltu']].forEach(([b,c,k])=>{
+    const d=E(g,'div',null,'lt'),p=E(d,'b');E(p,'i',null,b);E(p,'i',null,c);E(d,'span',t(k));
+    if(k=='lt'+now){d.setAttribute('aria-current','true');E(d,'em',t('ltN'))}
   });
 }
 async function oldNames(){
@@ -478,7 +485,7 @@ function lang(){
   $('stop').textContent=t(run?'stop':'start');
   $('lh').textContent='';t('cols').split('|').forEach(x=>E($('lh'),'th',x));
   title();
-  if(built){values(false);about();dips();lights();log();health()}else aos();
+  if(built){values(false);about();dips();log();health()}else aos();
   view();
 }
 document.addEventListener('click',e=>{

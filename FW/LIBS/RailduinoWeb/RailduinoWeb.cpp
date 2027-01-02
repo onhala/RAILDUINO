@@ -400,7 +400,9 @@ bool WebSecurity::authorize(Print& client, const String& request) {
       sendHeader(client, F("401 Unauthorized"));
       // Requests of the page itself (only the LED page is ready for it) get no challenge: Safari would open its login window for each
       // of them, and when the page gives the request up, it forgets the password which has just been filled in
-      if (!(split && ownPage)) client.print(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));
+      // The same with icons, the browser asks for them by itself after the page was loaded, without the header and maybe without the password
+      bool icon = request.indexOf(F(".ico")) != -1 || request.indexOf(F("/apple-touch")) != -1;
+      if (!icon && !(split && ownPage)) client.print(F("WWW-Authenticate: Basic realm=\"Railduino\"\r\n"));
       client.println(F("\r\nPřihlas se jménem admin. / Log in as admin."));
     }
     if (!split) for (byte n = 0; refusal(client, n); n++) ;

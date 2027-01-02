@@ -128,7 +128,8 @@ function view(){
   const p=D.pause*1e3-(now-D.at),f=D.find*1e3-(now-D.at);
   $('paused').hidden=$('pzr').hidden=!(p>0);
   if(p>0)$('pt').textContent=t('pausedT',Math.floor(p/6e4),Math.floor(p%6e4/1e3));
-  $('finding').hidden=!(f>0);
+  $('finding').hidden=!(f>0)||updating||D.light==6; // an update ends it
+  if(built)lights();
   if(f>0)$('fdt').textContent=t('findT',Math.ceil(f/1e3));
   const w=D.sweep||[0],l=w[3]-(now-D.at)/1e3;
   $('swn').hidden=!(w[0]&&l>0);
