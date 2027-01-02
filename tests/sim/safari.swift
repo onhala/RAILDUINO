@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Stránka v jádru Safari (WebKit) bez okna. Volá ho web_safari.py, přeloží si ho sám.
 //   safari URL šířka výška [heslo zpoždění soubor]
 // Každý příkaz na vstupu je řádek: "go URL" | "js výraz" | "wait ms" | "password heslo" | "asked". Odpověď je jeden řádek JSON.

@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Zkrácený průchod noční sady ../bench/noc_led.py proti simulované LED desce.  Volá se přes run.py noc"""
 import os, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); K = os.environ.get('K', '6'); d = os.path.join(HERE, 'out/run/noc'); os.makedirs(d, exist_ok=True); os.chdir(d)

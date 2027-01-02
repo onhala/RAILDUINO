@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Testy desek Railduino na stole.  Spusť:  python3 railduino_test.py
 
 Nic se neinstaluje, stačí Python 3.8+. Počítač musí být ve stejné síti (VLAN) jako testovaná deska.

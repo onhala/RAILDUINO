@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Kde procesor tráví čas a co testy nespustily. Data ukládá out/board, když běží s PROF=od,do (ms).
 
   python3 prof.py cas prof.out firmware.elf            nejnáročnější funkce

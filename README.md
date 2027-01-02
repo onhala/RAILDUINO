@@ -95,6 +95,9 @@ Web používá nešifrované HTTP. Nezpřístupňuj ho z internetu.
 
 Chybu nebo nápad napiš do [Issues](https://github.com/onhala/RAILDUINO/issues). S hardwarem, zárukou a původním firmwarem se obrať na [výrobce](https://onhala.github.io/RAILDUINO/about/).
 
-## Licence
+## Autoři a licence
 
-[GPL-3.0](LICENSE), stejně jako původní firmware. Původní kód © Ing. Pavel Sedláček. Knihovny ve složce `FW/LIBS` mají vlastní licence.
+- **Původní firmware, návod a hardware:** Ing. Pavel Sedláček, [SEDtronic.eu](http://sedtronic.eu), © 2019–2026
+- **Úpravy a nové části v tomto repozitáři:** Ondřej Hala ([onhala](https://github.com/onhala)), © 2026–2027, část kódu vznikla s pomocí AI
+
+Firmware má licenci [GPL-3.0](LICENSE) nebo novější, stejně jako původní. Převzaté knihovny mají vlastní licence, přehled je ve [FW/LIBS](FW/LIBS/README.md).

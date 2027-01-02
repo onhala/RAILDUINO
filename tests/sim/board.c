@@ -1,3 +1,5 @@
+// Copyright (C) 2026-2027  Ondřej Hala
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <math.h>
 #include <stdio.h>
 #include <sys/socket.h>

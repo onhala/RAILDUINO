@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Přeloží oba firmwary pro počítač a posílá jim náhodné vstupy.  Volá se přes run.py fuzz <kroků> <semínko>
 Kontroluje chyby paměti (ASan, UBSan) a že bez platného hesla se nic nezmění a nic neprozradí."""
 import os, re, subprocess, sys

@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Zkoušky odolnosti, volají se přes run.py: upgrades, settings, wear, limits"""
 import base64, glob, json, os, re, struct, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor

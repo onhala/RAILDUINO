@@ -1,3 +1,5 @@
+# Copyright (C) 2026-2027  Ondřej Hala
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Přechod ze starší verze na novou a zpátky přes web, nastavení musí zůstat.  Volá se přes run.py upgrades
 python3 upgrade_sim.py led|relay VERZE POŘADÍ"""
 import base64, gzip, os, subprocess, sys, threading
